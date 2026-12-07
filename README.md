@@ -3,6 +3,12 @@
 A personal, English-only iPhone browser inspired by how Zen organizes browsing.
 Zen and Z Browser are behaviour references only; no code or assets come from them.
 
+> **Personal use only.** This repository is public so its builds can run on
+> GitHub Actions, but Poyolu is a personal project for its owner. It is not a
+> product: there are no releases, no support, and no permission to redistribute
+> or publish builds. It signs in to Mozilla using Firefox's public client ID,
+> which is only acceptable for one person's own use, and Mozilla may block it.
+
 - **App:** SwiftUI + WKWebView, iPhone first, with an adaptive iPad layout (iOS 18+).
 - **PoyoluCore** (`PoyoluCore/Sources/PoyoluCore`): Foundation-only pure logic
   (address/search parsing, tabs, Essentials, launch settings, session restore,
