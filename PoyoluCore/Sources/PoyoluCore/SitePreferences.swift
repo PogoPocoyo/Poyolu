@@ -1,0 +1,73 @@
+import Foundation
+
+/// Per-site choices. Nil means "use the default".
+public struct SitePreferences: Codable, Equatable, Sendable {
+    public var darkMode: Bool?
+    public var desktopSite: Bool?
+    public var zoom: Double?
+    public var blockingEnabled: Bool?
+
+    public init(darkMode: Bool? = nil, desktopSite: Bool? = nil, zoom: Double? = nil, blockingEnabled: Bool? = nil) {
+        self.darkMode = darkMode
+        self.desktopSite = desktopSite
+        self.zoom = zoom
+        self.blockingEnabled = blockingEnabled
+    }
+
+    public var isEmpty: Bool {
+        darkMode == nil && desktopSite == nil && zoom == nil && blockingEnabled == nil
+    }
+}
+
+/// Per-site preferences keyed by site (see `SiteKey`).
+public struct SitePreferenceStore: Codable, Equatable, Sendable {
+    public static let zoomSteps: [Double] = [0.5, 0.67, 0.75, 0.85, 1.0, 1.15, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+
+    public private(set) var sites: [String: SitePreferences]
+
+    public init(sites: [String: SitePreferences] = [:]) {
+        self.sites = sites
+    }
+
+    public func preferences(for url: URL?) -> SitePreferences {
+        guard let site = SiteKey.site(for: url) else { return SitePreferences() }
+        return sites[site] ?? SitePreferences()
+    }
+
+    public func darkMode(for url: URL?) -> Bool { preferences(for: url).darkMode ?? false }
+    public func desktopSite(for url: URL?) -> Bool { preferences(for: url).desktopSite ?? false }
+    public func zoom(for url: URL?) -> Double { preferences(for: url).zoom ?? 1.0 }
+    public func blockingEnabled(for url: URL?) -> Bool { preferences(for: url).blockingEnabled ?? true }
+
+    /// Sites where the user turned blocking off.
+    public var blockingDisabledSites: [String] {
+        sites.filter { $0.value.blockingEnabled == false }.map(\.key).sorted()
+    }
+
+    public mutating func update(for url: URL?, _ change: (inout SitePreferences) -> Void) {
+        guard let site = SiteKey.site(for: url) else { return }
+        var prefs = sites[site] ?? SitePreferences()
+        change(&prefs)
+        if let zoom = prefs.zoom {
+            let clamped = min(max(zoom, Self.zoomSteps.first!), Self.zoomSteps.last!)
+            prefs.zoom = abs(clamped - 1.0) < 0.001 ? nil : clamped
+        }
+        if prefs.darkMode == false { prefs.darkMode = nil }
+        if prefs.desktopSite == false { prefs.desktopSite = nil }
+        if prefs.blockingEnabled == true { prefs.blockingEnabled = nil }
+        sites[site] = prefs.isEmpty ? nil : prefs
+    }
+
+    public mutating func forgetSite(_ site: String) {
+        sites = sites.filter { !SiteKey.host($0.key, belongsTo: site) }
+    }
+
+    /// The next zoom step up (+1) or down (-1) from `current`.
+    public static func step(_ current: Double, by direction: Int) -> Double {
+        if direction > 0 {
+            return zoomSteps.first { $0 > current + 0.001 } ?? zoomSteps.last!
+        } else {
+            return zoomSteps.last { $0 < current - 0.001 } ?? zoomSteps.first!
+        }
+    }
+}

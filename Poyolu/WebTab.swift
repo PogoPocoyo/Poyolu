@@ -1,0 +1,426 @@
+import Combine
+import PoyoluCore
+import UIKit
+import WebKit
+
+/// What a web view needs from the rest of the app. Implemented by BrowserModel.
+@MainActor
+protocol WebTabHost: AnyObject {
+    var contentRuleLists: [WKContentRuleList] { get }
+    var externalAppSetting: ExternalAppSetting { get }
+    func sitePreferences(for url: URL?) -> SitePreferences
+    func scriptletSource(for url: URL?) -> String?
+    /// For Private tabs: the persistent store a URL should use (a Stay Signed
+    /// In exception), or nil for a throwaway in-memory store.
+    func privateStoreID(for url: URL?) -> UUID?
+
+    func webTabPageChanged(_ tab: WebTab)
+    func webTabDidFinishLoad(_ tab: WebTab)
+    func webTab(_ tab: WebTab, wantsPeekAt url: URL)
+    func webTab(_ tab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool)
+    func webTab(_ tab: WebTab, wantsNewTabWith request: URLRequest)
+    func webTab(_ tab: WebTab, needsStore storeID: UUID?, toLoad url: URL)
+    func webTab(_ tab: WebTab, startedDownload download: WKDownload)
+    func webTabConfirmPrivateDownload(_ tab: WebTab, filename: String) async -> Bool
+    func webTab(_ tab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL)
+    /// Whether this build can use passkeys in web pages.
+    var passkeysAvailable: Bool { get }
+    /// A page's passkey request failed in a build without passkey support.
+    func webTabPasskeyFailed(_ tab: WebTab)
+}
+
+/// A live web view for one tab (or a Quick Peek sheet) plus the page state
+/// the UI shows. Web views stay alive while their tab is open, so switching
+/// tabs never reloads a page.
+@MainActor
+final class WebTab: NSObject, ObservableObject, Identifiable {
+    /// Identity of this web view instance (used to present Quick Peek sheets).
+    let id = UUID()
+    /// The tab this web view belongs to. Nil while it is shown in Quick Peek.
+    var tabID: UUID?
+    let mode: BrowsingMode
+    /// For Private tabs using a Stay Signed In store; nil = in-memory store.
+    let privateStoreID: UUID?
+    let webView: WKWebView
+    weak var host: WebTabHost?
+
+    @Published private(set) var title = ""
+    @Published private(set) var url: URL?
+    @Published private(set) var canGoBack = false
+    @Published private(set) var canGoForward = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var progress: Double = 0
+    @Published var blockedCount = 0
+    /// True while the user scrolls down a page (used to tuck the toolbar away).
+    @Published private(set) var isScrollingDown = false
+
+    private var observations: [NSKeyValueObservation] = []
+    private var lastScrollOffset: CGFloat = 0
+    private var pageFinishedLoading = false
+    private var countedResources = Set<String>()
+    private let messageProxy = ScriptMessageProxy()
+
+    init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
+        self.mode = mode
+        self.privateStoreID = mode == .private ? privateStoreID : nil
+        self.host = host
+        let configuration = WKWebViewConfiguration()
+        // Normal tabs share the persistent default store. A Private web view
+        // gets its own in-memory store, isolated from normal tabs and from
+        // other Private tabs, unless it's on a Stay Signed In site, which has
+        // its own persistent on-device store.
+        if mode == .private {
+            if let privateStoreID {
+                configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: privateStoreID)
+            } else {
+                configuration.websiteDataStore = .nonPersistent()
+            }
+        } else {
+            configuration.websiteDataStore = .default()
+        }
+        configuration.allowsInlineMediaPlayback = true
+        configuration.preferences.isElementFullscreenEnabled = true
+        // Pages can't open windows on their own; only user taps reach
+        // createWebViewWith, which opens a new tab.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+
+        messageProxy.target = self
+        configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
+        configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
+        for list in host?.contentRuleLists ?? [] {
+            configuration.userContentController.add(list)
+        }
+        webView.allowsBackForwardNavigationGestures = true
+        webView.isFindInteractionEnabled = true
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.scrollView.delegate = self
+        observeWebView()
+    }
+
+    private func observeWebView() {
+        // WebKit posts these KVO changes on the main thread.
+        observations = [
+            webView.observe(\.title, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: true) }
+            },
+            webView.observe(\.url, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: true) }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+            webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+            webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+        ]
+    }
+
+    private func syncFromWebView(pageChanged: Bool) {
+        title = webView.title ?? ""
+        if let current = webView.url { url = current }
+        canGoBack = webView.canGoBack
+        canGoForward = webView.canGoForward
+        isLoading = webView.isLoading
+        progress = webView.estimatedProgress
+        if pageChanged { host?.webTabPageChanged(self) }
+    }
+
+    // MARK: - Commands
+
+    func load(_ url: URL) {
+        self.url = url
+        prepareScripts(for: url)
+        applyDesktopMode(for: url)
+        webView.load(URLRequest(url: url))
+    }
+
+    func goBack() { webView.goBack() }
+    func goForward() { webView.goForward() }
+
+    func reloadOrStop() {
+        if webView.isLoading {
+            webView.stopLoading()
+        } else if webView.url != nil {
+            webView.reload()
+        } else if let url {
+            load(url)
+        }
+    }
+
+    func showFind() {
+        webView.findInteraction?.presentFindNavigator(showingReplace: false)
+    }
+
+    /// Re-applies per-site preferences after the user changes one.
+    func applySitePreferences(reloadForDesktopChange: Bool) {
+        let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
+        webView.pageZoom = prefs.zoom ?? 1.0
+        let dark = prefs.darkMode ?? false
+        webView.evaluateJavaScript(PageScripts.setDarkMode(dark), completionHandler: nil)
+        prepareScripts(for: url)
+        if reloadForDesktopChange {
+            applyDesktopMode(for: url)
+            webView.reloadFromOrigin()
+        }
+    }
+
+    func replaceContentRuleLists(_ lists: [WKContentRuleList]) {
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
+        for list in lists { controller.add(list) }
+    }
+
+    func extractReaderArticle() async -> ReaderArticle? {
+        guard let result = try? await webView.evaluateJavaScript(PageScripts.readerExtraction) as? String,
+              let data = result.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ReaderArticle.self, from: data)
+    }
+
+    /// Releases the page. Called when its tab closes.
+    func tearDown() {
+        observations.removeAll()
+        webView.stopLoading()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.scrollView.delegate = nil
+        webView.removeFromSuperview()
+    }
+
+    // MARK: - Per-navigation setup
+
+    /// Installs the scripts for the page about to load: the resource
+    /// observer, the site's dark mode and any scriptlets for its host.
+    private func prepareScripts(for url: URL?) {
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
+        if prefs.darkMode == true {
+            controller.addUserScript(WKUserScript(source: PageScripts.setDarkMode(true), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if let scriptlets = host?.scriptletSource(for: url) {
+            controller.addUserScript(WKUserScript(source: scriptlets, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if host?.passkeysAvailable == false {
+            controller.addUserScript(WKUserScript(source: PageScripts.passkeyWatcher, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+    }
+
+    private func applyDesktopMode(for url: URL?) {
+        let desktop = host?.sitePreferences(for: url).desktopSite ?? false
+        webView.customUserAgent = nil
+        webView.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+    }
+
+    private func secondsSinceUserInteraction() async -> Double? {
+        guard let value = try? await webView.evaluateJavaScript(PageScripts.secondsSinceInteraction) as? Double,
+              value >= 0 else { return nil }
+        return value
+    }
+
+    fileprivate func receivedResources(_ body: Any) {
+        guard let pageURL = url, let entries = body as? [[String: String]] else { return }
+        var resources: [(URL, FilterResourceType)] = []
+        for entry in entries {
+            guard let string = entry["u"], countedResources.insert(string).inserted,
+                  let resourceURL = URL(string: string) else { continue }
+            resources.append((resourceURL, FilterResourceType(rawValue: entry["t"] ?? "") ?? .raw))
+        }
+        if !resources.isEmpty { host?.webTab(self, loadedResources: resources, pageURL: pageURL) }
+    }
+}
+
+// MARK: - Navigation
+
+extension WebTab: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+        guard let destination = navigationAction.request.url else { return (.allow, preferences) }
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+        let userTapped = navigationAction.navigationType == .linkActivated
+
+        if navigationAction.shouldPerformDownload { return (.download, preferences) }
+
+        switch LinkPolicy.externalLink(scheme: destination.scheme, isMainFrame: isMainFrame, userTapped: userTapped,
+                                       setting: host?.externalAppSetting ?? .alwaysAsk) {
+        case .loadInPage:
+            break
+        case .block:
+            return (.cancel, preferences)
+        case .ask:
+            host?.webTab(self, wantsToOpenExternal: destination, userTapped: false)
+            return (.cancel, preferences)
+        case .open:
+            host?.webTab(self, wantsToOpenExternal: destination, userTapped: true)
+            return (.cancel, preferences)
+        }
+
+        guard isMainFrame, ["http", "https"].contains(destination.scheme?.lowercased() ?? "") else {
+            return (.allow, preferences)
+        }
+
+        // Block scripts that bounce a loaded page to another site on their own.
+        let type = navigationAction.navigationType
+        if pageFinishedLoading, type == .other {
+            let seconds = await secondsSinceUserInteraction()
+            if LinkPolicy.isUnsolicitedRedirect(from: url, to: destination, isMainFrame: true,
+                                                isLinkActivation: false, isFormOrHistory: false,
+                                                pageFinishedLoading: true, secondsSinceUserInteraction: seconds) {
+                return (.cancel, preferences)
+            }
+        }
+
+        // Private tabs switch stores when entering or leaving a Stay Signed In site.
+        if mode == .private, let host {
+            let wanted = host.privateStoreID(for: destination)
+            if wanted != privateStoreID {
+                host.webTab(self, needsStore: wanted, toLoad: destination)
+                return (.cancel, preferences)
+            }
+        }
+
+        // Redirects that follow this navigation happen while it loads, so
+        // they aren't mistaken for unsolicited ones.
+        pageFinishedLoading = false
+        prepareScripts(for: destination)
+        let desktop = host?.sitePreferences(for: destination).desktopSite ?? false
+        preferences.preferredContentMode = desktop ? .desktop : .mobile
+        return (.allow, preferences)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        if let response = navigationResponse.response as? HTTPURLResponse,
+           let disposition = response.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().hasPrefix("attachment") {
+            return await downloadDecision(for: navigationResponse.response)
+        }
+        if !navigationResponse.canShowMIMEType {
+            return await downloadDecision(for: navigationResponse.response)
+        }
+        return .allow
+    }
+
+    private func downloadDecision(for response: URLResponse) async -> WKNavigationResponsePolicy {
+        if mode == .private {
+            let name = DownloadNaming.sanitize(response.suggestedFilename, fallbackURL: response.url)
+            let allowed = await host?.webTabConfirmPrivateDownload(self, filename: name) ?? false
+            return allowed ? .download : .cancel
+        }
+        return .download
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        host?.webTab(self, startedDownload: download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        host?.webTab(self, startedDownload: download)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        pageFinishedLoading = false
+        countedResources.removeAll()
+        blockedCount = 0
+        webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pageFinishedLoading = true
+        host?.webTabDidFinishLoad(self)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        pageFinishedLoading = webView.url != nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        pageFinishedLoading = true
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+}
+
+// MARK: - UI
+
+extension WebTab: WKUIDelegate {
+    /// Long-pressing a link opens Quick Peek instead of a context menu.
+    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
+        if let link = elementInfo.linkURL,
+           let scheme = link.scheme?.lowercased(), ["http", "https"].contains(scheme) {
+            host?.webTab(self, wantsPeekAt: link)
+        }
+        return nil
+    }
+
+    /// Only reached for windows the user asked for (a tap on a target=_blank
+    /// link); automatic popups are refused by WebKit because pages may not
+    /// open windows on their own. Opens a new tab in the same mode.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
+           ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            host?.webTab(self, wantsNewTabWith: navigationAction.request)
+        }
+        return nil
+    }
+}
+
+// MARK: - Scrolling
+
+extension WebTab: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        let offset = scrollView.contentOffset.y
+        let delta = offset - lastScrollOffset
+        guard abs(delta) > 12 else { return }
+        let atTop = offset <= 0
+        let down = delta > 0 && !atTop && scrollView.isTracking
+        if down != isScrollingDown, scrollView.isTracking || atTop { isScrollingDown = down && !atTop }
+        lastScrollOffset = offset
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        isScrollingDown = false
+        return true
+    }
+}
+
+/// Avoids the retain cycle WKUserContentController creates with its handlers.
+@MainActor
+final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var target: WebTab?
+
+    nonisolated override init() {
+        super.init()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        if message.name == PageScripts.passkeyMessage {
+            if let target { target.host?.webTabPasskeyFailed(target) }
+        } else {
+            target?.receivedResources(message.body)
+        }
+    }
+}
+
+struct ReaderArticle: Codable, Equatable {
+    var title: String
+    var byline: String?
+    var siteName: String?
+    var html: String
+    var text: String
+}

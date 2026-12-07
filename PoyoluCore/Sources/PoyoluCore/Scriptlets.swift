@@ -1,0 +1,56 @@
+import Foundation
+
+/// The scriptlets Poyolu implements (in the app's scriptlets.js), with the
+/// aliases filter lists use for them.
+public enum ScriptletLibrary {
+    public static let aliases: [String: String] = [
+        "set-constant": "set-constant", "set": "set-constant",
+        "abort-on-property-read": "abort-on-property-read", "aopr": "abort-on-property-read",
+        "abort-on-property-write": "abort-on-property-write", "aopw": "abort-on-property-write",
+        "abort-current-script": "abort-current-script", "acs": "abort-current-script",
+        "abort-current-inline-script": "abort-current-script", "acis": "abort-current-script",
+        "no-settimeout-if": "no-setTimeout-if", "nostif": "no-setTimeout-if", "settimeout-defuser": "no-setTimeout-if",
+        "no-setinterval-if": "no-setInterval-if", "nosiif": "no-setInterval-if", "setinterval-defuser": "no-setInterval-if",
+        "remove-attr": "remove-attr", "ra": "remove-attr",
+        "remove-class": "remove-class", "rc": "remove-class",
+        "json-prune": "json-prune",
+        "prevent-addeventlistener": "prevent-addEventListener", "aeld": "prevent-addEventListener",
+        "addeventlistener-defuser": "prevent-addEventListener",
+        "no-window-open-if": "no-window-open-if", "nowoif": "no-window-open-if", "window.open-defuser": "no-window-open-if",
+        "prevent-fetch": "prevent-fetch", "no-fetch-if": "prevent-fetch",
+    ]
+
+    public static func canonicalName(_ name: String) -> String? {
+        aliases[name.lowercased()]
+    }
+
+    public struct Invocation: Codable, Equatable, Sendable {
+        public var name: String
+        public var args: [String]
+    }
+
+    /// Scriptlets that apply to a page on `host`, with exceptions removed.
+    public static func invocations(for host: String, in filters: [ScriptletFilter]) -> [Invocation] {
+        func applies(_ filter: ScriptletFilter) -> Bool {
+            if filter.excludeDomains.contains(where: { SiteKey.host(host, belongsTo: $0) }) { return false }
+            if filter.includeDomains.isEmpty { return true }
+            return filter.includeDomains.contains { SiteKey.host(host, belongsTo: $0) }
+        }
+        let exceptions = filters.filter { $0.isException && applies($0) }
+        // "#@#+js()" with no name turns off every scriptlet on the site.
+        if exceptions.contains(where: { $0.name.isEmpty }) { return [] }
+        var seen = Set<Invocation>()
+        var result: [Invocation] = []
+        for filter in filters where !filter.isException && applies(filter) {
+            let invocation = Invocation(name: filter.name, args: filter.args)
+            let excepted = exceptions.contains { exception in
+                (ScriptletLibrary.canonicalName(exception.name) ?? exception.name) == filter.name
+                    && (exception.args.isEmpty || exception.args == filter.args)
+            }
+            if !excepted, seen.insert(invocation).inserted { result.append(invocation) }
+        }
+        return result
+    }
+}
+
+extension ScriptletLibrary.Invocation: Hashable {}
