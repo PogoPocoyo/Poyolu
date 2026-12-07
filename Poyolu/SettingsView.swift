@@ -1,9 +1,12 @@
 import PoyoluCore
+import PoyoluSync
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(SyncModel.self) private var sync
+    @Environment(ZenPasswordsModel.self) private var passwords
     @Environment(\.dismiss) private var dismiss
 
     @State private var exportFile: BackupFile?
@@ -34,6 +37,30 @@ struct SettingsView: View {
                         ForEach(SearchEngine.allCases, id: \.self) { engine in
                             Text(engine.displayName).tag(engine)
                         }
+                    }
+                }
+
+                Section("Sync & Passwords") {
+                    NavigationLink {
+                        AccountView {
+                            dismiss()
+                            // Let Settings finish closing before the next sheet opens.
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(500))
+                                model.isShowingSyncedTabs = true
+                            }
+                        }
+                        .environment(sync)
+                    } label: {
+                        LabeledContent("Mozilla Account", value: sync.isSignedIn ? (sync.email ?? "Signed In") : "Not Signed In")
+                    }
+                    NavigationLink {
+                        PasswordsSettingsView()
+                            .environment(model)
+                            .environment(sync)
+                            .environment(passwords)
+                    } label: {
+                        Text("Passwords & Passkeys")
                     }
                 }
 

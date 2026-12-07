@@ -1,4 +1,5 @@
 import PoyoluCore
+import PoyoluSync
 import SwiftUI
 import UIKit
 
@@ -7,6 +8,8 @@ import UIKit
 /// scrolling down; on iPad (regular width) it moves to the top.
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(SyncModel.self) private var sync
+    @Environment(ZenPasswordsModel.self) private var passwords
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var barCollapsed = false
@@ -16,6 +19,7 @@ struct BrowserView: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var sync = sync
         VStack(spacing: 0) {
             if barOnTop {
                 BrowserBar(compact: false)
@@ -57,6 +61,18 @@ struct BrowserView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.toast)
+        .alert("Passkey Sign-in Isn't Available Here",
+               isPresented: Binding(get: { model.passkeyFallbackURL != nil },
+                                    set: { if !$0 { model.passkeyFallbackURL = nil } }),
+               presenting: model.passkeyFallbackURL) { url in
+            Button("Open in Safari") {
+                model.openInSafari(url)
+                model.passkeyFallbackURL = nil
+            }
+            Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
+        } message: { _ in
+            Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
+        }
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()
@@ -73,6 +89,16 @@ struct BrowserView: View {
         .sheet(isPresented: $model.isShowingSettings) {
             SettingsView()
                 .environment(model)
+                .environment(sync)
+                .environment(passwords)
+        }
+        .sheet(isPresented: $model.isShowingSyncedTabs) {
+            SyncedTabsView { url in model.openSyncedURL(url) }
+                .environment(sync)
+        }
+        .sheet(item: $sync.signInAttempt) { attempt in
+            SignInView(attempt: attempt)
+                .environment(sync)
         }
         .sheet(isPresented: $model.isShowingHistory) {
             HistoryView()

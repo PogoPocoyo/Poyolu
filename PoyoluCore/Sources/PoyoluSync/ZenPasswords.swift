@@ -4,11 +4,11 @@ import Foundation
 // Mozilla's logins component on the device. This file holds the decisions
 // that don't need that component, so they can be tested anywhere.
 //
-// Secrets in these types are kept in memory and in the Keychain only. None of
-// them are Codable into backups, logged, or described with their password.
+// Secrets in these types are kept in memory and in the Keychain only. They are
+// never written to backups or logs, and their descriptions hide the password.
 
 /// The fields of a saved login that a person can edit.
-public struct LoginFields: Equatable, Sendable {
+public struct LoginFields: Codable, Equatable, Sendable {
     public var origin: String
     public var username: String
     public var password: String
@@ -56,7 +56,7 @@ extension SavedLogin: CustomStringConvertible {
 /// An edit the person made in Poyolu that hasn't been applied yet. It keeps
 /// the login as it was when editing started, so a change made meanwhile on
 /// another device is noticed instead of overwritten.
-public struct PendingLoginEdit: Equatable, Sendable, Identifiable {
+public struct PendingLoginEdit: Codable, Equatable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable { case update, add, delete }
 
     public var id: UUID
@@ -159,10 +159,10 @@ public enum LoginEditReconciler {
 /// Before Poyolu may change real saved logins, the person proves with a dummy
 /// login that an edit made in Poyolu reaches Zen and an edit made in Zen
 /// reaches Poyolu. Until then Zen Passwords is read-only.
-public struct PasswordSyncCheck: Equatable, Sendable {
+public struct PasswordSyncCheck: Codable, Equatable, Sendable {
     public static let origin = "https://poyolu-sync-check.invalid"
 
-    public enum Step: Equatable, Sendable {
+    public enum Step: String, Codable, Equatable, Sendable {
         /// Poyolu adds the dummy login and syncs.
         case notStarted
         /// The person finds the dummy login in Zen and changes its password to `zenCode`.

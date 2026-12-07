@@ -27,6 +27,9 @@ final class BrowserModel {
     var isShowingSettings = false
     var isShowingHistory = false
     var isShowingDownloads = false
+    var isShowingSyncedTabs = false
+    /// A page whose passkey sign-in failed because this build can't use passkeys.
+    var passkeyFallbackURL: URL?
     var readerArticle: ReaderArticle?
     /// A non-web link a page asked to open, waiting for the user's answer.
     var pendingExternalURL: URL?
@@ -174,6 +177,22 @@ final class BrowserModel {
             return
         }
         if AddressResolver.isStorableWebURL(url) { openInNewTab(url, mode: .normal) }
+    }
+
+    /// Opens a tab from Sync (a synced tab, or one sent from another device) as a normal tab.
+    func openSyncedURL(_ url: URL) {
+        guard AddressResolver.isStorableWebURL(url) else { return }
+        openInNewTab(url, mode: .normal)
+    }
+
+    func openReceivedTabs(_ urls: [URL]) {
+        let web = urls.filter(AddressResolver.isStorableWebURL)
+        guard !web.isEmpty else { return }
+        for url in web { tabs.open(url: url, mode: .normal, after: nil) }
+        isShowingTabSwitcher = false
+        materializeSelectedTab()
+        scheduleSave()
+        showToast(web.count == 1 ? "Opened a tab sent from another device" : "Opened \(web.count) tabs sent from other devices")
     }
 
     func openPendingSharedURLs() {
@@ -705,6 +724,20 @@ extension BrowserModel: WebTabHost {
                 items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.count
             }.value
             if blocked > 0, webTab.url?.host == pageHost { webTab.blockedCount += blocked }
+        }
+    }
+
+    var passkeysAvailable: Bool { PasskeySupport.isAvailable }
+
+    func webTabPasskeyFailed(_ webTab: WebTab) {
+        guard webTab === selectedWebTab || webTab === activePeek, let url = webTab.url else { return }
+        passkeyFallbackURL = url
+    }
+
+    /// Opens a page in Safari, where passkeys and Apple Passwords work natively.
+    func openInSafari(_ url: URL) {
+        if let safari = ExternalBrowser.safari.url(for: url) {
+            UIApplication.shared.open(safari)
         }
     }
 }

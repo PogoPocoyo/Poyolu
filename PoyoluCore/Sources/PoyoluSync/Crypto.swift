@@ -2,12 +2,19 @@ import Crypto
 import _CryptoExtras
 import Foundation
 
-public enum SyncCryptoError: Error, Equatable {
+public enum SyncCryptoError: Error, Equatable, CustomStringConvertible {
     case invalidBase64
     case invalidKey
     case hmacMismatch
     case decryptionFailed
     case malformed(String)
+
+    public var description: String {
+        switch self {
+        case .invalidBase64, .malformed: return "Sync data was in an unexpected format."
+        case .invalidKey, .hmacMismatch, .decryptionFailed: return "Sync data couldn't be decrypted with this account's key."
+        }
+    }
 }
 
 // MARK: - Encoding helpers

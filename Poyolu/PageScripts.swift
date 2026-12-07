@@ -4,6 +4,34 @@ import PoyoluCore
 /// JavaScript that Poyolu injects into pages. All of it is Poyolu's own.
 enum PageScripts {
     static let resourceMessage = "poyoluResources"
+    static let passkeyMessage = "poyoluPasskey"
+
+    /// In builds without passkey support, tells Poyolu when a page's passkey
+    /// request fails so it can offer Safari. It never sees or changes the
+    /// request or its result.
+    static let passkeyWatcher = #"""
+    (function() {
+      var credentials = navigator.credentials;
+      if (!credentials || !credentials.get) { return; }
+      function watch(name) {
+        var original = credentials[name];
+        if (typeof original !== 'function') { return; }
+        credentials[name] = function(options) {
+          var promise = original.apply(credentials, arguments);
+          if (options && options.publicKey) {
+            promise.catch(function(error) {
+              if (error && (error.name === 'NotAllowedError' || error.name === 'SecurityError' || error.name === 'NotSupportedError')) {
+                try { window.webkit.messageHandlers.poyoluPasskey.postMessage(error.name); } catch (e) {}
+              }
+            });
+          }
+          return promise;
+        };
+      }
+      watch('get');
+      watch('create');
+    })();
+    """#
 
     /// Reports the URLs of resources a page tries to load (so blocked ones can
     /// be counted) and remembers when the user last interacted with the page

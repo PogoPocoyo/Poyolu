@@ -165,8 +165,9 @@ public struct FxAAccountState: Codable, Equatable, Sendable {
 
 /// One sign-in attempt: the ephemeral key for receiving the Sync key, PKCE
 /// and state. Created when the sign-in page opens.
-public struct FxASignInAttempt: Sendable {
+public struct FxASignInAttempt: Sendable, Identifiable {
     public let state: String
+    public var id: String { state }
     public let pkce: PKCE
     public let keyPair: P256.KeyAgreement.PrivateKey
 
@@ -348,6 +349,15 @@ public struct FxAClient: Sendable {
         public var lastAccess: Date?
         /// The encrypted Send Tab keys, if the device can receive tabs.
         public var sendTabKeys: String?
+
+        public init(id: String, name: String, type: String, isCurrentDevice: Bool, lastAccess: Date?, sendTabKeys: String?) {
+            self.id = id
+            self.name = name
+            self.type = type
+            self.isCurrentDevice = isCurrentDevice
+            self.lastAccess = lastAccess
+            self.sendTabKeys = sendTabKeys
+        }
     }
 
     /// Registers or updates Poyolu as a device that can receive tabs.

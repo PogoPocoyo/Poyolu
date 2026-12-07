@@ -23,6 +23,10 @@ protocol WebTabHost: AnyObject {
     func webTab(_ tab: WebTab, startedDownload download: WKDownload)
     func webTabConfirmPrivateDownload(_ tab: WebTab, filename: String) async -> Bool
     func webTab(_ tab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL)
+    /// Whether this build can use passkeys in web pages.
+    var passkeysAvailable: Bool { get }
+    /// A page's passkey request failed in a build without passkey support.
+    func webTabPasskeyFailed(_ tab: WebTab)
 }
 
 /// A live web view for one tab (or a Quick Peek sheet) plus the page state
@@ -85,6 +89,7 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
 
         messageProxy.target = self
         configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
+        configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
         for list in host?.contentRuleLists ?? [] {
             configuration.userContentController.add(list)
         }
@@ -186,6 +191,7 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         observations.removeAll()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.scrollView.delegate = nil
@@ -206,6 +212,9 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         }
         if let scriptlets = host?.scriptletSource(for: url) {
             controller.addUserScript(WKUserScript(source: scriptlets, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if host?.passkeysAvailable == false {
+            controller.addUserScript(WKUserScript(source: PageScripts.passkeyWatcher, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
     }
 
@@ -400,7 +409,11 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame else { return }
-        target?.receivedResources(message.body)
+        if message.name == PageScripts.passkeyMessage {
+            if let target { target.host?.webTabPasskeyFailed(target) }
+        } else {
+            target?.receivedResources(message.body)
+        }
     }
 }
 

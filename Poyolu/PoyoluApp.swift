@@ -1,15 +1,27 @@
 import PoyoluCore
+import PoyoluSync
 import SwiftUI
 
 @main
 struct PoyoluApp: App {
-    @State private var model = BrowserModel()
+    @State private var model: BrowserModel
+    @State private var sync: SyncModel
+    @State private var passwords: ZenPasswordsModel
     @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let sync = SyncModel()
+        _sync = State(initialValue: sync)
+        _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
+        _model = State(initialValue: BrowserModel())
+    }
 
     var body: some Scene {
         WindowGroup {
             BrowserView()
                 .environment(model)
+                .environment(sync)
+                .environment(passwords)
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
                     if scenePhase != .active && model.selectedMode == .private {
@@ -17,11 +29,22 @@ struct PoyoluApp: App {
                     }
                 }
                 .onOpenURL { url in model.openExternally(url) }
+                .task {
+                    sync.onReceivedTabs = { [model] entries in
+                        model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
+                    }
+                    sync.onSignOut = { [passwords] in passwords.signedOut() }
+                    await sync.receiveTabs()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
-                    case .background: model.appDidEnterBackground()
+                    case .background:
+                        model.appDidEnterBackground()
+                        passwords.lock()
                     case .inactive: model.saveNow()
-                    case .active: model.openPendingSharedURLs()
+                    case .active:
+                        model.openPendingSharedURLs()
+                        Task { await sync.receiveTabs() }
                     @unknown default: break
                     }
                 }

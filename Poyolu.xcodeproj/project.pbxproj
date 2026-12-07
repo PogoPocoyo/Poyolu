@@ -8,6 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000003 /* PoyoluCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* PoyoluCore */; };
+		A10000000000000000000005 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000006 /* PoyoluSync */; };
+		A10000000000000000000007 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000008 /* PoyoluSync */; };
+		A10000000000000000000092 /* MozillaRustComponents in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000091 /* MozillaRustComponents */; };
 		A10000000000000000000004 /* PoyoluShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* PoyoluShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -63,6 +66,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000003 /* PoyoluCore in Frameworks */,
+				A10000000000000000000005 /* PoyoluSync in Frameworks */,
+				A10000000000000000000092 /* MozillaRustComponents in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -70,6 +75,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000007 /* PoyoluSync in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -129,6 +135,8 @@
 			name = Poyolu;
 			packageProductDependencies = (
 				A10000000000000000000002 /* PoyoluCore */,
+				A10000000000000000000006 /* PoyoluSync */,
+				A10000000000000000000091 /* MozillaRustComponents */,
 			);
 			productName = Poyolu;
 			productReference = A10000000000000000000010 /* Poyolu.app */;
@@ -150,6 +158,9 @@
 				A10000000000000000000021 /* ShareExtension */,
 			);
 			name = PoyoluShare;
+			packageProductDependencies = (
+				A10000000000000000000008 /* PoyoluSync */,
+			);
 			productName = PoyoluShare;
 			productReference = A10000000000000000000013 /* PoyoluShare.appex */;
 			productType = "com.apple.product-type.app-extension";
@@ -183,6 +194,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				A10000000000000000000001 /* XCLocalSwiftPackageReference "PoyoluCore" */,
+				A10000000000000000000090 /* XCLocalSwiftPackageReference "Vendor/MozillaRustComponents" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000041 /* Products */;
@@ -442,12 +454,28 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = PoyoluCore;
 		};
+		A10000000000000000000090 /* XCLocalSwiftPackageReference "Vendor/MozillaRustComponents" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/MozillaRustComponents;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000000002 /* PoyoluCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PoyoluCore;
+		};
+		A10000000000000000000006 /* PoyoluSync */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PoyoluSync;
+		};
+		A10000000000000000000008 /* PoyoluSync */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PoyoluSync;
+		};
+		A10000000000000000000091 /* MozillaRustComponents */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MozillaRustComponents;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
