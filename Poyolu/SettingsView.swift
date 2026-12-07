@@ -37,6 +37,36 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("Browsing") {
+                    NavigationLink {
+                        BlockingSettingsView().environment(model)
+                    } label: {
+                        LabeledContent("Content Blocking", value: model.settings.contentBlocking ? "On" : "Off")
+                    }
+                    Picker("Links to Other Apps", selection: externalApps) {
+                        ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
+                            Text(setting.displayName).tag(setting)
+                        }
+                    }
+                    NavigationLink("Downloads") {
+                        DownloadSettingsView().environment(model)
+                    }
+                    Toggle("Hide Toolbar When Scrolling", isOn: hideToolbar)
+                }
+
+                Section {
+                    Toggle("Lock Private Tabs", isOn: lockPrivate)
+                    NavigationLink {
+                        PrivateSignInsView().environment(model)
+                    } label: {
+                        LabeledContent("Private Sign-ins", value: "\(model.privateSignIns.sites.count)")
+                    }
+                } header: {
+                    Text("Private Browsing")
+                } footer: {
+                    Text("Locking asks for Face ID or your passcode before showing Private tabs after you leave Poyolu. Private tabs never appear in history, backups or restored tabs.")
+                }
+
                 Section {
                     Button("Export Backup…", action: export)
                     Button("Import Backup…") { isImporting = true }
@@ -89,6 +119,21 @@ struct SettingsView: View {
     private var launchBehavior: Binding<LaunchBehavior> {
         Binding(get: { model.settings.launchBehavior },
                 set: { value in model.updateSettings { $0.launchBehavior = value } })
+    }
+
+    private var externalApps: Binding<ExternalAppSetting> {
+        Binding(get: { model.settings.externalApps },
+                set: { value in model.updateSettings { $0.externalApps = value } })
+    }
+
+    private var hideToolbar: Binding<Bool> {
+        Binding(get: { model.settings.hideToolbarOnScroll },
+                set: { value in model.updateSettings { $0.hideToolbarOnScroll = value } })
+    }
+
+    private var lockPrivate: Binding<Bool> {
+        Binding(get: { model.settings.lockPrivateTabs },
+                set: { value in model.updateSettings { $0.lockPrivateTabs = value } })
     }
 
     private var searchEngine: Binding<SearchEngine> {

@@ -1,25 +1,44 @@
 import Foundation
+import LocalAuthentication
 import Observation
 import PoyoluCore
 import UIKit
+import WebKit
 
-/// The app's state: tabs, Essentials, settings and the live web views.
-/// Pure rules live in PoyoluCore; this class wires them to WebKit and disk.
+/// The app's state: tabs, Essentials, settings, history and the live web
+/// views. Pure rules live in PoyoluCore; this class wires them to WebKit,
+/// the file system and the UI.
 @MainActor
 @Observable
 final class BrowserModel {
     private(set) var tabs: TabStore
     private(set) var essentials: Essentials
     private(set) var settings: BrowserSettings
+    private(set) var history: History
+    private(set) var sitePreferences: SitePreferenceStore
+    private(set) var privateSignIns: PrivateSignInExceptions
+
+    let blocker: ContentBlocker
+    let downloads: DownloadManager
 
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
     var isShowingTabSwitcher = false
     var isShowingSettings = false
+    var isShowingHistory = false
+    var isShowingDownloads = false
+    var readerArticle: ReaderArticle?
     /// A non-web link a page asked to open, waiting for the user's answer.
     var pendingExternalURL: URL?
+    var pendingPrivateDownload: PendingPrivateDownload?
+    /// A short message shown at the bottom of the screen.
+    var toast: String?
+    /// Private tabs are hidden until Face ID / passcode succeeds.
+    private(set) var isPrivateLocked = false
     /// Incremented to ask the address bar to take focus (e.g. for a new tab).
     private(set) var addressFocusRequest = 0
+    /// Incremented when a tab's web view is replaced, so views refresh.
+    private(set) var webViewRevision = 0
 
     @ObservationIgnored private var webTabs: [UUID: WebTab] = [:]
     @ObservationIgnored private var peekSourceID: UUID?
@@ -27,14 +46,34 @@ final class BrowserModel {
     @ObservationIgnored private var adoptPeekOnDismiss = false
     @ObservationIgnored private let stateStore: StateStore
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var historySaveTask: Task<Void, Never>?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    struct PendingPrivateDownload: Identifiable {
+        let id = UUID()
+        let filename: String
+        let decide: (Bool) -> Void
+    }
 
     init(stateStore: StateStore = BrowserModel.defaultStateStore()) {
         self.stateStore = stateStore
         let settings = stateStore.loadSettings()
         self.settings = settings
         essentials = stateStore.loadEssentials()
+        history = History(entries: stateStore.load([HistoryEntry].self, from: "history.json") ?? [])
+        sitePreferences = stateStore.load(SitePreferenceStore.self, from: "site-preferences.json") ?? SitePreferenceStore()
+        privateSignIns = stateStore.load(PrivateSignInExceptions.self, from: "private-signins.json") ?? PrivateSignInExceptions()
         tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior)
+        blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
+        downloads = DownloadManager(stateStore: stateStore)
+
+        blocker.onRuleListsChanged = { [weak self] lists in
+            guard let self else { return }
+            for webTab in self.webTabs.values { webTab.replaceContentRuleLists(lists) }
+            self.activePeek?.replaceContentRuleLists(lists)
+        }
         materializeSelectedTab()
+        Task { await self.startBlocking() }
     }
 
     nonisolated static func defaultStateStore() -> StateStore {
@@ -44,8 +83,22 @@ final class BrowserModel {
     }
 
     func updateSettings(_ change: (inout BrowserSettings) -> Void) {
+        let before = settings
         change(&settings)
         try? stateStore.saveSettings(settings)
+        if before.contentBlocking != settings.contentBlocking || before.enabledFilterLists != settings.enabledFilterLists {
+            Task { await recompileBlocking(download: settings.contentBlocking && before.enabledFilterLists != settings.enabledFilterLists) }
+        }
+    }
+
+    func showToast(_ message: String) {
+        toast = message
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            self?.toast = nil
+        }
     }
 
     // MARK: - Selected tab
@@ -56,6 +109,7 @@ final class BrowserModel {
 
     /// The live web view of the selected tab, or nil when it shows Essentials.
     var selectedWebTab: WebTab? {
+        _ = webViewRevision
         guard let id = tabs.selectedID else { return nil }
         return webTabs[id]
     }
@@ -66,28 +120,16 @@ final class BrowserModel {
     /// yet, e.g. a tab restored at launch. Its URL loads fresh.
     private func materializeSelectedTab() {
         guard let tab = tabs.selected, webTabs[tab.id] == nil, let url = tab.url else { return }
-        let webTab = makeWebTab(for: tab)
+        let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
         webTab.load(url)
     }
 
-    private func makeWebTab(for tab: TabRecord) -> WebTab {
-        let webTab = WebTab(mode: tab.mode)
-        attach(webTab, to: tab.id)
+    private func makeWebTab(for tab: TabRecord, storeID: UUID?) -> WebTab {
+        let webTab = WebTab(mode: tab.mode, privateStoreID: storeID, host: self)
+        webTab.tabID = tab.id
+        webTabs[tab.id] = webTab
+        webViewRevision += 1
         return webTab
-    }
-
-    private func attach(_ webTab: WebTab, to tabID: UUID) {
-        webTab.tabID = tabID
-        webTab.onPageChange = { [weak self] webTab in self?.pageChanged(webTab) }
-        webTab.onPeekLink = { [weak self] url, source in self?.startPeek(url, from: source) }
-        webTab.onExternalURL = { [weak self] url in self?.pendingExternalURL = url }
-        webTabs[tabID] = webTab
-    }
-
-    private func pageChanged(_ webTab: WebTab) {
-        guard let id = webTab.tabID else { return }
-        tabs.update(id, url: webTab.url, title: webTab.title)
-        if webTab.mode == .normal { scheduleSave() }
     }
 
     // MARK: - Navigation
@@ -102,7 +144,14 @@ final class BrowserModel {
     func load(_ url: URL) {
         if tabs.selected == nil { tabs.open(mode: .normal) }
         guard let tab = tabs.selected else { return }
-        let webTab = webTabs[tab.id] ?? makeWebTab(for: tab)
+        let storeID = tab.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let webTab: WebTab
+        if let existing = webTabs[tab.id], existing.privateStoreID == storeID {
+            webTab = existing
+        } else {
+            webTabs.removeValue(forKey: tab.id)?.tearDown()
+            webTab = makeWebTab(for: tab, storeID: storeID)
+        }
         tabs.update(tab.id, url: url, title: "")
         webTab.load(url)
         if tab.mode == .normal { scheduleSave() }
@@ -111,6 +160,32 @@ final class BrowserModel {
     func goBack() { selectedWebTab?.goBack() }
     func goForward() { selectedWebTab?.goForward() }
     func reloadOrStop() { selectedWebTab?.reloadOrStop() }
+
+    func focusAddressBar() { addressFocusRequest += 1 }
+
+    /// Opens a URL handed to Poyolu from outside (share extension, links).
+    func openExternally(_ url: URL) {
+        if url.scheme?.lowercased() == "poyolu" {
+            let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "url" })?.value
+            if let target, let resolved = AddressResolver.resolve(target, engine: settings.searchEngine) {
+                openInNewTab(resolved.url, mode: .normal)
+            }
+            return
+        }
+        if AddressResolver.isStorableWebURL(url) { openInNewTab(url, mode: .normal) }
+    }
+
+    func openPendingSharedURLs() {
+        for url in SharedInbox.takeAll() { openInNewTab(url, mode: .normal) }
+    }
+
+    private func openInNewTab(_ url: URL, mode: BrowsingMode, after sourceID: UUID? = nil) {
+        tabs.open(url: url, mode: mode, after: sourceID)
+        isShowingTabSwitcher = false
+        materializeSelectedTab()
+        scheduleSave()
+    }
 
     // MARK: - Tabs
 
@@ -133,7 +208,28 @@ final class BrowserModel {
         tabs.close(id)
         if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
         materializeSelectedTab()
+        webViewRevision += 1
         scheduleSave()
+    }
+
+    func closeSelectedTab() {
+        if let id = tabs.selectedID { close(id) }
+    }
+
+    func closeAllPrivateTabs() {
+        for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
+        tabs.closeAll(in: .private)
+        if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
+        materializeSelectedTab()
+        webViewRevision += 1
+        scheduleSave()
+    }
+
+    /// Selects the next (+1) or previous (-1) tab in the current section.
+    func cycleTabs(by delta: Int) {
+        let section = tabs.tabs(in: selectedMode)
+        guard section.count > 1, let index = section.firstIndex(where: { $0.id == tabs.selectedID }) else { return }
+        select(section[(index + delta + section.count) % section.count].id)
     }
 
     // MARK: - Quick Peek
@@ -145,9 +241,8 @@ final class BrowserModel {
             return
         }
         activePeek?.tearDown()
-        let peekTab = WebTab(mode: source.mode)
-        peekTab.onPeekLink = { [weak self] url, tab in self?.startPeek(url, from: tab) }
-        peekTab.onExternalURL = { [weak self] url in self?.pendingExternalURL = url }
+        let storeID = source.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let peekTab = WebTab(mode: source.mode, privateStoreID: storeID, host: self)
         peekSourceID = source.tabID
         adoptPeekOnDismiss = false
         activePeek = peekTab
@@ -181,7 +276,9 @@ final class BrowserModel {
         }
         let record = tabs.openLink(url, title: peekTab.title, from: peekSourceID ?? UUID())
             ?? tabs.open(url: url, title: peekTab.title, mode: peekTab.mode)
-        attach(peekTab, to: record.id)
+        peekTab.tabID = record.id
+        webTabs[record.id] = peekTab
+        webViewRevision += 1
         if record.mode == .normal { scheduleSave() }
     }
 
@@ -199,8 +296,10 @@ final class BrowserModel {
         guard let tab = selectedTab, let url = tab.url else { return }
         if let pin = essentials.pin(for: url) {
             essentials.remove(pin.id)
+            showToast("Removed from Essentials")
         } else {
             _ = try? essentials.add(url: url, title: tab.title)
+            showToast("Pinned to Essentials")
         }
         saveEssentials()
     }
@@ -233,6 +332,237 @@ final class BrowserModel {
         try? stateStore.saveEssentials(essentials)
     }
 
+    // MARK: - Page tools
+
+    var selectedSitePreferences: SitePreferences {
+        sitePreferences.preferences(for: selectedTab?.url)
+    }
+
+    var selectedSite: String? { SiteKey.site(for: selectedTab?.url) }
+
+    func toggleDarkMode() {
+        updateSitePreference { $0.darkMode = !($0.darkMode ?? false) }
+        selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+    }
+
+    func toggleDesktopSite() {
+        updateSitePreference { $0.desktopSite = !($0.desktopSite ?? false) }
+        selectedWebTab?.applySitePreferences(reloadForDesktopChange: true)
+    }
+
+    func zoom(by direction: Int) {
+        let current = sitePreferences.zoom(for: selectedTab?.url)
+        let next = direction == 0 ? 1.0 : SitePreferenceStore.step(current, by: direction)
+        updateSitePreference { $0.zoom = next }
+        selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+    }
+
+    func toggleBlockingForSelectedSite() {
+        let enabled = sitePreferences.blockingEnabled(for: selectedTab?.url)
+        updateSitePreference { $0.blockingEnabled = !enabled }
+        Task {
+            await recompileBlocking(download: false)
+            selectedWebTab?.reloadOrStop()
+        }
+    }
+
+    private func updateSitePreference(_ change: (inout SitePreferences) -> Void) {
+        guard let url = selectedTab?.url else { return }
+        sitePreferences.update(for: url, change)
+        // Private browsing must not leave per-site traces on disk.
+        if selectedMode == .normal {
+            try? stateStore.save(sitePreferences, to: "site-preferences.json")
+        }
+    }
+
+    func copySelectedLink() {
+        guard let url = selectedTab?.url else { return }
+        UIPasteboard.general.url = url
+        showToast("Link copied")
+    }
+
+    func findInPage() {
+        selectedWebTab?.showFind()
+    }
+
+    func showReader() {
+        guard let webTab = selectedWebTab else { return }
+        Task {
+            if let article = await webTab.extractReaderArticle(), !article.html.isEmpty {
+                readerArticle = article
+            } else {
+                showToast("Reader isn't available for this page")
+            }
+        }
+    }
+
+    func openInOtherBrowser(_ browser: ExternalBrowser) {
+        guard let url = selectedTab?.url, let target = browser.url(for: url) else { return }
+        UIApplication.shared.open(target)
+    }
+
+    // MARK: - History
+
+    private func recordHistory(_ webTab: WebTab) {
+        guard webTab.mode == .normal, webTab.tabID != nil, let url = webTab.url else { return }
+        history.recordVisit(url: url, title: webTab.title, mode: .normal, at: Date())
+        scheduleHistorySave()
+    }
+
+    func removeHistoryEntry(_ id: UUID) {
+        history.remove(id)
+        scheduleHistorySave()
+    }
+
+    func clearHistory(since date: Date?) {
+        if let date { history.clear(since: date) } else { history.clearAll() }
+        scheduleHistorySave()
+    }
+
+    /// Forget This Site: removes its history (subdomains included), its
+    /// per-site settings and its cookies and website data in normal browsing.
+    func forgetSite(_ site: String) async {
+        history.forgetSite(site)
+        sitePreferences.forgetSite(site)
+        try? stateStore.save(sitePreferences, to: "site-preferences.json")
+        scheduleHistorySave()
+        let store = WKWebsiteDataStore.default()
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types)
+        let matching = records.filter { SiteKey.host($0.displayName, belongsTo: site) }
+        await store.removeData(ofTypes: types, for: matching)
+        showToast("Forgot \(site)")
+    }
+
+    func openHistoryEntry(_ entry: HistoryEntry) {
+        isShowingHistory = false
+        load(entry.url)
+    }
+
+    private func scheduleHistorySave() {
+        historySaveTask?.cancel()
+        historySaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            try? self.stateStore.save(self.history.entries, to: "history.json")
+        }
+    }
+
+    // MARK: - Content blocking
+
+    private func startBlocking() async {
+        await recompileBlocking(download: false)
+        if settings.contentBlocking, blocker.needsUpdate(enabled: settings.enabledFilterLists) {
+            try? await Task.sleep(for: .seconds(4))
+            await blocker.update(enabled: settings.enabledFilterLists,
+                                 disabledSites: sitePreferences.blockingDisabledSites,
+                                 blockingOn: settings.contentBlocking)
+        }
+    }
+
+    func recompileBlocking(download: Bool) async {
+        if download {
+            await blocker.update(enabled: settings.enabledFilterLists,
+                                 disabledSites: sitePreferences.blockingDisabledSites,
+                                 blockingOn: settings.contentBlocking)
+        } else {
+            await blocker.compile(enabled: settings.enabledFilterLists,
+                                  disabledSites: sitePreferences.blockingDisabledSites,
+                                  blockingOn: settings.contentBlocking)
+        }
+    }
+
+    func enableBlocking(on site: String) {
+        sitePreferences.update(for: URL(string: "https://\(site)")) { $0.blockingEnabled = nil }
+        try? stateStore.save(sitePreferences, to: "site-preferences.json")
+        Task { await recompileBlocking(download: false) }
+    }
+
+    // MARK: - Private browsing
+
+    var canStaySignedInOnSelectedSite: Bool {
+        selectedMode == .private && AddressResolver.isStorableWebURL(selectedTab?.url)
+    }
+
+    var isSelectedSiteSignInException: Bool {
+        privateSignIns.storeID(for: selectedTab?.url) != nil
+    }
+
+    /// Stay Signed In: this site's Private tabs get a dedicated persistent
+    /// store, kept on this device only and separate from normal browsing.
+    func toggleStaySignedInForSelectedSite() {
+        guard let tab = selectedTab, tab.mode == .private, let url = tab.url, let site = SiteKey.site(for: url) else { return }
+        if privateSignIns.storeID(for: url) != nil {
+            Task { await removePrivateSignIn(site: site) }
+        } else {
+            privateSignIns.add(for: url)
+            savePrivateSignIns()
+            // Reopen the page in the site's own store; the user signs in once more.
+            load(url)
+            showToast("Private sign-ins on \(site) will be kept")
+        }
+    }
+
+    func removePrivateSignIn(site: String) async {
+        guard let id = privateSignIns.remove(site: site) else { return }
+        savePrivateSignIns()
+        await deletePrivateStores([id])
+    }
+
+    func forgetAllPrivateSignIns() async {
+        let ids = privateSignIns.removeAll()
+        savePrivateSignIns()
+        await deletePrivateStores(ids)
+        showToast("Private sign-ins forgotten")
+    }
+
+    private func deletePrivateStores(_ ids: [UUID]) async {
+        // A store can't be deleted while a web view uses it.
+        for (tabID, webTab) in webTabs where webTab.privateStoreID.map(ids.contains) == true {
+            webTab.tearDown()
+            webTabs[tabID] = nil
+            if let url = tabs.tab(tabID)?.url, tabs.selectedID == tabID {
+                let fresh = makeWebTab(for: tabs.tab(tabID)!, storeID: nil)
+                fresh.load(url)
+            }
+        }
+        webViewRevision += 1
+        for id in ids {
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
+    }
+
+    private func savePrivateSignIns() {
+        try? stateStore.save(privateSignIns, to: "private-signins.json")
+        // On-device only: keep it out of iCloud and Finder backups.
+        var url = stateStore.fileURL("private-signins.json")
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
+
+    /// Locks Private tabs (if enabled) when Poyolu goes to the background.
+    func appDidEnterBackground() {
+        saveNow()
+        if settings.lockPrivateTabs, !tabs.tabs(in: .private).isEmpty {
+            isPrivateLocked = true
+        }
+    }
+
+    func unlockPrivateTabs() async {
+        let context = LAContext()
+        context.localizedCancelTitle = "Cancel"
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            // No passcode set: nothing to authenticate against.
+            isPrivateLocked = false
+            return
+        }
+        if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock your Private tabs")) == true {
+            isPrivateLocked = false
+        }
+    }
+
     // MARK: - Backups
 
     func makeBackupFile() throws -> BackupFile {
@@ -258,6 +588,7 @@ final class BrowserModel {
             if let first = tabs.tabs.first { tabs.select(first.id) } else { tabs.open(mode: .normal) }
         }
         materializeSelectedTab()
+        webViewRevision += 1
         saveEssentials()
         saveNow()
     }
@@ -277,6 +608,104 @@ final class BrowserModel {
     func saveNow() {
         saveTask?.cancel()
         try? stateStore.saveSession(SessionSnapshot(capturing: tabs))
+    }
+}
+
+// MARK: - WebTabHost
+
+extension BrowserModel: WebTabHost {
+    var contentRuleLists: [WKContentRuleList] { blocker.ruleLists }
+    var externalAppSetting: ExternalAppSetting { settings.externalApps }
+
+    func sitePreferences(for url: URL?) -> SitePreferences {
+        sitePreferences.preferences(for: url)
+    }
+
+    func scriptletSource(for url: URL?) -> String? {
+        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: url) else { return nil }
+        return blocker.scriptletSource(for: url)
+    }
+
+    func privateStoreID(for url: URL?) -> UUID? {
+        privateSignIns.storeID(for: url)
+    }
+
+    func webTabPageChanged(_ webTab: WebTab) {
+        guard let id = webTab.tabID else { return }
+        tabs.update(id, url: webTab.url, title: webTab.title)
+        if webTab.mode == .normal {
+            if let url = webTab.url { history.updateTitle(webTab.title, for: url, mode: .normal) }
+            scheduleSave()
+        }
+    }
+
+    func webTabDidFinishLoad(_ webTab: WebTab) {
+        recordHistory(webTab)
+    }
+
+    func webTab(_ webTab: WebTab, wantsPeekAt url: URL) {
+        startPeek(url, from: webTab)
+    }
+
+    func webTab(_ webTab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool) {
+        if userTapped {
+            UIApplication.shared.open(url)
+        } else {
+            pendingExternalURL = url
+        }
+    }
+
+    func webTab(_ webTab: WebTab, wantsNewTabWith request: URLRequest) {
+        guard let url = request.url else { return }
+        if let sourceID = webTab.tabID {
+            openInNewTab(url, mode: webTab.mode, after: sourceID)
+        } else {
+            webTab.load(url) // inside Quick Peek, stay in the peek
+        }
+    }
+
+    func webTab(_ webTab: WebTab, needsStore storeID: UUID?, toLoad url: URL) {
+        if webTab === activePeek {
+            let replacement = WebTab(mode: webTab.mode, privateStoreID: storeID, host: self)
+            webTab.tearDown()
+            activePeek = replacement
+            replacement.load(url)
+            peek = replacement
+            return
+        }
+        guard let tabID = webTab.tabID, let tab = tabs.tab(tabID) else { return }
+        webTab.tearDown()
+        webTabs[tabID] = nil
+        let replacement = makeWebTab(for: tab, storeID: storeID)
+        replacement.load(url)
+    }
+
+    func webTab(_ webTab: WebTab, startedDownload download: WKDownload) {
+        downloads.start(download, mode: webTab.mode)
+        if webTab.mode == .normal { showToast("Downloading…") }
+    }
+
+    func webTabConfirmPrivateDownload(_ webTab: WebTab, filename: String) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var resumed = false
+            pendingPrivateDownload = PendingPrivateDownload(filename: filename) { allowed in
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: allowed)
+            }
+        }
+    }
+
+    func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
+        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
+              let matcher = blocker.matcher, let pageHost = pageURL.host else { return }
+        let items = resources
+        Task {
+            let blocked = await Task.detached(priority: .utility) {
+                items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.count
+            }.value
+            if blocked > 0, webTab.url?.host == pageHost { webTab.blockedCount += blocked }
+        }
     }
 }
 

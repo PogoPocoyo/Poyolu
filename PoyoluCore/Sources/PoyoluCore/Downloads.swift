@@ -17,6 +17,8 @@ public struct DownloadRecord: Codable, Equatable, Identifiable, Sendable {
     public var bytes: Int64
     public var startedAt: Date
     public var state: DownloadState
+    /// Name of the user-chosen folder the file was moved to, if any.
+    public var savedToFolder: String?
 
     public init(id: UUID = UUID(), filename: String, sourceURL: URL?, relativePath: String? = nil,
                 bytes: Int64 = 0, startedAt: Date, state: DownloadState = .inProgress) {

@@ -28,7 +28,9 @@ struct TabSwitcherView: View {
             }
             .background(Color(.systemGroupedBackground))
             .overlay {
-                if tabs.isEmpty {
+                if mode == .private && model.isPrivateLocked && !tabs.isEmpty {
+                    PrivateLockView()
+                } else if tabs.isEmpty {
                     ContentUnavailableView(
                         mode == .private ? "No Private Tabs" : "No Tabs",
                         systemImage: mode == .private ? "eyeglasses" : "square.on.square",
@@ -57,6 +59,11 @@ struct TabSwitcherView: View {
                         Image(systemName: "plus")
                     }
                     .accessibilityLabel(mode == .private ? "New Private Tab" : "New Tab")
+                }
+                if mode == .private && tabs.count > 1 && !model.isPrivateLocked {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Close All Private Tabs", role: .destructive) { model.closeAllPrivateTabs() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

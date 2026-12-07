@@ -3,12 +3,16 @@ import SwiftUI
 import UIKit
 
 /// The main screen: page content plus the address bar and controls. On iPhone
-/// the bar sits at the bottom; on iPad (regular width) it moves to the top.
+/// the bar sits at the bottom (one row in landscape) and tucks away while
+/// scrolling down; on iPad (regular width) it moves to the top.
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var barCollapsed = false
 
-    private var barOnTop: Bool { horizontalSizeClass == .regular }
+    private var barOnTop: Bool { horizontalSizeClass == .regular && verticalSizeClass == .regular }
+    private var isLandscapePhone: Bool { verticalSizeClass == .compact }
 
     var body: some View {
         @Bindable var model = model
@@ -20,11 +24,44 @@ struct BrowserView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if !barOnTop {
-                Divider()
-                BrowserBar(compact: true)
+                if barCollapsed {
+                    CollapsedBar { withAnimation(.snappy) { barCollapsed = false } }
+                } else {
+                    Divider()
+                    BrowserBar(compact: !isLandscapePhone)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
+        .background {
+            if let webTab = model.selectedWebTab {
+                ScrollWatcher(webTab: webTab) { down in
+                    guard !barOnTop, model.settings.hideToolbarOnScroll || isLandscapePhone else { return }
+                    if down != barCollapsed { withAnimation(.snappy) { barCollapsed = down } }
+                }
+            }
+        }
+        .onChange(of: model.tabs.selectedID) { _, _ in barCollapsed = false }
+        .statusBarHidden(isLandscapePhone && barCollapsed)
         .tint(model.selectedMode == .private ? Color.purple : Color.accentColor)
+        .overlay(alignment: .bottom) {
+            if let toast = model.toast {
+                Text(toast)
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 110)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: model.toast)
+        .overlay {
+            if model.isPrivateLocked && model.selectedMode == .private {
+                PrivateLockView()
+            }
+        }
         .sheet(item: $model.peek, onDismiss: { model.peekDidDismiss() }) { peek in
             PeekView(webTab: peek)
                 .environment(model)
@@ -36,6 +73,17 @@ struct BrowserView: View {
         .sheet(isPresented: $model.isShowingSettings) {
             SettingsView()
                 .environment(model)
+        }
+        .sheet(isPresented: $model.isShowingHistory) {
+            HistoryView()
+                .environment(model)
+        }
+        .sheet(isPresented: $model.isShowingDownloads) {
+            DownloadsView()
+                .environment(model)
+        }
+        .sheet(item: $model.readerArticle) { article in
+            ReaderView(article: article, isPrivate: model.selectedMode == .private)
         }
         .confirmationDialog(
             "Open in Another App?",
@@ -52,6 +100,32 @@ struct BrowserView: View {
         } message: { url in
             Text("This page wants to open a \(url.scheme ?? "") link outside Poyolu.")
         }
+        .confirmationDialog(
+            "Download in Private Tab?",
+            isPresented: Binding(get: { model.pendingPrivateDownload != nil },
+                                 set: { if !$0, let pending = model.pendingPrivateDownload {
+                                     pending.decide(false)
+                                     model.pendingPrivateDownload = nil
+                                 } }),
+            titleVisibility: .visible,
+            presenting: model.pendingPrivateDownload
+        ) { pending in
+            Button("Download and Choose Where to Save") {
+                pending.decide(true)
+                model.pendingPrivateDownload = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pending.decide(false)
+                model.pendingPrivateDownload = nil
+            }
+        } message: { pending in
+            Text("\(pending.filename) will only be saved where you choose in Files. Poyolu won't list it in Downloads.")
+        }
+        .fileMover(isPresented: Binding(get: { model.downloads.pendingPrivateExport != nil },
+                                        set: { if !$0 { model.downloads.finishPrivateExport() } }),
+                   file: model.downloads.pendingPrivateExport?.fileURL) { _ in
+            model.downloads.finishPrivateExport()
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -61,6 +135,41 @@ struct BrowserView: View {
         } else {
             EssentialsView()
         }
+    }
+}
+
+/// Reports the selected page's scroll direction.
+private struct ScrollWatcher: View {
+    @ObservedObject var webTab: WebTab
+    let onChange: (Bool) -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: webTab.isScrollingDown) { _, down in onChange(down) }
+    }
+}
+
+/// The slim bar shown while the toolbar is tucked away; tap to bring it back.
+private struct CollapsedBar: View {
+    @Environment(BrowserModel.self) private var model
+    let expand: () -> Void
+
+    var body: some View {
+        Button(action: expand) {
+            HStack(spacing: 4) {
+                if model.selectedMode == .private {
+                    Image(systemName: "eyeglasses")
+                }
+                Text(AddressResolver.displayHost(for: model.selectedTab?.url))
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(.bar)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show toolbar")
     }
 }
 
@@ -143,6 +252,7 @@ private func barButton(_ symbol: String, _ label: String, action: @escaping () -
             .font(.system(size: 19, weight: .medium))
             .frame(width: 44, height: 40)
     }
+    .hoverEffect(.highlight)
     .accessibilityLabel(label)
 }
 
@@ -170,39 +280,19 @@ private struct ProgressLine: View {
     }
 }
 
-/// The ⋯ menu: pinning, new tabs and settings.
+/// The ⋯ menu: page tools, site controls, tabs and settings.
 private struct BrowserMenu: View {
     @Environment(BrowserModel.self) private var model
 
     var body: some View {
         Menu {
-            if model.canPinSelectedPage {
-                Button {
-                    model.togglePinForSelectedPage()
-                } label: {
-                    if model.isSelectedPagePinned {
-                        Label("Remove from Essentials", systemImage: "pin.slash")
-                    } else {
-                        Label("Pin to Essentials", systemImage: "pin")
-                    }
-                }
-            }
-            Section {
-                Button { model.newTab(mode: .normal) } label: {
-                    Label("New Tab", systemImage: "plus.square.on.square")
-                }
-                Button { model.newTab(mode: .private) } label: {
-                    Label("New Private Tab", systemImage: "eyeglasses")
-                }
-            }
-            Button { model.isShowingSettings = true } label: {
-                Label("Settings", systemImage: "gearshape")
-            }
+            PageMenuContent()
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 19, weight: .medium))
                 .frame(width: 44, height: 40)
         }
+        .hoverEffect(.highlight)
         .accessibilityLabel("Menu")
     }
 }
@@ -224,6 +314,7 @@ private struct TabsButton: View {
             }
             .frame(width: 44, height: 40)
         }
+        .hoverEffect(.highlight)
         .accessibilityLabel("Tabs, \(count) open")
     }
 }

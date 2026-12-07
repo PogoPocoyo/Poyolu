@@ -278,19 +278,19 @@ public enum FilterParser {
     static func splitScriptletArguments(_ text: String) -> [String] {
         var parts: [String] = []
         var current = ""
-        var escaped = false
+        var previousWasBackslash = false
         for character in text {
-            if escaped {
+            if character == "," && previousWasBackslash {
+                // "\," is an escaped comma inside an argument.
+                current.removeLast()
                 current.append(character)
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
             } else if character == "," {
                 parts.append(current.trimmingCharacters(in: .whitespaces))
                 current = ""
             } else {
                 current.append(character)
             }
+            previousWasBackslash = character == "\\" && !previousWasBackslash
         }
         parts.append(current.trimmingCharacters(in: .whitespaces))
         return parts.map { part in

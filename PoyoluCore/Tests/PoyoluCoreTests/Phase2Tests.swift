@@ -280,6 +280,14 @@ final class FilterTests: XCTestCase {
         }
     }
 
+    func testScriptletArgumentEscapes() {
+        let list = parse(#"""
+        example.com##+js(nostif, /ads\.js/, 100)
+        example.com##+js(set, a\, b, 1)
+        """#)
+        XCTAssertEqual(list.scriptlets.map(\.args), [["/ads\\.js/", "100"], ["a, b", "1"]])
+    }
+
     func testStarterRulesParse() {
         let list = parse(FilterListCatalog.starterRules)
         XCTAssertEqual(list.unsupported, 0)

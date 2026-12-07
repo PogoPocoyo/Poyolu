@@ -1,0 +1,152 @@
+import Foundation
+import PoyoluCore
+
+/// JavaScript that Poyolu injects into pages. All of it is Poyolu's own.
+enum PageScripts {
+    static let resourceMessage = "poyoluResources"
+
+    /// Reports the URLs of resources a page tries to load (so blocked ones can
+    /// be counted) and remembers when the user last interacted with the page
+    /// (so script redirects without a tap can be told apart).
+    static let pageObserver = #"""
+    (() => {
+      if (window.__poyoluObserver) { return; }
+      window.__poyoluObserver = true;
+      window.__poyoluLastInteraction = 0;
+      const mark = () => { window.__poyoluLastInteraction = Date.now(); };
+      for (const type of ['pointerdown', 'touchstart', 'keydown', 'click']) {
+        window.addEventListener(type, mark, { capture: true, passive: true });
+      }
+      const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.poyoluResources;
+      if (!handler) { return; }
+      const seen = new Set();
+      let pending = [];
+      let timer = null;
+      const flush = () => { timer = null; if (pending.length) { handler.postMessage(pending); pending = []; } };
+      const report = (url, type) => {
+        if (!url || seen.has(url) || !/^https?:/i.test(url)) { return; }
+        seen.add(url);
+        pending.push({ u: url, t: type });
+        if (!timer) { timer = setTimeout(flush, 400); }
+      };
+      const typeOf = (el) => {
+        switch (el.tagName) {
+          case 'IMG': return 'image';
+          case 'SCRIPT': return 'script';
+          case 'IFRAME': case 'FRAME': return 'document';
+          case 'LINK': return (el.rel || '').toLowerCase().includes('stylesheet') ? 'style-sheet' : 'raw';
+          case 'VIDEO': case 'AUDIO': case 'SOURCE': return 'media';
+          default: return 'raw';
+        }
+      };
+      const scan = (root) => {
+        if (!root.querySelectorAll) { return; }
+        const nodes = root.matches && root.matches('img,script,iframe,frame,link,video,audio,source') ? [root] : [];
+        nodes.push(...root.querySelectorAll('img[src],script[src],iframe[src],frame[src],link[href],video[src],audio[src],source[src]'));
+        for (const el of nodes) { report(el.src || el.href, typeOf(el)); }
+      };
+      scan(document);
+      try {
+        for (const entry of performance.getEntriesByType('resource')) {
+          const map = { img: 'image', script: 'script', link: 'style-sheet', css: 'style-sheet', iframe: 'document',
+                        xmlhttprequest: 'raw', fetch: 'raw', beacon: 'ping', video: 'media', audio: 'media' };
+          report(entry.name, map[entry.initiatorType] || 'raw');
+        }
+      } catch (e) {}
+      new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); }
+          for (const node of m.addedNodes) { if (node.nodeType === 1) { scan(node); } }
+        }
+      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
+    })();
+    """#
+
+    static let secondsSinceInteraction = #"""
+    (() => { const t = window.__poyoluLastInteraction || 0; return t ? (Date.now() - t) / 1000 : -1; })()
+    """#
+
+    /// Website dark mode: inverts the page and re-inverts media, so most
+    /// light sites read as dark. Sites already in dark mode can be left off.
+    static func setDarkMode(_ enabled: Bool) -> String {
+        """
+        (() => {
+          const id = 'poyolu-dark-mode';
+          let style = document.getElementById(id);
+          if (!\(enabled ? "true" : "false")) { if (style) { style.remove(); } return 0; }
+          if (style) { return 1; }
+          style = document.createElement('style');
+          style.id = id;
+          style.textContent = `
+            html { filter: invert(1) hue-rotate(180deg) !important; background: #fff !important; }
+            img, video, picture, canvas, svg image, iframe, embed, object,
+            [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
+          `;
+          (document.head || document.documentElement).appendChild(style);
+          return 1;
+        })()
+        """
+    }
+
+    /// Finds the main article and returns a sanitised copy as JSON.
+    static let readerExtraction = #"""
+    (() => {
+      const textLength = (el) => (el.innerText || '').trim().length;
+      const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], div, section'));
+      let best = null, bestScore = 0;
+      for (const el of candidates) {
+        const paragraphs = el.querySelectorAll(':scope > p, :scope > div > p, :scope > section > p');
+        let score = 0;
+        for (const p of paragraphs) { const n = textLength(p); if (n > 40) { score += n; } }
+        if (el.tagName === 'ARTICLE') { score *= 1.3; }
+        const name = ((el.className || '') + ' ' + (el.id || '')).toString().toLowerCase();
+        if (/comment|sidebar|footer|promo|related|share|nav|menu|ad-/.test(name)) { score *= 0.3; }
+        if (score > bestScore) { best = el; bestScore = score; }
+      }
+      if (!best || bestScore < 400) { return JSON.stringify({ title: document.title, html: '', text: '' }); }
+      const allowed = new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','PRE','CODE','EM','STRONG','B','I','A','IMG','FIGURE','FIGCAPTION','BR','HR','TABLE','THEAD','TBODY','TR','TD','TH','SUP','SUB']);
+      const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','IFRAME','FORM','BUTTON','INPUT','SELECT','TEXTAREA','NAV','ASIDE','FOOTER','SVG']);
+      const copy = (node, out) => {
+        for (const child of node.childNodes) {
+          if (child.nodeType === 3) { out.appendChild(document.createTextNode(child.textContent)); continue; }
+          if (child.nodeType !== 1 || skip.has(child.tagName)) { continue; }
+          const style = window.getComputedStyle(child);
+          if (style.display === 'none' || style.visibility === 'hidden') { continue; }
+          if (allowed.has(child.tagName)) {
+            const el = document.createElement(child.tagName);
+            if (child.tagName === 'A' && child.href && /^https?:/.test(child.href)) { el.setAttribute('href', child.href); }
+            if (child.tagName === 'IMG') {
+              const src = child.currentSrc || child.src;
+              if (!src || !/^https?:/.test(src)) { continue; }
+              el.setAttribute('src', src);
+              if (child.alt) { el.setAttribute('alt', child.alt); }
+            }
+            copy(child, el);
+            out.appendChild(el);
+          } else {
+            copy(child, out);
+          }
+        }
+      };
+      const container = document.createElement('div');
+      copy(best, container);
+      const meta = (name) => { const m = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`); return m ? m.content : null; };
+      const heading = document.querySelector('h1');
+      return JSON.stringify({
+        title: meta('og:title') || (heading && heading.innerText.trim()) || document.title,
+        byline: meta('author'),
+        siteName: meta('og:site_name'),
+        html: container.innerHTML,
+        text: container.innerText || container.textContent || ''
+      });
+    })()
+    """#
+
+    /// Builds the scriptlet bundle for a page from the invocations that apply to it.
+    static func scriptletBundle(_ invocations: [ScriptletLibrary.Invocation]) -> String? {
+        guard !invocations.isEmpty,
+              let data = try? JSONEncoder().encode(invocations),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return Scriptlets.runtime.replacingOccurrences(of: "__POYOLU_INVOCATIONS__", with: json)
+    }
+}

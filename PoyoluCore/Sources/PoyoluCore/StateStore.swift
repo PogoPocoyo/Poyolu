@@ -46,6 +46,19 @@ public struct StateStore: Sendable {
         try write(settings, to: settingsURL)
     }
 
+    /// Loads any other JSON state file (history, site preferences, ...).
+    public func load<T: Decodable>(_ type: T.Type, from name: String) -> T? {
+        read(directory.appendingPathComponent(name))
+    }
+
+    public func save<T: Encodable>(_ value: T, to name: String) throws {
+        try write(value, to: directory.appendingPathComponent(name))
+    }
+
+    public func fileURL(_ name: String) -> URL {
+        directory.appendingPathComponent(name)
+    }
+
     private func read<T: Decodable>(_ url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)

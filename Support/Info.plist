@@ -14,5 +14,35 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<!-- Downloads folder visible in the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Poyolu uses Face ID to unlock your Private tabs and saved passwords.</string>
+	<!-- poyolu://open?url=... opens a link in Poyolu (used by Shortcuts and other apps). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.pogopocoyo.Poyolu</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>poyolu</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Browsers offered in Open in Another Browser. -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>firefox</string>
+		<string>googlechrome</string>
+		<string>googlechromes</string>
+		<string>microsoft-edge-https</string>
+		<string>microsoft-edge-http</string>
+		<string>brave</string>
+		<string>ddgQuickLink</string>
+	</array>
 </dict>
 </plist>
