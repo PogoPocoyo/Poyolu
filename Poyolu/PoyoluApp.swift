@@ -1,0 +1,110 @@
+import PoyoluCore
+import PoyoluSync
+import SwiftUI
+
+@main
+struct PoyoluApp: App {
+    @State private var model: BrowserModel
+    @State private var sync: SyncModel
+    @State private var passwords: ZenPasswordsModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        let sync = SyncModel()
+        _sync = State(initialValue: sync)
+        _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
+        _model = State(initialValue: BrowserModel())
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            BrowserView()
+                .environment(model)
+                .environment(sync)
+                .environment(passwords)
+                .overlay {
+                    // Keep Private pages out of the app switcher snapshot.
+                    if scenePhase != .active && model.selectedMode == .private {
+                        Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
+                    }
+                }
+                .onOpenURL { url in model.openExternally(url) }
+                .task {
+                    sync.onReceivedTabs = { [model] entries in
+                        model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
+                    }
+                    sync.onSignOut = { [passwords] in passwords.signedOut() }
+                    await sync.receiveTabs()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background:
+                        model.appDidEnterBackground()
+                        passwords.lock()
+                    case .inactive: model.saveNow()
+                    case .active:
+                        model.openPendingSharedURLs()
+                        Task { await sync.receiveTabs() }
+                    @unknown default: break
+                    }
+                }
+        }
+        .commands {
+            BrowserCommands(model: model)
+        }
+    }
+}
+
+/// Hardware keyboard shortcuts (shown when holding ⌘ on iPad).
+struct BrowserCommands: Commands {
+    let model: BrowserModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Tab") { model.newTab(mode: .normal) }
+                .keyboardShortcut("t")
+            Button("New Private Tab") { model.newTab(mode: .private) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Close Tab") { model.closeSelectedTab() }
+                .keyboardShortcut("w")
+        }
+        CommandMenu("Page") {
+            Button("Open Location") { model.focusAddressBar() }
+                .keyboardShortcut("l")
+            Button("Reload") { model.reloadOrStop() }
+                .keyboardShortcut("r")
+            Button("Back") { model.goBack() }
+                .keyboardShortcut("[")
+            Button("Forward") { model.goForward() }
+                .keyboardShortcut("]")
+            Divider()
+            Button("Find in Page") { model.findInPage() }
+                .keyboardShortcut("f")
+            Button("Reader") { model.showReader() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("Zoom In") { model.zoom(by: 1) }
+                .keyboardShortcut("+")
+            Button("Zoom Out") { model.zoom(by: -1) }
+                .keyboardShortcut("-")
+            Button("Actual Size") { model.zoom(by: 0) }
+                .keyboardShortcut("0")
+            Divider()
+            Button("Pin to Essentials") { model.togglePinForSelectedPage() }
+                .keyboardShortcut("d")
+            Button("Copy Link") { model.copySelectedLink() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+        }
+        CommandMenu("Tabs") {
+            Button("Show All Tabs") { model.isShowingTabSwitcher = true }
+                .keyboardShortcut("\\", modifiers: [.command, .shift])
+            Button("Next Tab") { model.cycleTabs(by: 1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Tab") { model.cycleTabs(by: -1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Button("History") { model.isShowingHistory = true }
+                .keyboardShortcut("y")
+            Button("Downloads") { model.isShowingDownloads = true }
+                .keyboardShortcut("j", modifiers: [.command, .option])
+        }
+    }
+}

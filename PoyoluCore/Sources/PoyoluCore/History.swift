@@ -1,0 +1,88 @@
+import Foundation
+
+/// One visit in normal browsing history. Private tabs never create entries.
+public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public var url: URL
+    public var title: String
+    public var visitedAt: Date
+
+    public init(id: UUID = UUID(), url: URL, title: String, visitedAt: Date) {
+        self.id = id
+        self.url = url
+        self.title = title
+        self.visitedAt = visitedAt
+    }
+}
+
+/// Normal browsing history, newest first.
+public struct History: Equatable, Sendable {
+    public static let defaultLimit = 10_000
+
+    public private(set) var entries: [HistoryEntry]
+    public let limit: Int
+
+    public init(entries: [HistoryEntry] = [], limit: Int = History.defaultLimit) {
+        self.entries = entries.sorted { $0.visitedAt > $1.visitedAt }
+        self.limit = limit
+        trim()
+    }
+
+    /// Records a visit. Only http(s) pages from normal tabs are recorded:
+    /// passing `.private` does nothing, by design.
+    public mutating func recordVisit(url: URL, title: String, mode: BrowsingMode, at date: Date) {
+        guard mode == .normal, AddressResolver.isStorableWebURL(url) else { return }
+        if let first = entries.first, first.url == url {
+            // Reloads and same-page title updates don't add duplicate rows.
+            entries[0].visitedAt = date
+            if !title.isEmpty { entries[0].title = title }
+            return
+        }
+        entries.insert(HistoryEntry(url: url, title: title, visitedAt: date), at: 0)
+        trim()
+    }
+
+    /// Updates the title of the most recent visit to `url`.
+    public mutating func updateTitle(_ title: String, for url: URL, mode: BrowsingMode) {
+        guard mode == .normal, !title.isEmpty,
+              let index = entries.firstIndex(where: { $0.url == url }) else { return }
+        entries[index].title = title
+    }
+
+    public func search(_ query: String) -> [HistoryEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return entries }
+        return entries.filter {
+            $0.title.localizedCaseInsensitiveContains(needle)
+                || $0.url.absoluteString.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    public mutating func remove(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+    }
+
+    /// Removes every visit to `site` and its subdomains. Returns how many.
+    @discardableResult
+    public mutating func forgetSite(_ site: String) -> Int {
+        let before = entries.count
+        entries.removeAll { entry in
+            guard let host = entry.url.host else { return false }
+            return SiteKey.host(host, belongsTo: site)
+        }
+        return before - entries.count
+    }
+
+    /// Removes visits at or after `date` (e.g. "Last Hour").
+    public mutating func clear(since date: Date) {
+        entries.removeAll { $0.visitedAt >= date }
+    }
+
+    public mutating func clearAll() {
+        entries.removeAll()
+    }
+
+    private mutating func trim() {
+        if entries.count > limit { entries.removeLast(entries.count - limit) }
+    }
+}

@@ -1,0 +1,101 @@
+import Foundation
+
+public enum DownloadState: String, Codable, Sendable {
+    case inProgress
+    case finished
+    case failed
+    case cancelled
+}
+
+/// A download in the normal-mode download list.
+public struct DownloadRecord: Codable, Equatable, Identifiable, Sendable {
+    public let id: UUID
+    public var filename: String
+    public var sourceURL: URL?
+    /// Path relative to the downloads folder, once finished.
+    public var relativePath: String?
+    public var bytes: Int64
+    public var startedAt: Date
+    public var state: DownloadState
+    /// Name of the user-chosen folder the file was moved to, if any.
+    public var savedToFolder: String?
+
+    public init(id: UUID = UUID(), filename: String, sourceURL: URL?, relativePath: String? = nil,
+                bytes: Int64 = 0, startedAt: Date, state: DownloadState = .inProgress) {
+        self.id = id
+        self.filename = filename
+        self.sourceURL = sourceURL
+        self.relativePath = relativePath
+        self.bytes = bytes
+        self.startedAt = startedAt
+        self.state = state
+    }
+}
+
+/// The download history shown in the Downloads panel. Private downloads are
+/// never added: `add` ignores them.
+public struct DownloadList: Codable, Equatable, Sendable {
+    public private(set) var records: [DownloadRecord]
+
+    public init(records: [DownloadRecord] = []) {
+        self.records = records
+    }
+
+    public mutating func add(_ record: DownloadRecord, mode: BrowsingMode) {
+        guard mode == .normal else { return }
+        records.insert(record, at: 0)
+    }
+
+    public mutating func update(_ id: UUID, _ change: (inout DownloadRecord) -> Void) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        change(&records[index])
+    }
+
+    public mutating func remove(_ id: UUID) {
+        records.removeAll { $0.id == id }
+    }
+
+    public mutating func clearFinished() {
+        records.removeAll { $0.state != .inProgress }
+    }
+
+    /// Downloads interrupted by the app quitting can't resume.
+    public mutating func markInterrupted() {
+        for index in records.indices where records[index].state == .inProgress {
+            records[index].state = .failed
+        }
+    }
+}
+
+public enum DownloadNaming {
+    /// A safe file name from a server-suggested name.
+    public static func sanitize(_ suggested: String?, fallbackURL: URL?) -> String {
+        var name = (suggested ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty, let last = fallbackURL?.lastPathComponent, last != "/" {
+            name = last.removingPercentEncoding ?? last
+        }
+        let forbidden = CharacterSet(charactersIn: "/\\:?%*|\"<>\u{0}").union(.controlCharacters)
+        name = String(name.unicodeScalars.map { forbidden.contains($0) ? "_" : Character($0) })
+        while name.hasPrefix(".") { name.removeFirst() }
+        if name.isEmpty { name = "download" }
+        if name.count > 200 {
+            let ext = (name as NSString).pathExtension
+            let base = String((name as NSString).deletingPathExtension.prefix(190))
+            name = ext.isEmpty ? base : "\(base).\(ext)"
+        }
+        return name
+    }
+
+    /// `name`, or "name (2).ext", "name (3).ext"... if taken.
+    public static func unique(_ name: String, existing: Set<String>) -> String {
+        guard existing.contains(name) else { return name }
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        var counter = 2
+        while true {
+            let candidate = ext.isEmpty ? "\(base) (\(counter))" : "\(base) (\(counter)).\(ext)"
+            if !existing.contains(candidate) { return candidate }
+            counter += 1
+        }
+    }
+}

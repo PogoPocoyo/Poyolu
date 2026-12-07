@@ -1,0 +1,101 @@
+import Foundation
+
+/// How Poyolu treats links that would open another app (mailto:, tel:,
+/// App Store, other apps' schemes).
+public enum ExternalAppSetting: String, Codable, CaseIterable, Sendable {
+    /// Always ask before leaving Poyolu (default).
+    case alwaysAsk
+    /// Links the user tapped open directly; anything a page triggers on its own still asks.
+    case openTappedLinks
+
+    public var displayName: String {
+        switch self {
+        case .alwaysAsk: return "Always Ask"
+        case .openTappedLinks: return "Open Tapped Links Directly"
+        }
+    }
+}
+
+public enum ExternalLinkDecision: Equatable, Sendable {
+    case loadInPage
+    case ask
+    case open
+    case block
+}
+
+public enum LinkPolicy {
+    /// Schemes WebKit handles inside the page.
+    public static let inPageSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
+
+    public static func externalLink(scheme rawScheme: String?, isMainFrame: Bool, userTapped: Bool,
+                                    setting: ExternalAppSetting) -> ExternalLinkDecision {
+        guard let scheme = rawScheme?.lowercased() else { return .loadInPage }
+        if inPageSchemes.contains(scheme) { return .loadInPage }
+        if scheme == "javascript" || scheme == "file" { return .block }
+        // Frames (often ads) never get to launch apps, and neither does a page
+        // that wasn't tapped unless the user is asked first.
+        if !isMainFrame && !userTapped { return .block }
+        if userTapped && setting == .openTappedLinks { return .open }
+        return .ask
+    }
+
+    /// Whether a main-frame navigation looks like an unsolicited redirect:
+    /// a script or meta-refresh sending an already loaded page to another
+    /// site without the user interacting recently.
+    ///
+    /// - Parameters:
+    ///   - pageFinishedLoading: the current page had finished its initial load.
+    ///   - secondsSinceUserInteraction: time since the last tap/key press in the page, if any.
+    public static func isUnsolicitedRedirect(from source: URL?, to destination: URL?, isMainFrame: Bool,
+                                             isLinkActivation: Bool, isFormOrHistory: Bool,
+                                             pageFinishedLoading: Bool,
+                                             secondsSinceUserInteraction: Double?) -> Bool {
+        guard isMainFrame, !isLinkActivation, !isFormOrHistory, pageFinishedLoading,
+              let sourceSite = SiteKey.site(for: source),
+              let destinationSite = SiteKey.site(for: destination)
+        else { return false }
+        if sourceSite == destinationSite { return false }
+        if let seconds = secondsSinceUserInteraction, seconds < 1.5 { return false }
+        return true
+    }
+}
+
+/// Private-mode "Stay Signed In" exceptions: sites whose Private tabs use a
+/// dedicated, persistent, on-device WebKit store instead of a throwaway one.
+/// Each site gets its own store, isolated from normal browsing and from
+/// other sites.
+public struct PrivateSignInExceptions: Codable, Equatable, Sendable {
+    public private(set) var storeIDs: [String: UUID]
+
+    public init(storeIDs: [String: UUID] = [:]) {
+        self.storeIDs = storeIDs
+    }
+
+    public var sites: [String] { storeIDs.keys.sorted() }
+
+    public func storeID(for url: URL?) -> UUID? {
+        guard let site = SiteKey.site(for: url) else { return nil }
+        return storeIDs[site]
+    }
+
+    @discardableResult
+    public mutating func add(for url: URL?) -> UUID? {
+        guard AddressResolver.isStorableWebURL(url), let site = SiteKey.site(for: url) else { return nil }
+        if let existing = storeIDs[site] { return existing }
+        let id = UUID()
+        storeIDs[site] = id
+        return id
+    }
+
+    /// Removes a site's exception and returns its store ID so the caller can delete the store.
+    @discardableResult
+    public mutating func remove(site: String) -> UUID? {
+        storeIDs.removeValue(forKey: site)
+    }
+
+    /// Removes every exception and returns all store IDs to delete.
+    public mutating func removeAll() -> [UUID] {
+        defer { storeIDs.removeAll() }
+        return Array(storeIDs.values)
+    }
+}
