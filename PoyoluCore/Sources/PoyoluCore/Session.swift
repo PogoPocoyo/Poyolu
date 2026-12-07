@@ -18,20 +18,47 @@ public enum LaunchBehavior: String, Codable, CaseIterable, Sendable {
 public struct BrowserSettings: Codable, Equatable, Sendable {
     public var launchBehavior: LaunchBehavior
     public var searchEngine: SearchEngine
+    public var externalApps: ExternalAppSetting
+    /// Master switch for ad, tracker and cookie-banner blocking.
+    public var contentBlocking: Bool
+    /// IDs of enabled filter lists (see `FilterListCatalog`).
+    public var enabledFilterLists: [String]
+    /// Require Face ID / passcode to see Private tabs after leaving the app.
+    public var lockPrivateTabs: Bool
+    /// Hide the toolbar while scrolling down on iPhone.
+    public var hideToolbarOnScroll: Bool
 
     public init(launchBehavior: LaunchBehavior = .resumeLastNormalTab,
-                searchEngine: SearchEngine = .duckDuckGo) {
+                searchEngine: SearchEngine = .duckDuckGo,
+                externalApps: ExternalAppSetting = .alwaysAsk,
+                contentBlocking: Bool = true,
+                enabledFilterLists: [String] = FilterListCatalog.defaultEnabledIDs,
+                lockPrivateTabs: Bool = false,
+                hideToolbarOnScroll: Bool = true) {
         self.launchBehavior = launchBehavior
         self.searchEngine = searchEngine
+        self.externalApps = externalApps
+        self.contentBlocking = contentBlocking
+        self.enabledFilterLists = enabledFilterLists
+        self.lockPrivateTabs = lockPrivateTabs
+        self.hideToolbarOnScroll = hideToolbarOnScroll
     }
 
     // Missing or unknown values fall back to defaults so an older or newer
     // settings file never resets everything.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = BrowserSettings()
-        launchBehavior = (try? container.decode(LaunchBehavior.self, forKey: .launchBehavior)) ?? defaults.launchBehavior
-        searchEngine = (try? container.decode(SearchEngine.self, forKey: .searchEngine)) ?? defaults.searchEngine
+        let d = BrowserSettings()
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? container.decode(T.self, forKey: key)) ?? fallback
+        }
+        launchBehavior = value(.launchBehavior, d.launchBehavior)
+        searchEngine = value(.searchEngine, d.searchEngine)
+        externalApps = value(.externalApps, d.externalApps)
+        contentBlocking = value(.contentBlocking, d.contentBlocking)
+        enabledFilterLists = value(.enabledFilterLists, d.enabledFilterLists)
+        lockPrivateTabs = value(.lockPrivateTabs, d.lockPrivateTabs)
+        hideToolbarOnScroll = value(.hideToolbarOnScroll, d.hideToolbarOnScroll)
     }
 }
 

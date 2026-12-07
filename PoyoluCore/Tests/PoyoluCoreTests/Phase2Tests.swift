@@ -1,0 +1,322 @@
+import XCTest
+@testable import PoyoluCore
+
+final class SiteKeyTests: XCTestCase {
+    func testSites() {
+        XCTAssertEqual(SiteKey.site(forHost: "mail.example.com"), "example.com")
+        XCTAssertEqual(SiteKey.site(forHost: "Example.COM."), "example.com")
+        XCTAssertEqual(SiteKey.site(forHost: "news.bbc.co.uk"), "bbc.co.uk")
+        XCTAssertEqual(SiteKey.site(forHost: "user.github.io"), "user.github.io")
+        XCTAssertEqual(SiteKey.site(forHost: "a.b.user.github.io"), "user.github.io")
+        XCTAssertEqual(SiteKey.site(forHost: "localhost"), "localhost")
+        XCTAssertEqual(SiteKey.site(forHost: "192.168.1.20"), "192.168.1.20")
+        XCTAssertTrue(SiteKey.host("a.b.example.com", belongsTo: "example.com"))
+        XCTAssertFalse(SiteKey.host("notexample.com", belongsTo: "example.com"))
+    }
+}
+
+final class HistoryTests: XCTestCase {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testRecordsNormalOnlyAndDeduplicates() {
+        var history = History()
+        let url = URL(string: "https://a.example/x")!
+        history.recordVisit(url: url, title: "A", mode: .normal, at: t0)
+        history.recordVisit(url: url, title: "A again", mode: .normal, at: t0.addingTimeInterval(5))
+        history.recordVisit(url: URL(string: "https://secret.example")!, title: "Secret", mode: .private, at: t0)
+        history.recordVisit(url: URL(string: "about:blank")!, title: "", mode: .normal, at: t0)
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries[0].title, "A again")
+        history.recordVisit(url: URL(string: "https://b.example")!, title: "B", mode: .normal, at: t0.addingTimeInterval(10))
+        XCTAssertEqual(history.entries.map(\.title), ["B", "A again"])
+        XCTAssertEqual(history.search("a.exam").map(\.title), ["A again"])
+    }
+
+    func testForgetSiteIncludesSubdomains() {
+        var history = History()
+        for (i, u) in ["https://example.com", "https://mail.example.com/inbox", "https://other.org", "https://notexample.com"].enumerated() {
+            history.recordVisit(url: URL(string: u)!, title: u, mode: .normal, at: t0.addingTimeInterval(Double(i)))
+        }
+        XCTAssertEqual(history.forgetSite("example.com"), 2)
+        XCTAssertEqual(Set(history.entries.compactMap(\.url.host)), ["other.org", "notexample.com"])
+    }
+
+    func testClearSinceAndLimit() {
+        var history = History(limit: 3)
+        for i in 0..<5 {
+            history.recordVisit(url: URL(string: "https://s\(i).example")!, title: "\(i)", mode: .normal, at: t0.addingTimeInterval(Double(i) * 60))
+        }
+        XCTAssertEqual(history.entries.map(\.title), ["4", "3", "2"])
+        history.clear(since: t0.addingTimeInterval(180))
+        XCTAssertEqual(history.entries.map(\.title), ["2"])
+    }
+}
+
+final class SitePreferenceTests: XCTestCase {
+    func testPerSitePreferences() {
+        var store = SitePreferenceStore()
+        let page = URL(string: "https://www.example.com/a")!
+        let sub = URL(string: "https://docs.example.com")!
+        store.update(for: page) { $0.darkMode = true; $0.zoom = 1.25 }
+        XCTAssertTrue(store.darkMode(for: sub), "settings apply to the whole site")
+        XCTAssertEqual(store.zoom(for: sub), 1.25)
+        store.update(for: page) { $0.zoom = 9 }
+        XCTAssertEqual(store.zoom(for: page), 3.0)
+        store.update(for: page) { $0.blockingEnabled = false }
+        XCTAssertEqual(store.blockingDisabledSites, ["example.com"])
+        store.update(for: page) { $0.darkMode = false; $0.zoom = 1.0; $0.blockingEnabled = true }
+        XCTAssertTrue(store.sites.isEmpty, "defaults aren't stored")
+        XCTAssertEqual(SitePreferenceStore.step(1.0, by: 1), 1.15)
+        XCTAssertEqual(SitePreferenceStore.step(1.0, by: -1), 0.85)
+        XCTAssertEqual(SitePreferenceStore.step(3.0, by: 1), 3.0)
+    }
+}
+
+final class DownloadTests: XCTestCase {
+    func testPrivateDownloadsAreNotListed() {
+        var list = DownloadList()
+        list.add(DownloadRecord(filename: "a.pdf", sourceURL: nil, startedAt: Date()), mode: .normal)
+        list.add(DownloadRecord(filename: "secret.pdf", sourceURL: nil, startedAt: Date()), mode: .private)
+        XCTAssertEqual(list.records.map(\.filename), ["a.pdf"])
+        list.markInterrupted()
+        XCTAssertEqual(list.records[0].state, .failed)
+    }
+
+    func testNaming() {
+        XCTAssertEqual(DownloadNaming.sanitize("../../etc/passwd", fallbackURL: nil), "_.._etc_passwd")
+        XCTAssertEqual(DownloadNaming.sanitize(nil, fallbackURL: URL(string: "https://x.example/files/report%20final.pdf")), "report final.pdf")
+        XCTAssertEqual(DownloadNaming.sanitize("  ", fallbackURL: URL(string: "https://x.example/")), "download")
+        XCTAssertEqual(DownloadNaming.unique("a.pdf", existing: ["a.pdf", "a (2).pdf"]), "a (3).pdf")
+        XCTAssertEqual(DownloadNaming.unique("notes", existing: ["notes"]), "notes (2)")
+    }
+}
+
+final class LinkPolicyTests: XCTestCase {
+    func testExternalApps() {
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "https", isMainFrame: true, userTapped: false, setting: .alwaysAsk), .loadInPage)
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "mailto", isMainFrame: true, userTapped: true, setting: .alwaysAsk), .ask)
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "mailto", isMainFrame: true, userTapped: true, setting: .openTappedLinks), .open)
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "itms-apps", isMainFrame: true, userTapped: false, setting: .openTappedLinks), .ask)
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "someapp", isMainFrame: false, userTapped: false, setting: .openTappedLinks), .block)
+        XCTAssertEqual(LinkPolicy.externalLink(scheme: "javascript", isMainFrame: true, userTapped: true, setting: .openTappedLinks), .block)
+    }
+
+    func testUnsolicitedRedirects() {
+        let a = URL(string: "https://news.example.com/story")!
+        let b = URL(string: "https://spam.example.net/win")!
+        let c = URL(string: "https://www.example.com/next")!
+        func check(_ to: URL, link: Bool = false, loaded: Bool = true, seconds: Double? = nil) -> Bool {
+            LinkPolicy.isUnsolicitedRedirect(from: a, to: to, isMainFrame: true, isLinkActivation: link,
+                                             isFormOrHistory: false, pageFinishedLoading: loaded,
+                                             secondsSinceUserInteraction: seconds)
+        }
+        XCTAssertTrue(check(b))
+        XCTAssertTrue(check(b, seconds: 30))
+        XCTAssertFalse(check(b, seconds: 0.3), "recent tap")
+        XCTAssertFalse(check(b, link: true))
+        XCTAssertFalse(check(b, loaded: false), "redirects during the initial load are normal")
+        XCTAssertFalse(check(c), "same site")
+    }
+
+    func testPrivateSignInExceptions() {
+        var exceptions = PrivateSignInExceptions()
+        let id = exceptions.add(for: URL(string: "https://mail.example.com"))!
+        XCTAssertEqual(exceptions.storeID(for: URL(string: "https://example.com/login")), id)
+        XCTAssertNil(exceptions.storeID(for: URL(string: "https://other.com")))
+        XCTAssertNil(exceptions.add(for: URL(string: "about:blank")))
+        XCTAssertEqual(exceptions.removeAll(), [id])
+        XCTAssertTrue(exceptions.sites.isEmpty)
+    }
+
+    func testSettingsDecodeOldFiles() throws {
+        let old = try JSONDecoder().decode(BrowserSettings.self, from: Data(#"{"launchBehavior":"openEssentials"}"#.utf8))
+        XCTAssertEqual(old.launchBehavior, .openEssentials)
+        XCTAssertEqual(old.externalApps, .alwaysAsk)
+        XCTAssertTrue(old.contentBlocking)
+        XCTAssertEqual(old.enabledFilterLists, FilterListCatalog.defaultEnabledIDs)
+    }
+}
+
+final class FilterTests: XCTestCase {
+    func parse(_ text: String) -> ParsedFilterList { FilterParser.parse(text) }
+
+    func testNetworkParsing() throws {
+        let list = parse("""
+        [Adblock Plus 2.0]
+        ! Title: Test List
+        ||ads.example.com^
+        ||cdn.example.org/ads/*.js$script,third-party
+        @@||ads.example.com/allowed^$image
+        /banner/*/ad_$image,domain=news.com|~sports.news.com
+        @@||goodsite.com^$document
+        ||tracker.net^$redirect=noopjs
+        /ads[0-9]+/
+        ad
+        ||x.com^$~script
+        """)
+        XCTAssertEqual(list.title, "Test List")
+        XCTAssertEqual(list.network.count, 6)
+        XCTAssertEqual(list.unsupported, 3)
+
+        let first = list.network[0]
+        XCTAssertEqual(first.anchorHost, "ads.example.com")
+        XCTAssertFalse(first.isException)
+
+        let second = list.network[1]
+        XCTAssertEqual(second.resourceTypes, [.script])
+        XCTAssertEqual(second.thirdParty, true)
+
+        XCTAssertTrue(list.network[2].isException)
+        XCTAssertEqual(list.network[3].includeDomains, ["news.com"])
+        XCTAssertEqual(list.network[3].excludeDomains, ["sports.news.com"])
+        XCTAssertTrue(list.network[4].isPageAllowlist)
+        XCTAssertEqual(list.network[4].includeDomains, ["goodsite.com"])
+        XCTAssertFalse(list.network[5].resourceTypes.contains(.script))
+    }
+
+    func testRegexesMatchLikeAdblock() throws {
+        let list = parse("""
+        ||ads.example.com^
+        |https://exact.example/path|
+        /pixel.gif?
+        ||cdn.example.org/ads/*.js
+        """)
+        let matcher = FilterMatcher(filters: list.network)
+        func blocked(_ url: String, page: String = "site.test", type: FilterResourceType = .image) -> Bool {
+            matcher.shouldBlock(URL(string: url)!, pageHost: page, type: type)
+        }
+        XCTAssertTrue(blocked("https://ads.example.com/x.png"))
+        XCTAssertTrue(blocked("https://sub.ads.example.com:8443/x"))
+        XCTAssertFalse(blocked("https://ads.example.com.evil.net/x"))
+        XCTAssertFalse(blocked("https://notads.example.com/x"))
+        XCTAssertTrue(blocked("https://exact.example/path"))
+        XCTAssertFalse(blocked("https://exact.example/path/more"))
+        XCTAssertTrue(blocked("https://t.example/pixel.gif?id=1"))
+        XCTAssertTrue(blocked("https://cdn.example.org/ads/v2/loader.js"))
+        XCTAssertFalse(blocked("https://cdn.example.org/static/app.js"))
+    }
+
+    func testMatcherOptionsAndExceptions() {
+        let list = parse("""
+        ||tracker.example^$third-party
+        ||cdn.example^$script
+        @@||cdn.example/ok.js$script
+        ||banner.example^$domain=news.test
+        @@||trusted.test^$document
+        """)
+        let matcher = FilterMatcher(filters: list.network)
+        XCTAssertTrue(matcher.shouldBlock(URL(string: "https://tracker.example/t.js")!, pageHost: "news.test", type: .script))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://tracker.example/t.js")!, pageHost: "www.tracker.example", type: .script), "first-party")
+        XCTAssertTrue(matcher.shouldBlock(URL(string: "https://cdn.example/x.js")!, pageHost: "a.test", type: .script))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://cdn.example/x.png")!, pageHost: "a.test", type: .image))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://cdn.example/ok.js")!, pageHost: "a.test", type: .script), "exception")
+        XCTAssertTrue(matcher.shouldBlock(URL(string: "https://banner.example/b.png")!, pageHost: "m.news.test", type: .image))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://banner.example/b.png")!, pageHost: "other.test", type: .image))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://tracker.example/t.js")!, pageHost: "trusted.test", type: .script), "allowlisted page")
+    }
+
+    func testCosmeticAndScriptletParsing() {
+        let list = parse("""
+        ##.ad-banner
+        ##div[id^="google_ads"]
+        example.com,~shop.example.com##.sidebar-ad
+        news.test#@#.ad-banner
+        ##.x:has-text(Sponsored)
+        ##.broken[
+        example.com##+js(set-constant, adsEnabled, false)
+        example.com##+js(aopr, __ads)
+        example.com#@#+js(aopr, __ads)
+        example.com##+js(unknown-scriptlet)
+        ##+js(set, generic, 1)
+        example.com#?#.ad:-abp-has(.x)
+        """)
+        XCTAssertEqual(list.cosmetic.count, 4)
+        XCTAssertEqual(list.scriptlets.count, 3)
+        XCTAssertEqual(list.unsupported, 5)
+
+        let invocations = ScriptletLibrary.invocations(for: "www.example.com", in: list.scriptlets)
+        XCTAssertEqual(invocations, [.init(name: "set-constant", args: ["adsEnabled", "false"])])
+        XCTAssertTrue(ScriptletLibrary.invocations(for: "other.com", in: list.scriptlets).isEmpty)
+    }
+
+    func testCompilerOutputIsValidWebKitJSON() throws {
+        let list = parse("""
+        ||ads.example.com^$third-party
+        @@||ads.example.com/ok^
+        @@||trusted.test^$document
+        ##.ad-banner
+        news.test#@#.ad-banner
+        example.com##.sidebar-ad
+        """)
+        let output = ContentRuleCompiler.compile(list, disabledSites: ["mysite.test"])
+        XCTAssertEqual(output.chunks.count, 1)
+        let rules = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.chunks[0].utf8)) as? [[String: Any]])
+        let actions = rules.compactMap { ($0["action"] as? [String: Any])?["type"] as? String }
+        XCTAssertEqual(actions, ["block", "css-display-none", "css-display-none", "ignore-previous-rules", "ignore-previous-rules", "ignore-previous-rules"])
+        let blockTrigger = rules[0]["trigger"] as? [String: Any]
+        XCTAssertEqual(blockTrigger?["load-type"] as? [String], ["third-party"])
+        let genericHide = rules[1]["trigger"] as? [String: Any]
+        XCTAssertEqual(genericHide?["unless-domain"] as? [String], ["*news.test"])
+        let lastTrigger = rules.last?["trigger"] as? [String: Any]
+        XCTAssertEqual(lastTrigger?["if-domain"] as? [String], ["*mysite.test"])
+        for rule in rules {
+            let trigger = rule["trigger"] as? [String: Any]
+            XCTAssertFalse(trigger?["if-domain"] != nil && trigger?["unless-domain"] != nil)
+            if let filter = trigger?["url-filter"] as? String {
+                XCTAssertNoThrow(try NSRegularExpression(pattern: filter))
+            }
+        }
+    }
+
+    func testChunkingRepeatsExceptionsInEveryChunk() throws {
+        var text = "@@||ok.example^\n"
+        for i in 0..<25 { text += "||ad\(i).example^\n" }
+        let output = ContentRuleCompiler.compile(parse(text), chunkSize: 10)
+        XCTAssertEqual(output.chunks.count, 3)
+        for chunk in output.chunks {
+            let rules = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(chunk.utf8)) as? [[String: Any]])
+            XCTAssertLessThanOrEqual(rules.count, 10)
+            XCTAssertEqual((rules.last?["action"] as? [String: Any])?["type"] as? String, "ignore-previous-rules")
+        }
+    }
+
+    func testStarterRulesParse() {
+        let list = parse(FilterListCatalog.starterRules)
+        XCTAssertEqual(list.unsupported, 0)
+        XCTAssertEqual(list.network.count, 30)
+    }
+
+    /// Parses real lists when POYOLU_FILTER_FIXTURES points at a folder of
+    /// downloaded .txt lists. Skipped otherwise (lists aren't committed).
+    func testRealListsIfAvailable() throws {
+        guard let folder = ProcessInfo.processInfo.environment["POYOLU_FILTER_FIXTURES"] else {
+            throw XCTSkip("Set POYOLU_FILTER_FIXTURES to run against real filter lists")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".txt") }
+        XCTAssertFalse(files.isEmpty)
+        var combined = ParsedFilterList()
+        for file in files.sorted() {
+            let text = try String(contentsOfFile: folder + "/" + file, encoding: .utf8)
+            let list = parse(text)
+            print("\(file): \(list.network.count) network, \(list.cosmetic.count) cosmetic, \(list.scriptlets.count) scriptlets, \(list.unsupported) unsupported")
+            combined.append(list)
+        }
+        var badRegex = 0
+        for filter in combined.network where (try? NSRegularExpression(pattern: filter.urlRegex)) == nil {
+            badRegex += 1
+            if badRegex < 5 { print("bad regex: \(filter.raw) -> \(filter.urlRegex)") }
+        }
+        XCTAssertEqual(badRegex, 0)
+        let started = Date()
+        let output = ContentRuleCompiler.compile(combined)
+        print("compiled \(output.ruleCount) rules into \(output.chunks.count) chunks in \(Date().timeIntervalSince(started))s")
+        let matcher = FilterMatcher(filters: combined.network)
+        let probe = Date()
+        var hits = 0
+        for i in 0..<500 {
+            if matcher.shouldBlock(URL(string: "https://www.googletagmanager.com/gtm.js?id=\(i)")!, pageHost: "news.test", type: .script) { hits += 1 }
+            _ = matcher.shouldBlock(URL(string: "https://news.test/static/app\(i).js")!, pageHost: "news.test", type: .script)
+        }
+        print("1000 matcher lookups in \(Date().timeIntervalSince(probe))s, \(hits) blocked")
+    }
+}
