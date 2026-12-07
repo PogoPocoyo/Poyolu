@@ -1,0 +1,18 @@
+# Runs PoyoluCore's tests on Linux (cheap). Runs only when started by hand.
+name: Core tests (Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    container: swift:6.0-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test
+        run: swift test --package-path PoyoluCore
