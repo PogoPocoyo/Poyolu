@@ -21,7 +21,8 @@ struct BrowserView: View {
     private var barOnTop: Bool { horizontalSizeClass == .regular && verticalSizeClass == .regular }
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
     private var overview: Bool { model.isShowingTabSwitcher }
-    private var canCycleTabs: Bool { model.tabs.tabs(in: model.selectedMode).count > 1 }
+    private var canCycleTabs: Bool { model.sectionTabs.count > 1 }
+    private var hidesIsland: Bool { overview || model.isShowingSearch || model.isShowingPageMenu }
 
     var body: some View {
         @Bindable var model = model
@@ -32,29 +33,39 @@ struct BrowserView: View {
             if !barOnTop {
                 VStack {
                     Spacer()
-                    Group {
-                        if barCollapsed {
-                            CollapsedBar { withAnimation(.poyoluMorph) { barCollapsed = false } }
-                                .transition(.condense)
-                        } else {
-                            FloatingBar()
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, isLandscapePhone ? 2 : 4)
-                    .simultaneousGesture(barSwipe)
+                    Island(collapsed: barCollapsed, oneRowOnly: isLandscapePhone) { withAnimation(.poyoluMorph) { barCollapsed = false } }
+                        .frame(maxWidth: isLandscapePhone ? 640 : 560)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, isLandscapePhone ? 2 : 4)
+                        .simultaneousGesture(barSwipe)
                 }
-                .opacity(overview ? 0 : 1)
+                .opacity(hidesIsland ? 0 : 1)
+                .scaleEffect(model.isShowingPageMenu ? 1.08 : 1, anchor: .bottom)
                 .offset(y: overview ? 40 : 0)
+                .blur(radius: model.isShowingSearch ? 10 : 0)
+            }
+            if model.isShowingSearch {
+                SearchOverlay()
+                    .transition(.asymmetric(insertion: .condense.combined(with: .scale(scale: 0.94, anchor: .bottom)),
+                                            removal: .opacity))
+                    .zIndex(3)
+            }
+            if model.isShowingPageMenu {
+                PageMenuOverlay()
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.5, anchor: .bottom).combined(with: .condense),
+                        removal: .move(edge: .bottom).combined(with: .opacity)))
+                    .zIndex(4)
             }
             if overview {
-                TabSwitcherView(initialMode: model.selectedMode)
+                TabSwitcherView(initial: model.selectedMode == .private ? .privateTabs : .space(model.spaces.currentID))
                     .transition(.condense)
                     .zIndex(2)
             }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluRecede, value: overview)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluMorph, value: model.isShowingSearch)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluLand, value: model.isShowingPageMenu)
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -75,15 +86,15 @@ struct BrowserView: View {
         .sensoryFeedback(.impact(flexibility: .soft), trigger: overview)
         .statusBarHidden(isLandscapePhone && barCollapsed)
         .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
-        .overlay(alignment: .bottom) {
+        .overlay(alignment: .top) {
             if let toast = model.toast {
                 Text(toast)
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
                     .glassSurface(Capsule(), interactive: false)
-                    .padding(.bottom, 96)
-                    .transition(.condense)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .condense))
                     .allowsHitTesting(false)
             }
         }
@@ -107,6 +118,10 @@ struct BrowserView: View {
         }
         .sheet(item: $model.peek, onDismiss: { model.peekDidDismiss() }) { peek in
             PeekView(webTab: peek)
+                .environment(model)
+        }
+        .sheet(isPresented: $model.isShowingToolbarCustomizer) {
+            CustomizeToolbarView()
                 .environment(model)
         }
         .sheet(isPresented: $model.isShowingSettings) {
@@ -183,15 +198,17 @@ struct BrowserView: View {
         let progress = swipeOffset / pageWidth
         return VStack(spacing: 0) {
             if barOnTop {
-                FloatingBar()
+                Island()
+                    .frame(maxWidth: 720)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .simultaneousGesture(barSwipe)
+                    .opacity(model.isShowingSearch || model.isShowingPageMenu ? 0 : 1)
             }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(.systemBackground))
+        .background { SiteColorBackdrop(tinted: model.toolbar.glass == .tinted) }
         .clipShape(RoundedRectangle(cornerRadius: overview || swipeOffset != 0 ? 44 : 0, style: .continuous))
         .scaleEffect(overview ? 0.84 : 1 - abs(progress) * 0.1)
         .offset(x: swipeOffset)
@@ -205,10 +222,17 @@ struct BrowserView: View {
 
     @ViewBuilder private var content: some View {
         if let webTab = model.selectedWebTab {
-            WebViewHost(webView: webTab.webView, bottomInset: barOnTop ? 0 : (barCollapsed ? 40 : 66))
+            WebViewHost(webView: webTab.webView, bottomInset: bottomInset)
         } else {
             EssentialsView()
         }
+    }
+
+    /// Room under the page for the island, so the end of a page scrolls clear.
+    private var bottomInset: CGFloat {
+        if barOnTop { return 0 }
+        if barCollapsed { return 40 }
+        return model.toolbar.layout == .twoRow && !isLandscapePhone ? 110 : 66
     }
 
     // MARK: - Bar gestures (as in Safari)
@@ -264,87 +288,6 @@ private struct ScrollWatcher: View {
     }
 }
 
-/// The slim pill shown while the toolbar is tucked away; tap to bring it back.
-private struct CollapsedBar: View {
-    @Environment(BrowserModel.self) private var model
-    let expand: () -> Void
-
-    var body: some View {
-        Button(action: expand) {
-            HStack(spacing: 5) {
-                if model.selectedMode == .private {
-                    Image(systemName: "eyeglasses")
-                }
-                Text(AddressResolver.displayHost(for: model.selectedTab?.url))
-            }
-            .font(.footnote.weight(.medium))
-            .padding(.horizontal, 16)
-            .frame(height: 32)
-            .glassSurface(Capsule())
-        }
-        .buttonStyle(SinkButtonStyle())
-        .accessibilityLabel("Show toolbar")
-    }
-}
-
-/// The floating glass bar: back (and forward, when there is one), the
-/// address pill, the menu and the tabs button. While the address is being
-/// edited the side buttons melt away and the pill takes the whole width.
-struct FloatingBar: View {
-    @Environment(BrowserModel.self) private var model
-
-    var body: some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 8) {
-                if !model.isEditingAddress {
-                    NavigationCluster(webTab: model.selectedWebTab)
-                        .transition(.condense)
-                }
-                AddressField()
-                if !model.isEditingAddress {
-                    BrowserMenu()
-                        .transition(.condense)
-                    TabsButton()
-                        .transition(.condense)
-                }
-            }
-            .foregroundStyle(.primary)
-        }
-        .animation(.poyoluMorph, value: model.isEditingAddress)
-    }
-}
-
-private struct NavigationCluster: View {
-    var webTab: WebTab?
-
-    var body: some View {
-        if let webTab {
-            Live(webTab: webTab)
-        } else {
-            glassIconButton("chevron.backward", "Back") {}
-                .disabled(true)
-                .opacity(0.45)
-        }
-    }
-
-    private struct Live: View {
-        @ObservedObject var webTab: WebTab
-
-        var body: some View {
-            HStack(spacing: 8) {
-                glassIconButton("chevron.backward", "Back") { webTab.goBack() }
-                    .disabled(!webTab.canGoBack)
-                    .opacity(webTab.canGoBack ? 1 : 0.45)
-                if webTab.canGoForward {
-                    glassIconButton("chevron.forward", "Forward") { webTab.goForward() }
-                        .transition(.condense)
-                }
-            }
-            .animation(.poyoluMorph, value: webTab.canGoForward)
-        }
-    }
-}
-
 /// A round glass button with an SF Symbol.
 @MainActor
 func glassIconButton(_ symbol: String, _ label: String, size: CGFloat = 48,
@@ -358,47 +301,20 @@ func glassIconButton(_ symbol: String, _ label: String, size: CGFloat = 48,
     .accessibilityLabel(label)
 }
 
-/// The ⋯ menu: page tools, site controls, tabs and settings.
-private struct BrowserMenu: View {
-    var body: some View {
-        Menu {
-            PageMenuContent()
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .glassCircle(48)
-        }
-        .accessibilityLabel("Menu")
-    }
-}
-
-/// Opens the tab overview. Press and hold for new and close, as in Safari.
-private struct TabsButton: View {
+/// Fills behind the page with the site's own colour, so the status bar
+/// area takes on the site's colour, as in Safari.
+private struct SiteColorBackdrop: View {
     @Environment(BrowserModel.self) private var model
+    let tinted: Bool
 
     var body: some View {
-        let count = model.tabs.tabs(in: model.selectedMode).count
-        Button {
-            model.showTabOverview()
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(lineWidth: 1.7)
-                    .frame(width: 22, height: 22)
-                Text(count > 99 ? "∞" : "\(count)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .contentTransition(.numericText())
+        if tinted {
+            PageObserver(webTab: model.selectedWebTab, record: model.selectedTab) { page in
+                Color(uiColor: page.siteColor ?? .systemBackground)
+                    .animation(.easeInOut(duration: 0.45), value: page.siteColor)
             }
-            .glassCircle(48)
+        } else {
+            Color(.systemBackground)
         }
-        .buttonStyle(SinkButtonStyle())
-        .animation(.poyoluMorph, value: count)
-        .contextMenu {
-            Button { model.newTab(mode: .normal) } label: { Label("New Tab", systemImage: "plus.square.on.square") }
-            Button { model.newTab(mode: .private) } label: { Label("New Private Tab", systemImage: "eyeglasses") }
-            Divider()
-            Button(role: .destructive) { model.closeSelectedTab() } label: { Label("Close This Tab", systemImage: "xmark") }
-        }
-        .accessibilityLabel("Tabs, \(count) open")
     }
 }

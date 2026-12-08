@@ -58,6 +58,9 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
     /// A small picture of the visible page, for the drifting background and
     /// the tab overview's cards.
     @Published private(set) var snapshot: UIImage?
+    /// The colour the page asks browsers to use (its theme colour, or the
+    /// colour behind its content), for tinting the island.
+    @Published private(set) var siteColor: UIColor?
 
     private var observations: [NSKeyValueObservation] = []
     private var lastScrollOffset: CGFloat = 0
@@ -66,6 +69,7 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
     private let messageProxy = ScriptMessageProxy()
     private var lastSnapshot: CFTimeInterval = 0
     private var pinchArmed = false
+    private let refreshControl = UIRefreshControl()
 
     init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
@@ -110,6 +114,8 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesEnded = false
         webView.addGestureRecognizer(pinch)
+        refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
+        webView.scrollView.refreshControl = refreshControl
         observeWebView()
     }
 
@@ -162,6 +168,33 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    // MARK: - Pull to refresh
+
+    @objc private func pulledToRefresh() {
+        if webView.url != nil {
+            webView.reload()
+        } else if let url {
+            load(url)
+        } else {
+            refreshControl.endRefreshing()
+        }
+    }
+
+    private func endRefreshing() {
+        if refreshControl.isRefreshing { refreshControl.endRefreshing() }
+    }
+
+    // MARK: - Site colour
+
+    private func updateSiteColor() {
+        let color = webView.themeColor ?? webView.underPageBackgroundColor
+        // Ignore fully transparent colours; they'd make the island invisible.
+        var alpha: CGFloat = 1
+        color?.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+        let usable = alpha > 0.2 ? color : nil
+        if usable != siteColor { siteColor = usable }
+    }
+
     private func observeWebView() {
         // WebKit posts these KVO changes on the main thread.
         observations = [
@@ -182,6 +215,12 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+            webView.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateSiteColor() }
+            },
+            webView.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateSiteColor() }
             },
         ]
     }
@@ -399,16 +438,20 @@ extension WebTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageFinishedLoading = true
+        endRefreshing()
+        updateSiteColor()
         host?.webTabDidFinishLoad(self)
         scheduleSnapshot(after: 0.6)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         pageFinishedLoading = webView.url != nil
+        endRefreshing()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         pageFinishedLoading = true
+        endRefreshing()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

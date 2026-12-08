@@ -15,8 +15,9 @@ struct EssentialsView: View {
     var body: some View {
         ZStack {
             DriftBackground(image: model.anyPageSnapshot())
-                .overlay(LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.4)],
+                .overlay(LinearGradient(colors: [hue.opacity(0.55), hue.opacity(0.2), .black.opacity(0.45)],
                                         startPoint: .top, endPoint: .bottom))
+                .animation(.easeInOut(duration: 0.6), value: model.spaces.currentID)
                 .ignoresSafeArea()
 
             ScrollView {
@@ -36,7 +37,7 @@ struct EssentialsView: View {
                             .cascade(2, visible: appeared)
                     }
                     HStack {
-                        Text("Essentials")
+                        Text("Favourites")
                             .font(.system(size: 13, weight: .semibold))
                             .textCase(.uppercase)
                             .tracking(1.2)
@@ -58,6 +59,25 @@ struct EssentialsView: View {
                             ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
                                 tile(pin, index: index)
                                     .cascade(index + 3, visible: appeared)
+                            }
+                        }
+                    }
+                    let later = min(model.essentials.pins.count, 12) + 4
+                    privacyCard
+                        .padding(.top, 30)
+                        .cascade(later, visible: appeared)
+                    if model.selectedMode == .normal {
+                        let recent = recentVisits
+                        if !recent.isEmpty {
+                            sectionLabel("Recently visited")
+                                .padding(.top, 30)
+                                .padding(.bottom, 12)
+                                .cascade(later + 1, visible: appeared)
+                            VStack(spacing: 6) {
+                                ForEach(Array(recent.enumerated()), id: \.element.id) { index, entry in
+                                    recentRow(entry)
+                                        .cascade(later + 2 + index, visible: appeared)
+                                }
                             }
                         }
                     }
@@ -108,6 +128,91 @@ struct EssentialsView: View {
         .foregroundStyle(Theme.ink)
     }
 
+    private var hue: Color {
+        model.selectedMode == .private ? Theme.privateTint : model.spaces.current.color
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .textCase(.uppercase)
+            .tracking(1.2)
+            .foregroundStyle(Theme.inkSecondary)
+    }
+
+    /// The last few distinct sites visited.
+    private var recentVisits: [HistoryEntry] {
+        var hosts = Set<String>()
+        var list: [HistoryEntry] = []
+        for entry in model.history.entries {
+            guard hosts.insert(AddressResolver.displayHost(for: entry.url)).inserted else { continue }
+            list.append(entry)
+            if list.count == 4 { break }
+        }
+        return list
+    }
+
+    private func recentRow(_ entry: HistoryEntry) -> some View {
+        Button {
+            model.load(entry.url)
+        } label: {
+            HStack(spacing: 12) {
+                SiteMonogram(title: entry.title, url: entry.url, size: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title)
+                        .font(.system(size: 15))
+                        .lineLimit(1)
+                    Text(AddressResolver.displayHost(for: entry.url))
+                        .font(.caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Text(entry.visitedAt, style: .relative)
+                    .font(.caption)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .lineLimit(1)
+            }
+            .padding(10)
+            .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false, dark: true)
+        }
+        .buttonStyle(SinkButtonStyle())
+    }
+
+    private var privacyCard: some View {
+        let on = model.settings.contentBlocking
+        let count = model.trackersBlockedInOpenTabs
+        let message: String
+        if !on {
+            message = "Content blocking is off. Turn it on in Settings."
+        } else if count == 0 {
+            message = "No trackers caught in your open tabs yet."
+        } else {
+            message = "\(count) tracker\(count == 1 ? "" : "s") blocked across your open tabs."
+        }
+        return HStack(spacing: 14) {
+            Image(systemName: on ? "shield.lefthalf.filled" : "shield.slash")
+                .font(.system(size: 22, weight: .regular))
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(Color.white.opacity(0.12)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Privacy report")
+                    .font(.system(size: 16, weight: .semibold))
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.inkSecondary)
+            }
+            Spacer(minLength: 0)
+            if on {
+                Text("\(count)")
+                    .font(Theme.display(34))
+                    .contentTransition(.numericText())
+            }
+        }
+        .padding(16)
+        .glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous), interactive: false, dark: true)
+    }
+
     private var greeting: String {
         switch Calendar.current.component(.hour, from: Date()) {
         case 5..<12: "Good\nmorning."
@@ -128,7 +233,7 @@ struct EssentialsView: View {
             model.open(pin)
         } label: {
             VStack(spacing: 8) {
-                GlassMonogram(title: pin.title, url: pin.url, size: 60)
+                SiteMonogram(title: pin.title, url: pin.url, size: 60)
                 Text(pin.title)
                     .font(.system(size: 12))
                     .lineLimit(1)

@@ -46,6 +46,7 @@ private struct GlassSurface<S: Shape>: ViewModifier {
     var tint: Color?
     var interactive: Bool
     var dark: Bool
+    var clear: Bool = false
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
@@ -61,7 +62,7 @@ private struct GlassSurface<S: Shape>: ViewModifier {
 
     @available(iOS 26.0, *)
     private var glass: Glass {
-        var glass = Glass.regular
+        var glass = clear ? Glass.clear : Glass.regular
         if let tint {
             glass = glass.tint(tint)
         } else if dark {
@@ -73,7 +74,7 @@ private struct GlassSurface<S: Shape>: ViewModifier {
     private func frosted(_ content: Content) -> some View {
         content
             .background {
-                shape.fill(.ultraThinMaterial)
+                shape.fill(.ultraThinMaterial).opacity(clear ? 0.55 : 1)
                     .overlay(shape.fill((tint ?? (dark ? Color.black.opacity(0.25) : Color.clear)).opacity(0.6)))
             }
             .overlay {
@@ -93,8 +94,9 @@ private extension Shape {
 
 extension View {
     /// Puts this view on a surface of the chosen material.
-    func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = true, dark: Bool = false) -> some View {
-        modifier(GlassSurface(shape: shape, tint: tint, interactive: interactive, dark: dark))
+    func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = true, dark: Bool = false,
+                                clear: Bool = false) -> some View {
+        modifier(GlassSurface(shape: shape, tint: tint, interactive: interactive, dark: dark, clear: clear))
     }
 
     /// A round glass button face.

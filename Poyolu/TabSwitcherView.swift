@@ -2,58 +2,130 @@ import PoyoluCore
 import SwiftUI
 import UIKit
 
-/// The tab overview: the current page's colours drifting behind a stack of
-/// glass cards, one per tab, with Normal and Private sections. Opened from
-/// the tabs button, by swiping the bar up, or by pinching in on a page.
+extension SpaceStore.Space {
+    var color: Color { Color(hue: hue / 360, saturation: 0.55, brightness: 0.78) }
+}
+
+/// Which group of tabs the overview shows.
+enum TabSection: Hashable {
+    case space(UUID)
+    case privateTabs
+}
+
+/// The tab overview: a two-column grid of page cards for one space (or
+/// Private), over the page's drifting colours washed in the space's hue.
+/// Space chips along the bottom switch groups; the grid slides across.
+/// Opened from the tabs button, by swiping the island up, or by pinching in
+/// on a page.
 struct TabSwitcherView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var mode: BrowsingMode
+    @State private var shown: TabSection
     @State private var appeared = false
-    @Namespace private var modePill
+    @State private var slideForward = true
+    @State private var renaming: SpaceStore.Space?
+    @State private var nameText = ""
+    @State private var isAddingSpace = false
+    @Namespace private var chipPill
 
-    init(initialMode: BrowsingMode) {
-        _mode = State(initialValue: initialMode)
+    init(initial: TabSection) {
+        _shown = State(initialValue: initial)
     }
 
-    private var isLocked: Bool { mode == .private && model.isPrivateLocked }
+    private var sections: [TabSection] {
+        model.spaces.spaces.map { TabSection.space($0.id) } + [.privateTabs]
+    }
+
+    private var shownSpace: SpaceStore.Space? {
+        if case .space(let id) = shown { return model.spaces.space(id) }
+        return nil
+    }
+
+    private var hueColor: Color { shownSpace?.color ?? Theme.privateTint }
+
+    private var shownTabs: [TabRecord] {
+        switch shown {
+        case .space(let id): model.tabsInSpace(id)
+        case .privateTabs: model.tabs.tabs(in: .private)
+        }
+    }
+
+    private var isLocked: Bool { shown == .privateTabs && model.isPrivateLocked }
 
     var body: some View {
-        let tabs = model.tabs.tabs(in: mode)
+        let tabs = shownTabs
         ZStack(alignment: .bottom) {
             PageBackdrop(webTab: model.selectedWebTab, fallback: model.anyPageSnapshot())
-                .overlay(Color.black.opacity(0.24))
+                .overlay {
+                    LinearGradient(colors: [hueColor.opacity(0.62), hueColor.opacity(0.25), Color.black.opacity(0.5)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .animation(.easeInOut(duration: 0.5), value: shown)
+                }
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                header
-                modePicker
-                    .padding(.top, 14)
-                if isLocked && !tabs.isEmpty {
-                    Spacer()
-                    PrivateLockView()
-                        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
-                        .padding(18)
-                    Spacer()
-                } else if tabs.isEmpty {
-                    Spacer()
-                    emptyState
-                    Spacer()
-                } else {
-                    cardStack(tabs)
+                header(count: tabs.count)
+                ZStack {
+                    Group {
+                        if isLocked && !tabs.isEmpty {
+                            VStack {
+                                Spacer()
+                                PrivateLockView()
+                                    .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+                                    .padding(18)
+                                Spacer()
+                            }
+                        } else if tabs.isEmpty {
+                            VStack {
+                                Spacer()
+                                emptyState
+                                Spacer()
+                            }
+                        } else {
+                            grid(tabs)
+                        }
+                    }
+                    .id(shown)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: slideForward ? .trailing : .leading).combined(with: .opacity),
+                        removal: .move(edge: slideForward ? .leading : .trailing).combined(with: .opacity)))
                 }
+                .frame(maxHeight: .infinity)
+                .clipped()
             }
             .foregroundStyle(Theme.ink)
 
-            dock(tabCount: tabs.count)
+            footer
         }
         .onAppear { appeared = true }
-        .onChange(of: mode) { _, _ in
-            appeared = false
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 40_000_000)
-                appeared = true
+        .alert("Rename Space", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $nameText)
+            Button("Save") {
+                if let space = renaming { model.spaces.rename(space.id, to: nameText) }
+                renaming = nil
             }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .alert("New Space", isPresented: $isAddingSpace) {
+            TextField("Name", text: $nameText)
+            Button("Create") {
+                let space = model.spaces.addSpace(named: nameText.trimmingCharacters(in: .whitespacesAndNewlines))
+                show(.space(space.id))
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func show(_ section: TabSection) {
+        guard section != shown else { return }
+        let from = sections.firstIndex(of: shown) ?? 0
+        let to = sections.firstIndex(of: section) ?? 0
+        slideForward = to > from
+        appeared = false
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluMorph) { shown = section }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(60))
+            appeared = true
         }
     }
 
@@ -61,85 +133,109 @@ struct TabSwitcherView: View {
         model.isShowingTabSwitcher = false
     }
 
-    private var header: some View {
-        HStack(alignment: .center) {
-            glassIconButton("xmark", "Done", size: 46) { dismiss() }
-            Spacer()
-            DisplayTitle(text: mode == .private ? "Private\ntabs." : "Your\ntabs.", size: 26, alignment: .center)
-                .contentTransition(.interpolate)
-                .animation(.poyoluMorph, value: mode)
-            Spacer()
-            glassIconButton("plus", mode == .private ? "New Private Tab" : "New Tab", size: 46) {
-                model.newTab(mode: mode)
-            }
+    private func newTab() {
+        switch shown {
+        case .space(let id): model.newTab(inSpace: id)
+        case .privateTabs: model.newTab(mode: .private)
         }
-        .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
     }
 
-    private var modePicker: some View {
-        HStack(spacing: 4) {
-            ForEach([BrowsingMode.normal, BrowsingMode.private], id: \.self) { option in
-                let selected = option == mode
+    // MARK: Header
+
+    private func header(count: Int) -> some View {
+        HStack(alignment: .lastTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(shownSpace?.name ?? "Private")
+                    .font(Theme.display(38))
+                    .tracking(-0.6)
+                    .contentTransition(.interpolate)
+                Text(count == 1 ? "1 tab" : "\(count) tabs")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.inkSecondary)
+                    .contentTransition(.numericText())
+            }
+            .animation(.poyoluMorph, value: shown)
+            .animation(.poyoluMorph, value: count)
+            Spacer()
+            if shown == .privateTabs && count > 1 && !model.isPrivateLocked {
                 Button {
-                    withAnimation(.poyoluMorph) { mode = option }
+                    withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
                 } label: {
-                    Text("\(option == .private ? "Private" : "Tabs") \(model.tabs.tabs(in: option).count)")
+                    Text("Close All")
                         .font(.system(size: 15, weight: .medium))
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .foregroundStyle(selected ? Theme.sandInk : Theme.ink)
-                        .background {
-                            if selected {
-                                Capsule()
-                                    .fill(Theme.sand)
-                                    .matchedGeometryEffect(id: "pill", in: modePill)
-                            }
-                        }
+                        .glassSurface(Capsule(), tint: Color.red.opacity(0.35))
                 }
                 .buttonStyle(SinkButtonStyle())
-                .accessibilityAddTraits(selected ? .isSelected : [])
+                .transition(.condense)
             }
+            glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 42) { model.isShowingSyncedTabs = true }
         }
-        .padding(4)
-        .glassSurface(Capsule())
+        .foregroundStyle(Theme.ink)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 
-    private func cardStack(_ tabs: [TabRecord]) -> some View {
-        ScrollView {
-            LazyVStack(spacing: -112) {
+    // MARK: Grid
+
+    private func grid(_ tabs: [TabRecord]) -> some View {
+        let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                    TabStackCard(tab: tab, webTab: model.webTab(for: tab.id),
-                                 isSelected: tab.id == model.tabs.selectedID,
-                                 select: { model.select(tab.id) },
-                                 close: { withAnimation(.poyoluLand) { model.close(tab.id) } })
-                        .zIndex(Double(index))
-                        .cascade(tabs.count - 1 - index, visible: appeared)
-                        .scrollTransition(.interactive, axis: .vertical) { content, phase in
-                            content
-                                .scaleEffect(1 - abs(phase.value) * 0.07)
-                                .blur(radius: phase.value < 0 ? abs(phase.value) * 3 : 0)
-                        }
+                    GridTabCard(tab: tab, webTab: model.webTab(for: tab.id),
+                                isSelected: tab.id == model.tabs.selectedID,
+                                ring: hueColor,
+                                select: { model.select(tab.id) },
+                                close: { withAnimation(.poyoluLand) { model.close(tab.id) } })
+                        .cascade(index, visible: appeared)
+                        .transition(.condense)
+                        .contextMenu { cardMenu(tab) }
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 22)
-            .padding(.bottom, 130)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 120)
+            .animation(.poyoluLand, value: tabs.map(\.id))
         }
         .scrollIndicators(.hidden)
-        .defaultScrollAnchor(.bottom)
+    }
+
+    @ViewBuilder private func cardMenu(_ tab: TabRecord) -> some View {
+        if tab.mode == .normal && model.spaces.spaces.count > 1 {
+            Menu {
+                ForEach(model.spaces.spaces) { space in
+                    if space.id != model.spaces.spaceID(for: tab.id) {
+                        Button(space.name) {
+                            withAnimation(.poyoluLand) { model.moveTab(tab.id, toSpace: space.id) }
+                        }
+                    }
+                }
+            } label: {
+                Label("Move to Space", systemImage: "rectangle.stack")
+            }
+        }
+        if let url = tab.url {
+            ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
+        }
+        Button(role: .destructive) {
+            withAnimation(.poyoluLand) { model.close(tab.id) }
+        } label: {
+            Label("Close Tab", systemImage: "xmark")
+        }
     }
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: mode == .private ? "eyeglasses" : "square.on.square")
+            Image(systemName: shown == .privateTabs ? "eyeglasses" : "square.on.square")
                 .font(.system(size: 30, weight: .light))
-            Text(mode == .private ? "No private tabs" : "No tabs")
+            Text(shown == .privateTabs ? "No private tabs" : "No tabs in \(shownSpace?.name ?? "this space")")
                 .font(.system(size: 22, weight: .light))
-            Text(mode == .private
+            Text(shown == .privateTabs
                  ? "Private tabs keep their cookies and storage in memory and are never restored or backed up."
-                 : "Tap + to open a tab.")
+                 : "Tap + to open one.")
                 .font(.subheadline)
                 .foregroundStyle(Theme.inkSecondary)
                 .multilineTextAlignment(.center)
@@ -147,102 +243,169 @@ struct TabSwitcherView: View {
         .padding(24)
         .frame(maxWidth: 340)
         .glassSurface(RoundedRectangle(cornerRadius: 30, style: .continuous), interactive: false, dark: true)
-        .transition(.condense)
     }
 
-    private func dock(tabCount: Int) -> some View {
-        GlassGroup(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    model.isShowingSyncedTabs = true
-                } label: {
-                    Label("Synced", systemImage: "laptopcomputer.and.iphone")
-                        .font(.system(size: 15, weight: .medium))
-                        .padding(.horizontal, 18)
-                        .frame(height: 50)
-                        .glassSurface(Capsule())
+    // MARK: Footer
+
+    private var footer: some View {
+        GlassGroup(spacing: 8) {
+            HStack(spacing: 8) {
+                Button(action: newTab) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 18, weight: .semibold))
+                        .glassCircle(48)
                 }
-                if mode == .private && tabCount > 1 && !model.isPrivateLocked {
-                    Button {
-                        withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
-                    } label: {
-                        Text("Close All")
-                            .font(.system(size: 15, weight: .medium))
-                            .padding(.horizontal, 18)
-                            .frame(height: 50)
-                            .glassSurface(Capsule(), tint: Color.red.opacity(0.35))
+                .buttonStyle(SinkButtonStyle())
+                .accessibilityLabel(shown == .privateTabs ? "New Private Tab" : "New Tab")
+
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 4) {
+                            ForEach(model.spaces.spaces) { space in
+                                chip(.space(space.id), title: space.name, color: space.color)
+                                    .id(TabSection.space(space.id))
+                                    .contextMenu { spaceMenu(space) }
+                            }
+                            chip(.privateTabs, title: "Private", color: Theme.privateTint, symbol: "eyeglasses")
+                                .id(TabSection.privateTabs)
+                        }
+                        .padding(4)
                     }
-                    .transition(.condense)
+                    .scrollIndicators(.hidden)
+                    .frame(height: 48)
+                    .glassSurface(Capsule(), interactive: false)
+                    .onChange(of: shown) { _, section in
+                        withAnimation(.poyoluMorph) { proxy.scrollTo(section, anchor: .center) }
+                    }
                 }
-                Button {
-                    model.newTab(mode: mode)
-                } label: {
-                    Label("New Tab", systemImage: "plus")
+
+                Button(action: dismiss) {
+                    Text("Done")
                         .font(.system(size: 15, weight: .semibold))
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
+                        .padding(.horizontal, 18)
+                        .frame(height: 48)
                         .foregroundStyle(Theme.sandInk)
                         .background(Capsule().fill(Theme.sand))
                 }
+                .buttonStyle(SinkButtonStyle())
             }
-            .buttonStyle(SinkButtonStyle())
             .foregroundStyle(Theme.ink)
         }
+        .padding(.horizontal, 12)
         .padding(.bottom, 6)
-        .animation(.poyoluMorph, value: mode)
+    }
+
+    private func chip(_ section: TabSection, title: String, color: Color, symbol: String? = nil) -> some View {
+        let selected = section == shown
+        return Button {
+            show(section)
+        } label: {
+            HStack(spacing: 6) {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                } else {
+                    Circle().fill(color).frame(width: 8, height: 8)
+                }
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 13)
+            .frame(height: 40)
+            .foregroundStyle(selected ? Theme.sandInk : Theme.ink)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Theme.sand)
+                        .matchedGeometryEffect(id: "chip", in: chipPill)
+                }
+            }
+        }
+        .buttonStyle(SinkButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private func spaceMenu(_ space: SpaceStore.Space) -> some View {
+        Button {
+            nameText = space.name
+            renaming = space
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+        Button {
+            nameText = ""
+            isAddingSpace = true
+        } label: {
+            Label("New Space", systemImage: "plus")
+        }
+        if model.spaces.spaces.count > 1 {
+            Button(role: .destructive) {
+                if shown == .space(space.id) {
+                    show(.space(model.spaces.spaces.first { $0.id != space.id }?.id ?? space.id))
+                }
+                withAnimation(.poyoluMorph) { model.removeSpace(space.id) }
+            } label: {
+                Label("Delete Space (Tabs Move)", systemImage: "trash")
+            }
+        }
     }
 }
 
-/// One tab in the stack. Tap to open it; fling it sideways to close it.
-private struct TabStackCard: View {
+/// One tab in the grid: the page's picture under its title. Tap to open it;
+/// fling it sideways to close it.
+private struct GridTabCard: View {
     let tab: TabRecord
     let webTab: WebTab?
     let isSelected: Bool
+    let ring: Color
     let select: () -> Void
     let close: () -> Void
     @State private var dragX: CGFloat = 0
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 32, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 24, style: .continuous) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                GlassMonogram(title: tab.displayTitle, url: tab.url, size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(tab.displayTitle)
-                        .font(.system(size: 17))
-                        .lineLimit(1)
-                    Text(tab.url == nil ? "New Tab" : AddressResolver.displayHost(for: tab.url))
-                        .font(.caption)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                SiteMonogram(title: tab.displayTitle, url: tab.url, size: 20)
+                Text(tab.url == nil ? "Start Page" : tab.displayTitle)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
                 Button(action: close) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .glassCircle(32)
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.white.opacity(0.18)))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(SinkButtonStyle())
                 .accessibilityLabel("Close \(tab.displayTitle)")
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 2)
+            .frame(height: 38)
             CardPreview(webTab: webTab, tab: tab)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .frame(maxWidth: .infinity)
+                .frame(height: 200)
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 20, bottomTrailingRadius: 20, style: .continuous))
+                .padding([.horizontal, .bottom], 4)
         }
-        .padding(14)
-        .frame(height: 250)
+        .foregroundStyle(Theme.ink)
         .glassSurface(shape, dark: true)
         .overlay {
             if isSelected {
-                shape.stroke(Theme.sand.opacity(0.85), lineWidth: 1.6)
+                shape.stroke(ring, lineWidth: 3)
+                    .shadow(color: ring.opacity(0.8), radius: 8)
+                    .padding(-3)
             }
         }
         .contentShape(shape)
         .onTapGesture(perform: select)
         .offset(x: dragX)
-        .rotationEffect(.degrees(Double(dragX / 16)), anchor: .bottom)
-        .opacity(1 - Double(min(abs(dragX) / 420, 0.6)))
+        .rotationEffect(.degrees(Double(dragX / 18)), anchor: .bottom)
+        .opacity(1 - Double(min(abs(dragX) / 320, 0.7)))
         .simultaneousGesture(
             DragGesture(minimumDistance: 22)
                 .onChanged { value in
@@ -252,9 +415,9 @@ private struct TabStackCard: View {
                 }
                 .onEnded { value in
                     let fling = value.predictedEndTranslation.width
-                    if abs(dragX) > 20, abs(fling) > 170 {
-                        withAnimation(.easeIn(duration: 0.2)) {
-                            dragX = fling < 0 ? -640 : 640
+                    if abs(dragX) > 20, abs(fling) > 150 {
+                        withAnimation(.easeIn(duration: 0.18)) {
+                            dragX = fling < 0 ? -520 : 520
                         } completion: {
                             close()
                         }
