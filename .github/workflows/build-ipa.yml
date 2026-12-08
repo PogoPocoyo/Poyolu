@@ -112,3 +112,12 @@ jobs:
             --prerelease \
             --title "Poyolu build ${RUN_NUMBER} (unsigned)" \
             --notes "Unsigned IPA built from ${REF_NAME}. For personal sideloading only."
+          # A "latest" pre-release too, so Feather's import-from-URL link never changes.
+          cp "dist/Poyolu-unsigned-${RUN_NUMBER}.ipa" dist/Poyolu-unsigned.ipa
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create latest dist/Poyolu-unsigned.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Poyolu (latest build, unsigned)" \
+            --notes "Build ${RUN_NUMBER} from ${REF_NAME}. For personal sideloading only."
