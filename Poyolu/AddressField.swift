@@ -11,10 +11,23 @@ struct AddressField: View {
     private var isPrivate: Bool { model.selectedMode == .private }
 
     var body: some View {
+        HStack(spacing: 10) {
+            field
+            if isFocused {
+                Button("Cancel") { isFocused = false }
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.poyoluMorph, value: isFocused)
+    }
+
+    private var field: some View {
         HStack(spacing: 6) {
             if isPrivate {
                 Image(systemName: "eyeglasses")
-                    .foregroundStyle(.purple)
+                    .foregroundStyle(Theme.privateTint)
                     .accessibilityLabel("Private")
             }
             ZStack(alignment: .leading) {
@@ -54,14 +67,17 @@ struct AddressField: View {
                 ReloadButton(webTab: webTab)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 42)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(isPrivate ? Color.purple.opacity(0.14) : Color(.secondarySystemFill))
-        )
+        .padding(.horizontal, 16)
+        .frame(height: 48)
+        .glassSurface(Capsule(), tint: isPrivate ? Theme.privateTint.opacity(0.4) : nil)
+        .overlay {
+            if let webTab = model.selectedWebTab {
+                LoadingHalo(webTab: webTab)
+            }
+        }
         .onChange(of: isFocused) { _, focused in
             text = focused ? (model.selectedTab?.url?.absoluteString ?? "") : ""
+            model.isEditingAddress = focused
         }
         .onChange(of: model.addressFocusRequest) { _, _ in
             isFocused = true
@@ -94,5 +110,24 @@ private struct ReloadButton: View {
                 .frame(width: 32, height: 32)
         }
         .accessibilityLabel(webTab.isLoading ? "Stop" : "Reload")
+    }
+}
+
+/// While a page loads, a point of light runs around the address pill's rim,
+/// its trail growing as the page arrives.
+private struct LoadingHalo: View {
+    @ObservedObject var webTab: WebTab
+
+    var body: some View {
+        let head = max(0.04, webTab.progress)
+        Capsule()
+            .trim(from: max(0, head - 0.22), to: head)
+            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .shadow(color: Color.accentColor.opacity(0.9), radius: 6)
+            .opacity(webTab.isLoading ? 1 : 0)
+            .animation(.easeOut(duration: 0.3), value: webTab.progress)
+            .animation(.easeOut(duration: 0.45), value: webTab.isLoading)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

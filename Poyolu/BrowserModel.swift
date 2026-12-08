@@ -24,6 +24,9 @@ final class BrowserModel {
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
     var isShowingTabSwitcher = false
+    /// True while the address field is being edited (the bar's other
+    /// buttons step aside).
+    var isEditingAddress = false
     var isShowingSettings = false
     var isShowingHistory = false
     var isShowingDownloads = false
@@ -118,6 +121,12 @@ final class BrowserModel {
     }
 
     func webTab(for id: UUID) -> WebTab? { webTabs[id] }
+
+    /// A recent page picture, for screens that have no page of their own.
+    func anyPageSnapshot() -> UIImage? {
+        if let snapshot = selectedWebTab?.snapshot { return snapshot }
+        return webTabs.values.lazy.compactMap(\.snapshot).first
+    }
 
     /// Creates the selected tab's web view if it has a page but no live view
     /// yet, e.g. a tab restored at launch. Its URL loads fresh.
@@ -728,6 +737,17 @@ extension BrowserModel: WebTabHost {
     }
 
     var passkeysAvailable: Bool { PasskeySupport.isAvailable }
+
+    func webTabWantsTabOverview(_ webTab: WebTab) {
+        guard webTab === selectedWebTab, !isShowingTabSwitcher else { return }
+        showTabOverview()
+    }
+
+    /// Opens the tab overview, refreshing the current page's picture first.
+    func showTabOverview() {
+        selectedWebTab?.captureSnapshot(force: true)
+        isShowingTabSwitcher = true
+    }
 
     func webTabPasskeyFailed(_ webTab: WebTab) {
         guard webTab === selectedWebTab || webTab === activePeek, let url = webTab.url else { return }
