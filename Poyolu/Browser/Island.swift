@@ -20,6 +20,7 @@ struct PageState {
         title = record?.title ?? ""
     }
 
+    @MainActor
     init(webTab: WebTab, record: TabRecord?) {
         url = webTab.url ?? record?.url
         title = webTab.title.isEmpty ? (record?.title ?? "") : webTab.title
