@@ -74,10 +74,14 @@ jobs:
           (cd dist && zip -qry Poyolu-unsigned.ipa Payload)
           ls -lh dist/Poyolu-unsigned.ipa
 
+      - name: Name the IPA after the run
+        run: mv dist/Poyolu-unsigned.ipa "dist/Poyolu-unsigned-${{ github.run_number }}.ipa"
+
+      # archive: false uploads the .ipa itself, so it downloads as an .ipa, not a .zip.
       - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: Poyolu-unsigned-${{ github.run_number }}
-          path: dist/Poyolu-unsigned.ipa
+          archive: false
+          path: dist/Poyolu-unsigned-${{ github.run_number }}.ipa
           retention-days: ${{ inputs.retention_days }}
           if-no-files-found: error

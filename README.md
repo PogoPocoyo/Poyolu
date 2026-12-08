@@ -114,7 +114,9 @@ You can also run them on GitHub: **Actions → Core tests (Linux) → Run workfl
    macOS runner (Apple Silicon), runs the core tests, fetches Mozilla's
    components, builds the `Poyolu` scheme for `generic/platform=iOS` with signing
    disabled, zips `Payload/Poyolu.app` (with the share extension inside) and
-   uploads `Poyolu-unsigned-<run>` as a private artifact.
+   uploads `Poyolu-unsigned-<run>.ipa` as an artifact. It's stored unzipped, so
+   the run page's download gives you the `.ipa` itself. Because the repository is
+   public, anyone signed in to GitHub can download it.
 3. It never signs, publishes a release or pushes anything. macOS minutes count
    against your GitHub plan; if Actions is blocked by billing, it won't start.
 
