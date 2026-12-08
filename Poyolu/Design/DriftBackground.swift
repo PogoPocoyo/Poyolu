@@ -90,7 +90,7 @@ struct DriftBackground: UIViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        let renderer = DriftRenderer()
+        let renderer = DriftRenderer(device: MTLCreateSystemDefaultDevice())
     }
 }
 
@@ -143,8 +143,8 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     private var time: Double = Double.random(in: 0...200)
     var speed: Double = DriftSettings.speed
 
-    init?() {
-        guard let device = MTLCreateSystemDefaultDevice(),
+    init?(device: MTLDevice?) {
+        guard let device,
               let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: DriftRenderer.shaderSource, options: nil)
         else { return nil }
