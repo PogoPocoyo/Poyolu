@@ -8,8 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000003 /* PoyoluCore in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* PoyoluCore */; };
-		A10000000000000000000005 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000006 /* PoyoluSync */; };
-		A10000000000000000000007 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000008 /* PoyoluSync */; };
+		A10000000000000000000093 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000094 /* PoyoluSync */; };
+		A10000000000000000000095 /* PoyoluSync in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000096 /* PoyoluSync */; };
 		A10000000000000000000092 /* MozillaRustComponents in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000091 /* MozillaRustComponents */; };
 		A10000000000000000000004 /* PoyoluShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* PoyoluShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -66,7 +66,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000003 /* PoyoluCore in Frameworks */,
-				A10000000000000000000005 /* PoyoluSync in Frameworks */,
+				A10000000000000000000093 /* PoyoluSync in Frameworks */,
 				A10000000000000000000092 /* MozillaRustComponents in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -75,7 +75,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000007 /* PoyoluSync in Frameworks */,
+				A10000000000000000000095 /* PoyoluSync in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -135,7 +135,7 @@
 			name = Poyolu;
 			packageProductDependencies = (
 				A10000000000000000000002 /* PoyoluCore */,
-				A10000000000000000000006 /* PoyoluSync */,
+				A10000000000000000000094 /* PoyoluSync */,
 				A10000000000000000000091 /* MozillaRustComponents */,
 			);
 			productName = Poyolu;
@@ -159,7 +159,7 @@
 			);
 			name = PoyoluShare;
 			packageProductDependencies = (
-				A10000000000000000000008 /* PoyoluSync */,
+				A10000000000000000000096 /* PoyoluSync */,
 			);
 			productName = PoyoluShare;
 			productReference = A10000000000000000000013 /* PoyoluShare.appex */;
@@ -465,11 +465,11 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = PoyoluCore;
 		};
-		A10000000000000000000006 /* PoyoluSync */ = {
+		A10000000000000000000094 /* PoyoluSync */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PoyoluSync;
 		};
-		A10000000000000000000008 /* PoyoluSync */ = {
+		A10000000000000000000096 /* PoyoluSync */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = PoyoluSync;
 		};
