@@ -358,7 +358,7 @@ extension WebTab: WKNavigationDelegate {
 
 extension WebTab: WKUIDelegate {
     /// Long-pressing a link opens Quick Peek instead of a context menu.
-    func webView(_ webView: WKWebView, contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
+    func webView(_ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
         if let link = elementInfo.linkURL,
            let scheme = link.scheme?.lowercased(), ["http", "https"].contains(scheme) {
             host?.webTab(self, wantsPeekAt: link)

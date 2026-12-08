@@ -34,7 +34,7 @@ final class SyncModel {
 
     static let accountKey = "fxa.account"
     static let statusKey = "sync.status"
-    static let sendTargetsKey = "sendTabDevices"
+    nonisolated static let sendTargetsKey = "sendTabDevices"
 
     init(keychain: Keychain = .shared(), transport: HTTPTransport = URLSessionTransport()) {
         self.keychain = keychain
@@ -206,9 +206,9 @@ final class SyncModel {
     }
 
     func describe(_ error: Error) -> String {
-        if let error = error as? CustomStringConvertible, error is FxAError || error is SyncStorageError || error is SyncCryptoError {
-            return error.description
-        }
+        if let error = error as? FxAError { return error.description }
+        if let error = error as? SyncStorageError { return error.description }
+        if let error = error as? SyncCryptoError { return error.description }
         return error.localizedDescription
     }
 }
