@@ -20,10 +20,25 @@ final class BrowserModel {
 
     let blocker: ContentBlocker
     let downloads: DownloadManager
+    /// Arc-style spaces for normal tabs.
+    let spaces: SpaceStore
+    /// How the floating island is laid out.
+    var toolbar: ToolbarConfig = ToolbarConfig.load() {
+        didSet { if toolbar != oldValue { toolbar.save() } }
+    }
 
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
     var isShowingTabSwitcher = false
+    /// True while the address field is being edited (the bar's other
+    /// buttons step aside).
+    var isEditingAddress = false
+    /// The full-screen search shown when the address pill is tapped.
+    var isShowingSearch = false {
+        didSet { isEditingAddress = isShowingSearch }
+    }
+    var isShowingPageMenu = false
+    var isShowingToolbarCustomizer = false
     var isShowingSettings = false
     var isShowingHistory = false
     var isShowingDownloads = false
@@ -60,6 +75,7 @@ final class BrowserModel {
 
     init(stateStore: StateStore = BrowserModel.defaultStateStore()) {
         self.stateStore = stateStore
+        spaces = SpaceStore()
         let settings = stateStore.loadSettings()
         self.settings = settings
         essentials = stateStore.loadEssentials()
@@ -119,9 +135,22 @@ final class BrowserModel {
 
     func webTab(for id: UUID) -> WebTab? { webTabs[id] }
 
+    /// Trackers blocked so far across the open tabs' current pages.
+    var trackersBlockedInOpenTabs: Int {
+        _ = webViewRevision
+        return webTabs.values.reduce(0) { $0 + $1.blockedCount }
+    }
+
+    /// A recent page picture, for screens that have no page of their own.
+    func anyPageSnapshot() -> UIImage? {
+        if let snapshot = selectedWebTab?.snapshot { return snapshot }
+        return webTabs.values.lazy.compactMap(\.snapshot).first
+    }
+
     /// Creates the selected tab's web view if it has a page but no live view
     /// yet, e.g. a tab restored at launch. Its URL loads fresh.
     private func materializeSelectedTab() {
+        syncSpaces()
         guard let tab = tabs.selected, webTabs[tab.id] == nil, let url = tab.url else { return }
         let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
         webTab.load(url)
@@ -164,7 +193,10 @@ final class BrowserModel {
     func goForward() { selectedWebTab?.goForward() }
     func reloadOrStop() { selectedWebTab?.reloadOrStop() }
 
-    func focusAddressBar() { addressFocusRequest += 1 }
+    func focusAddressBar() {
+        addressFocusRequest += 1
+        isShowingSearch = true
+    }
 
     /// Opens a URL handed to Poyolu from outside (share extension, links).
     func openExternally(_ url: URL) {
@@ -210,9 +242,16 @@ final class BrowserModel {
 
     func newTab(mode: BrowsingMode) {
         tabs.open(mode: mode)
+        syncSpaces()
         isShowingTabSwitcher = false
-        addressFocusRequest += 1
+        focusAddressBar()
         scheduleSave()
+    }
+
+    /// Opens a new normal tab in a given space.
+    func newTab(inSpace spaceID: UUID) {
+        spaces.setCurrent(spaceID)
+        newTab(mode: .normal)
     }
 
     func select(_ id: UUID) {
@@ -223,9 +262,24 @@ final class BrowserModel {
     }
 
     func close(_ id: UUID) {
+        let wasSelected = id == tabs.selectedID
+        let closed = tabs.tab(id)
+        let space = spaces.spaceID(for: id)
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
+        // Closing the selected tab stays in its space, as in Arc: the next
+        // tab of that space takes over, or a fresh one if it was the last.
+        if wasSelected, closed?.mode == .normal, let selected = tabs.selected,
+           selected.mode != .normal || spaces.spaceID(for: selected.id) != space {
+            let rest = tabs.tabs(in: .normal).filter { spaces.assignment[$0.id] == space }
+            if let next = rest.first(where: { $0.id == spaces.lastSelectedTab(in: space) }) ?? rest.last {
+                tabs.select(next.id)
+            } else {
+                spaces.setCurrent(space)
+                tabs.open(mode: .normal)
+            }
+        }
         materializeSelectedTab()
         webViewRevision += 1
         scheduleSave()
@@ -244,9 +298,50 @@ final class BrowserModel {
         scheduleSave()
     }
 
+    /// The tabs of the current section: Private tabs, or the normal tabs of
+    /// the current space.
+    var sectionTabs: [TabRecord] {
+        selectedMode == .private ? tabs.tabs(in: .private) : tabsInSpace(spaces.currentID)
+    }
+
+    func tabsInSpace(_ spaceID: UUID) -> [TabRecord] {
+        tabs.tabs(in: .normal).filter { spaces.spaceID(for: $0.id) == spaceID }
+    }
+
+    /// Moves to another space, returning to the tab last used there.
+    func switchSpace(_ spaceID: UUID) {
+        let section = tabsInSpace(spaceID)
+        if let last = spaces.lastSelectedTab(in: spaceID), section.contains(where: { $0.id == last }) {
+            select(last)
+        } else if let first = section.last {
+            select(first.id)
+        } else {
+            newTab(inSpace: spaceID)
+        }
+    }
+
+    func moveTab(_ tabID: UUID, toSpace spaceID: UUID) {
+        spaces.move(tabID: tabID, to: spaceID)
+        if tabID == tabs.selectedID { spaces.setCurrent(spaceID) }
+    }
+
+    func removeSpace(_ spaceID: UUID) {
+        spaces.remove(spaceID)
+        if let selected = tabs.selected, selected.mode == .normal { spaces.didSelect(tabID: selected.id) }
+    }
+
+    /// Keeps spaces in step with the tab list: new normal tabs join the
+    /// current space, and selecting a tab makes its space current.
+    private func syncSpaces() {
+        spaces.adopt(normalTabIDs: tabs.tabs(in: .normal).map(\.id))
+        if let selected = tabs.selected, selected.mode == .normal {
+            spaces.didSelect(tabID: selected.id)
+        }
+    }
+
     /// Selects the next (+1) or previous (-1) tab in the current section.
     func cycleTabs(by delta: Int) {
-        let section = tabs.tabs(in: selectedMode)
+        let section = sectionTabs
         guard section.count > 1, let index = section.firstIndex(where: { $0.id == tabs.selectedID }) else { return }
         select(section[(index + delta + section.count) % section.count].id)
     }
@@ -728,6 +823,17 @@ extension BrowserModel: WebTabHost {
     }
 
     var passkeysAvailable: Bool { PasskeySupport.isAvailable }
+
+    func webTabWantsTabOverview(_ webTab: WebTab) {
+        guard webTab === selectedWebTab, !isShowingTabSwitcher else { return }
+        showTabOverview()
+    }
+
+    /// Opens the tab overview, refreshing the current page's picture first.
+    func showTabOverview() {
+        selectedWebTab?.captureSnapshot(force: true)
+        isShowingTabSwitcher = true
+    }
 
     func webTabPasskeyFailed(_ webTab: WebTab) {
         guard webTab === selectedWebTab || webTab === activePeek, let url = webTab.url else { return }

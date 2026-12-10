@@ -18,9 +18,15 @@ on:
         description: "Days to keep the IPA artifact"
         required: false
         default: "14"
+      publish_release:
+        description: "Also attach the IPA to a pre-release, for a direct link that signing apps like Feather can import"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: read
+  # write only for the optional pre-release.
+  contents: write
 
 concurrency:
   group: build-ipa-${{ github.ref }}
@@ -73,6 +79,13 @@ jobs:
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Poyolu-unsigned.ipa Payload)
           ls -lh dist/Poyolu-unsigned.ipa
+          # Check the layout signing apps expect: Payload/Poyolu.app with its
+          # Info.plist and executable at the top of the zip.
+          unzip -Z1 dist/Poyolu-unsigned.ipa > dist/listing.txt
+          grep -qx "Payload/Poyolu.app/Info.plist" dist/listing.txt
+          grep -qx "Payload/Poyolu.app/Poyolu" dist/listing.txt
+          if grep -v "^Payload/" dist/listing.txt; then echo "Unexpected entries outside Payload/"; exit 1; fi
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleExecutable|MinimumOSVersion|CFBundleShortVersionString"
 
       - name: Name the IPA after the run
         run: mv dist/Poyolu-unsigned.ipa "dist/Poyolu-unsigned-${{ github.run_number }}.ipa"
@@ -85,3 +98,26 @@ jobs:
           path: dist/Poyolu-unsigned-${{ github.run_number }}.ipa
           retention-days: ${{ inputs.retention_days }}
           if-no-files-found: error
+
+      - name: Publish as a pre-release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "build-${RUN_NUMBER}" "dist/Poyolu-unsigned-${RUN_NUMBER}.ipa" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Poyolu build ${RUN_NUMBER} (unsigned)" \
+            --notes "Unsigned IPA built from ${REF_NAME}. For personal sideloading only."
+          # A "latest" pre-release too, so Feather's import-from-URL link never changes.
+          cp "dist/Poyolu-unsigned-${RUN_NUMBER}.ipa" dist/Poyolu-unsigned.ipa
+          gh release delete latest --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create latest dist/Poyolu-unsigned.ipa \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Poyolu (latest build, unsigned)" \
+            --notes "Build ${RUN_NUMBER} from ${REF_NAME}. For personal sideloading only."

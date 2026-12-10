@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var isImporting = false
     @State private var pendingImport: PendingImport?
     @State private var message: SettingsMessage?
+    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
 
     var body: some View {
         NavigationStack {
@@ -30,6 +31,18 @@ struct SettingsView: View {
                     Text("On Launch")
                 } footer: {
                     Text("Your normal tabs are kept either way. Private tabs are never restored.")
+                }
+
+                Section {
+                    Picker("Material", selection: $material) {
+                        ForEach(PoyoluMaterial.allCases) { option in
+                            Text(option.title).tag(option.rawValue)
+                        }
+                    }
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted.")
                 }
 
                 Section("Search") {

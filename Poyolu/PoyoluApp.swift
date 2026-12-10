@@ -95,7 +95,7 @@ struct BrowserCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
         }
         CommandMenu("Tabs") {
-            Button("Show All Tabs") { model.isShowingTabSwitcher = true }
+            Button("Show All Tabs") { model.showTabOverview() }
                 .keyboardShortcut("\\", modifiers: [.command, .shift])
             Button("Next Tab") { model.cycleTabs(by: 1) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])

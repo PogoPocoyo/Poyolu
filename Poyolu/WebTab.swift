@@ -27,6 +27,8 @@ protocol WebTabHost: AnyObject {
     var passkeysAvailable: Bool { get }
     /// A page's passkey request failed in a build without passkey support.
     func webTabPasskeyFailed(_ tab: WebTab)
+    /// The user pinched in on a page that can't zoom out further.
+    func webTabWantsTabOverview(_ tab: WebTab)
 }
 
 /// A live web view for one tab (or a Quick Peek sheet) plus the page state
@@ -53,12 +55,21 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
     @Published var blockedCount = 0
     /// True while the user scrolls down a page (used to tuck the toolbar away).
     @Published private(set) var isScrollingDown = false
+    /// A small picture of the visible page, for the drifting background and
+    /// the tab overview's cards.
+    @Published private(set) var snapshot: UIImage?
+    /// The colour the page asks browsers to use (its theme colour, or the
+    /// colour behind its content), for tinting the island.
+    @Published private(set) var siteColor: UIColor?
 
     private var observations: [NSKeyValueObservation] = []
     private var lastScrollOffset: CGFloat = 0
     private var pageFinishedLoading = false
     private var countedResources = Set<String>()
     private let messageProxy = ScriptMessageProxy()
+    private var lastSnapshot: CFTimeInterval = 0
+    private var pinchArmed = false
+    private let refreshControl = UIRefreshControl()
 
     init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
@@ -98,7 +109,90 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.scrollView.delegate = self
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
+        pinch.cancelsTouchesInView = false
+        pinch.delaysTouchesEnded = false
+        webView.addGestureRecognizer(pinch)
+        refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
+        webView.scrollView.refreshControl = refreshControl
         observeWebView()
+    }
+
+    // MARK: - Snapshot
+
+    /// Takes a small picture of the visible page. Throttled unless forced.
+    func captureSnapshot(force: Bool = false) {
+        let now = CACurrentMediaTime()
+        guard webView.window != nil, webView.bounds.width > 1, webView.url != nil,
+              force || now - lastSnapshot > 1.2 else { return }
+        lastSnapshot = now
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = NSNumber(value: 220)
+        configuration.afterScreenUpdates = false
+        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+            guard let image else { return }
+            let target = CGSize(width: 220, height: max(1, (220 * image.size.height / max(image.size.width, 1)).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: target))
+            }
+            Task { @MainActor in self?.snapshot = small }
+        }
+    }
+
+    private func scheduleSnapshot(after delay: Double) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            self?.captureSnapshot()
+        }
+    }
+
+    // MARK: - Pinch to see all tabs
+
+    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        let scrollView = webView.scrollView
+        switch gesture.state {
+        case .began:
+            pinchArmed = scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+        case .changed:
+            if pinchArmed, gesture.scale < 0.72 {
+                pinchArmed = false
+                captureSnapshot(force: true)
+                host?.webTabWantsTabOverview(self)
+            }
+        default:
+            pinchArmed = false
+        }
+    }
+
+    // MARK: - Pull to refresh
+
+    @objc private func pulledToRefresh() {
+        if webView.url != nil {
+            webView.reload()
+        } else if let url {
+            load(url)
+        } else {
+            refreshControl.endRefreshing()
+        }
+    }
+
+    private func endRefreshing() {
+        if refreshControl.isRefreshing { refreshControl.endRefreshing() }
+    }
+
+    // MARK: - Site colour
+
+    private func updateSiteColor() {
+        let color = webView.themeColor ?? webView.underPageBackgroundColor
+        // Ignore fully transparent colours; they'd make the island invisible.
+        var alpha: CGFloat = 1
+        color?.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+        let usable = alpha > 0.2 ? color : nil
+        if usable != siteColor { siteColor = usable }
     }
 
     private func observeWebView() {
@@ -121,6 +215,12 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+            },
+            webView.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateSiteColor() }
+            },
+            webView.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.updateSiteColor() }
             },
         ]
     }
@@ -338,15 +438,20 @@ extension WebTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageFinishedLoading = true
+        endRefreshing()
+        updateSiteColor()
         host?.webTabDidFinishLoad(self)
+        scheduleSnapshot(after: 0.6)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         pageFinishedLoading = webView.url != nil
+        endRefreshing()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         pageFinishedLoading = true
+        endRefreshing()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -392,9 +497,25 @@ extension WebTab: UIScrollViewDelegate {
         lastScrollOffset = offset
     }
 
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { scheduleSnapshot(after: 0.2) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scheduleSnapshot(after: 0.2)
+    }
+
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
         isScrollingDown = false
         return true
+    }
+}
+
+extension WebTab: UIGestureRecognizerDelegate {
+    /// The pinch watches alongside the page's own zooming.
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
 

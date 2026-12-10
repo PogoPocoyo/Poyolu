@@ -1,44 +1,84 @@
 import PoyoluCore
 import SwiftUI
 
-/// Quick Peek: a linked page in a dismissible sheet. The original tab stays
-/// where it was. Open in Tab moves the page into a new tab of the same mode.
+/// Quick Peek: a linked page on a floating glass card over the page's own
+/// drifting colours. The original tab stays where it was. Open in New Tab
+/// moves the page into a new tab of the same mode.
 struct PeekView: View {
     @Environment(BrowserModel.self) private var model
     @ObservedObject var webTab: WebTab
+    @State private var appeared = false
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 12) {
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: webTab.mode == .private ? "eyeglasses" : "eye")
+                    Text(webTab.mode == .private ? "Private Peek" : "Quick Peek")
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .glassSurface(Capsule(), interactive: false)
+                Text(titleText)
+                    .font(.system(size: 15))
+                    .lineLimit(1)
+                    .foregroundStyle(Theme.inkSecondary)
+                Spacer(minLength: 4)
+                glassIconButton("xmark", "Close", size: 40) { model.closePeek() }
+            }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+
             WebViewHost(webView: webTab.webView)
-                .ignoresSafeArea(.container, edges: .bottom)
-                .navigationTitle(titleText)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { model.closePeek() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Open in Tab") { model.openPeekInTab() }
-                    }
-                    if webTab.mode == .private {
-                        ToolbarItem(placement: .principal) {
-                            Label("Private Peek", systemImage: "eyeglasses")
-                                .labelStyle(.titleAndIcon)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.purple)
-                        }
-                    }
+                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                        .trim(from: 0, to: webTab.isLoading ? max(0.02, webTab.progress) : 1)
+                        .stroke(Theme.sand.opacity(webTab.isLoading ? 0.9 : 0), lineWidth: 2)
+                        .animation(.easeOut(duration: 0.3), value: webTab.progress)
+                        .allowsHitTesting(false)
                 }
-                .overlay(alignment: .top) {
-                    if webTab.isLoading {
-                        ProgressView(value: webTab.progress)
-                            .progressViewStyle(.linear)
-                    }
+                .padding(.horizontal, 10)
+                .scaleEffect(appeared ? 1 : 0.92)
+                .opacity(appeared ? 1 : 0)
+                .blur(radius: appeared ? 0 : 10)
+
+            HStack(spacing: 10) {
+                Button {
+                    model.openPeekInTab()
+                } label: {
+                    Text("Open in New Tab")
+                        .font(.system(size: 16, weight: .semibold))
+                        .padding(.horizontal, 26)
+                        .frame(height: 50)
+                        .foregroundStyle(Theme.sandInk)
+                        .background(Capsule().fill(Theme.sand))
                 }
+                .buttonStyle(SinkButtonStyle())
+                if let url = webTab.url {
+                    ShareLink(item: url) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(Theme.ink)
+                            .glassCircle(50)
+                    }
+                    .accessibilityLabel("Share")
+                }
+            }
+            .padding(.bottom, 10)
         }
-        .tint(webTab.mode == .private ? Color.purple : Color.accentColor)
         .presentationDetents([.large, .medium])
-        .presentationDragIndicator(.visible)
+        .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(40)
+        .presentationBackground {
+            PageBackdrop(webTab: webTab, fallback: model.anyPageSnapshot())
+                .overlay(Color.black.opacity(0.25))
+        }
+        .onAppear {
+            withAnimation(.poyoluLand.delay(0.08)) { appeared = true }
+        }
     }
 
     private var titleText: String {
