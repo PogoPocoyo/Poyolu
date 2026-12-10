@@ -51,6 +51,15 @@ struct BrowserView: View {
                     .zIndex(3)
             }
             if model.isShowingPageMenu {
+                // The dim only fades; the card alone rises.
+                Color.black.opacity(0.22)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.isShowingPageMenu = false }
+                    .transition(.opacity)
+                    .zIndex(3.5)
+                    .accessibilityHidden(true)
+            }
+            if model.isShowingPageMenu {
                 PageMenuOverlay()
                     .transition(.asymmetric(
                         insertion: .scale(scale: 0.5, anchor: .bottom).combined(with: .condense),
@@ -216,7 +225,8 @@ struct BrowserView: View {
                           anchor: progress < 0 ? .trailing : .leading, perspective: 0.55)
         .blur(radius: overview ? 18 : 0)
         .opacity(overview ? 0.35 : 1)
-        .ignoresSafeArea(.container, edges: barOnTop ? [] : .bottom)
+        // The start page runs full-bleed under the status bar.
+        .ignoresSafeArea(.container, edges: fullBleedEdges)
         .allowsHitTesting(!overview)
     }
 
@@ -226,6 +236,12 @@ struct BrowserView: View {
         } else {
             EssentialsView()
         }
+    }
+
+    private var fullBleedEdges: Edge.Set {
+        let startPage = model.selectedWebTab == nil
+        if barOnTop { return [] }
+        return startPage ? .all : .bottom
     }
 
     /// Room under the page for the island, so the end of a page scrolls clear.

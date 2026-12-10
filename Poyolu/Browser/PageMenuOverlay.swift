@@ -15,11 +15,6 @@ struct PageMenuOverlay: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.28)
-                .ignoresSafeArea()
-                .onTapGesture { close() }
-                .accessibilityHidden(true)
-
             PageObserver(webTab: model.selectedWebTab, record: model.selectedTab) { page in
                 card(page)
             }
