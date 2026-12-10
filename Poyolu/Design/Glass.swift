@@ -25,7 +25,42 @@ enum Theme {
     static let sandInk = Color(red: 0.14, green: 0.125, blue: 0.106)
     static let privateTint = Color(red: 0.55, green: 0.42, blue: 0.78)
 
-    static func display(_ size: CGFloat) -> Font { .system(size: size, weight: .light) }
+}
+
+/// A system font at a designed size that still follows the reader's text
+/// size setting (Dynamic Type), scaling like the matching text style. At
+/// the default setting it is exactly the designed size.
+private struct ScaledFont: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+    let weight: Font.Weight
+    let design: Font.Design
+    let monospacedDigits: Bool
+
+    init(size: CGFloat, weight: Font.Weight, design: Font.Design, monospacedDigits: Bool, relativeTo style: Font.TextStyle) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: style)
+        self.weight = weight
+        self.design = design
+        self.monospacedDigits = monospacedDigits
+    }
+
+    func body(content: Content) -> some View {
+        let font = Font.system(size: size, weight: weight, design: design)
+        return content.font(monospacedDigits ? font.monospacedDigit() : font)
+    }
+}
+
+extension View {
+    /// See `ScaledFont`.
+    func scaledFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default,
+                    monospacedDigits: Bool = false, relativeTo style: Font.TextStyle = .body) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: design, monospacedDigits: monospacedDigits,
+                            relativeTo: style))
+    }
+
+    /// The big light display type of Poyolu's own screens.
+    func displayFont(_ size: CGFloat, weight: Font.Weight = .light) -> some View {
+        scaledFont(size, weight: weight, relativeTo: .largeTitle)
+    }
 }
 
 /// Springs used across the app, so motion feels like one family.
@@ -174,18 +209,19 @@ extension View {
     }
 }
 
-/// The big light headline used on Poyolu's own screens.
-struct DisplayTitle: View {
-    let text: String
-    var size: CGFloat = 44
-    var alignment: TextAlignment = .leading
+/// The button that closes a sheet. On iOS 26 it's the system's round glass
+/// close button, as in Apple's own apps; before, the usual "Done".
+struct SheetDoneButton: View {
+    let action: () -> Void
 
     var body: some View {
-        Text(text)
-            .font(Theme.display(size))
-            .tracking(-0.6)
-            .multilineTextAlignment(alignment)
-            .foregroundStyle(Theme.ink)
-            .fixedSize(horizontal: false, vertical: true)
+        if #available(iOS 26.0, *) {
+            Button(role: .close, action: action) {
+                Label("Done", systemImage: "xmark")
+            }
+        } else {
+            Button("Done", action: action)
+                .fontWeight(.semibold)
+        }
     }
 }

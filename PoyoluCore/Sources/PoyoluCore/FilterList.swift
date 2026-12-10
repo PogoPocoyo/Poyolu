@@ -113,7 +113,7 @@ public struct CosmeticFilter: Equatable, Sendable {
     public var isException: Bool
 }
 
-public struct ScriptletFilter: Equatable, Sendable {
+public struct ScriptletFilter: Codable, Equatable, Sendable {
     public var name: String
     public var args: [String]
     public var includeDomains: [String]

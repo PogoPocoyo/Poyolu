@@ -45,12 +45,17 @@ struct PageMenuOverlay: View {
         withAnimation(.poyoluRecede) { model.isShowingPageMenu = false }
     }
 
-    /// Closes the menu, then runs the control once the card is out of the way.
+    /// Closes the menu, then runs the control as soon as the card is out of
+    /// the way (when its animation is logically complete, not after a guess).
     private func run(_ kind: ToolbarItemKind) {
-        close()
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            model.perform(kind)
+        closeThen { model.perform(kind) }
+    }
+
+    private func closeThen(_ next: @escaping () -> Void) {
+        withAnimation(.poyoluRecede, completionCriteria: .logicallyComplete) {
+            model.isShowingPageMenu = false
+        } completion: {
+            next()
         }
     }
 
@@ -84,6 +89,7 @@ struct PageMenuOverlay: View {
         .padding(18)
         .frame(maxWidth: 560)
         .glassSurface(RoundedRectangle(cornerRadius: 34, style: .continuous), interactive: false)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func header(_ page: PageState) -> some View {
@@ -92,13 +98,13 @@ struct PageMenuOverlay: View {
                 SiteMonogram(title: page.displayTitle, url: page.url, size: 44)
             } else {
                 Image(systemName: model.selectedMode == .private ? "eyeglasses" : "sparkles")
-                    .font(.system(size: 20, weight: .medium))
+                    .scaledFont(20, weight: .medium, relativeTo: .title3)
                     .frame(width: 44, height: 44)
                     .glassSurface(Circle(), interactive: false)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(page.url == nil ? "Start Page" : page.displayTitle)
-                    .font(.system(size: 17, weight: .semibold))
+                    .scaledFont(17, weight: .semibold, relativeTo: .body)
                     .lineLimit(1)
                 Text(page.url == nil ? (model.selectedMode == .private ? "Private" : model.spaces.current.name) : page.host)
                     .font(.subheadline)
@@ -108,8 +114,11 @@ struct PageMenuOverlay: View {
             Spacer(minLength: 8)
             Button { close() } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
+                    .scaledFont(13, weight: .bold, relativeTo: .footnote)
                     .glassCircle(34)
+                    .padding(5)
+                    .contentShape(Rectangle())
+                    .padding(-5)
             }
             .buttonStyle(SinkButtonStyle())
             .accessibilityLabel("Close Menu")
@@ -121,10 +130,10 @@ struct PageMenuOverlay: View {
         let lit = model.isLit(kind)
         let face = VStack(spacing: 6) {
             Image(systemName: model.symbol(for: kind))
-                .font(.system(size: 19, weight: .medium))
+                .scaledFont(19, weight: .medium, relativeTo: .title3)
                 .symbolEffect(.bounce, value: lit)
             Text(kind.title)
-                .font(.system(size: 11, weight: .medium))
+                .scaledFont(11, weight: .medium, relativeTo: .caption2)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -161,22 +170,22 @@ struct PageMenuOverlay: View {
             Image(systemName: "textformat.size")
                 .frame(width: 24)
             Text("Text size")
-                .font(.system(size: 15, weight: .medium))
+                .scaledFont(15, weight: .medium, relativeTo: .subheadline)
             Spacer()
             HStack(spacing: 0) {
                 Button { model.zoom(by: -1) } label: {
-                    Image(systemName: "minus").frame(width: 40, height: 34)
+                    Image(systemName: "minus").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Smaller Text")
                 Button { model.zoom(by: 0) } label: {
                     Text("\(Int((zoom * 100).rounded()))%")
-                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        .scaledFont(14, weight: .semibold, monospacedDigits: true, relativeTo: .subheadline)
                         .contentTransition(.numericText())
-                        .frame(minWidth: 52, minHeight: 34)
+                        .frame(minWidth: 52, minHeight: 44)
                 }
                 .accessibilityLabel("Reset Text Size")
                 Button { model.zoom(by: 1) } label: {
-                    Image(systemName: "plus").frame(width: 40, height: 34)
+                    Image(systemName: "plus").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Larger Text")
             }
@@ -196,13 +205,10 @@ struct PageMenuOverlay: View {
                 .foregroundStyle(on ? Color.green : Color.secondary)
                 .frame(width: 24)
             Text(on ? "Trackers blocked on this page" : "Blocking is off for this site")
-                .font(.system(size: 15, weight: .medium))
+                .scaledFont(15, weight: .medium, relativeTo: .subheadline)
             Spacer()
-            if on {
-                Text("\(page.blockedCount)")
-                    .font(.system(size: 17, weight: .semibold).monospacedDigit())
-                    .contentTransition(.numericText())
-                    .animation(.poyoluMorph, value: page.blockedCount)
+            if on, let webTab = page.webTab {
+                BlockedCount(webTab: webTab)
             }
         }
         .padding(.horizontal, 14)
@@ -216,20 +222,16 @@ struct PageMenuOverlay: View {
                 PageMenuContent()
             } label: {
                 Label("More", systemImage: "ellipsis.circle")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
             }
             Button {
-                close()
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(280))
-                    model.isShowingToolbarCustomizer = true
-                }
+                closeThen { model.isShowingToolbarCustomizer = true }
             } label: {
-                Label("Customise Toolbar", systemImage: "slider.horizontal.3")
-                    .font(.system(size: 15, weight: .medium))
+                Label("Customize Toolbar", systemImage: "slider.horizontal.3")
+                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .frame(maxWidth: .infinity)
                     .frame(height: 46)
                     .foregroundStyle(Theme.sandInk)
@@ -238,5 +240,17 @@ struct PageMenuOverlay: View {
             .buttonStyle(SinkButtonStyle())
         }
         .foregroundStyle(.primary)
+    }
+}
+
+/// The live tracker count, redrawn on its own as it climbs.
+private struct BlockedCount: View {
+    let webTab: WebTab
+
+    var body: some View {
+        Text("\(webTab.blockedCount)")
+            .font(.headline.monospacedDigit())
+            .contentTransition(.numericText())
+            .animation(.poyoluMorph, value: webTab.blockedCount)
     }
 }

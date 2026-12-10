@@ -118,13 +118,16 @@ struct SettingsView: View {
 
                 Section("About") {
                     LabeledContent("Version", value: Self.versionString)
+                    NavigationLink("Performance") {
+                        PerformanceView()
+                    }
                 }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { dismiss() }
                 }
             }
             .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,

@@ -67,7 +67,7 @@ struct SearchOverlay: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: model.selectedMode == .private ? "eyeglasses" : "magnifyingglass")
-                    .font(.system(size: 15, weight: .semibold))
+                    .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
                     .opacity(0.7)
                 TextField("Search or enter address", text: $text)
                     .keyboardType(.webSearch)
@@ -89,13 +89,14 @@ struct SearchOverlay: View {
             .frame(height: 50)
             .glassSurface(Capsule(), tint: model.selectedMode == .private ? Theme.privateTint.opacity(0.45) : nil)
             Button("Cancel") { close() }
-                .font(.system(size: 16, weight: .medium))
+                .scaledFont(16, weight: .medium, relativeTo: .callout)
                 .foregroundStyle(Theme.ink)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .padding(.top, 6)
         .animation(.poyoluMorph, value: text.isEmpty)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func submit() {
@@ -125,14 +126,14 @@ struct SearchOverlay: View {
             }
         }
         if !model.essentials.pins.isEmpty {
-            section("Favourites", index: 1) {
+            section("Essentials", index: 1) {
                 LazyVGrid(columns: favouriteColumns, spacing: 14) {
                     ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
                         Button { go(pin.url) } label: {
                             VStack(spacing: 7) {
                                 SiteMonogram(title: pin.title, url: pin.url, size: 54)
                                 Text(pin.title)
-                                    .font(.system(size: 11))
+                                    .scaledFont(11, relativeTo: .caption2)
                                     .lineLimit(1)
                                     .foregroundStyle(Theme.ink.opacity(0.88))
                             }
@@ -157,7 +158,7 @@ struct SearchOverlay: View {
             SiteMonogram(title: model.selectedTab?.displayTitle ?? "", url: url, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.selectedTab?.displayTitle ?? "")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .lineLimit(1)
                 Text(url.absoluteString)
                     .font(.caption)
@@ -252,7 +253,7 @@ struct SearchOverlay: View {
         for tab in pool where tab.id != model.tabs.selectedID && matches(tab.displayTitle, tab.url) { add(.tab(tab)) }
         for pin in model.essentials.pins where matches(pin.title, pin.url) { add(.pin(pin)) }
         if model.selectedMode == .normal {
-            for entry in model.history.search(needle).prefix(12) { add(.history(entry)) }
+            for entry in model.history.search(needle, limit: 12) { add(.history(entry)) }
         }
         return Array(list.prefix(8))
     }
@@ -261,6 +262,7 @@ struct SearchOverlay: View {
         let found = hits
         if !found.isEmpty {
             section("Top hits", index: 0) {
+                GlassGroup(spacing: 0) {
                 VStack(spacing: 6) {
                     ForEach(found) { hit in
                         Button {
@@ -278,21 +280,22 @@ struct SearchOverlay: View {
                         .transition(.condense)
                     }
                 }
+                }
             }
         }
         Button(action: submit) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .semibold))
+                    .scaledFont(16, weight: .semibold, relativeTo: .callout)
                     .frame(width: 40, height: 40)
                     .glassSurface(Circle(), interactive: false)
                 Text("Search \(model.settings.searchEngine.displayName) for “\(query)”")
-                    .font(.system(size: 15, weight: .medium))
+                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .scaledFont(13, weight: .semibold, relativeTo: .footnote)
                     .opacity(0.6)
             }
             .padding(10)
@@ -314,7 +317,7 @@ struct SearchOverlay: View {
     private func section<Content: View>(_ title: String, index: Int, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(12, weight: .semibold, relativeTo: .caption)
                 .textCase(.uppercase)
                 .tracking(1.1)
                 .foregroundStyle(Theme.inkSecondary)
@@ -328,7 +331,7 @@ struct SearchOverlay: View {
             SiteMonogram(title: String(title.characters), url: url, size: 40)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: symbol)
-                        .font(.system(size: 8, weight: .bold))
+                        .scaledFont(8, weight: .bold, relativeTo: .caption2)
                         .foregroundStyle(Theme.sandInk)
                         .frame(width: 17, height: 17)
                         .background(Circle().fill(Theme.sand))
@@ -336,7 +339,7 @@ struct SearchOverlay: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 15))
+                    .scaledFont(15, relativeTo: .subheadline)
                     .lineLimit(1)
                 Text(detail)
                     .font(.caption)

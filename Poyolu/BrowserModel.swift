@@ -66,6 +66,14 @@ final class BrowserModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// The restored tab's page, held back at launch until the content
+    /// blocker's lists are in place, so it doesn't load unblocked.
+    @ObservationIgnored private var launchLoad: (WebTab, URL)?
+    /// Visits recorded before the saved history finished loading.
+    @ObservationIgnored private var historyLoaded = false
+    @ObservationIgnored private var visitsBeforeHistoryLoaded: [HistoryEntry] = []
+    /// Resources seen while the tracker matcher was still being built.
+    @ObservationIgnored private var pendingResourceCounts: [(WeakWebTab, [(URL, FilterResourceType)], URL)] = []
 
     struct PendingPrivateDownload: Identifiable {
         let id = UUID()
@@ -79,20 +87,43 @@ final class BrowserModel {
         let settings = stateStore.loadSettings()
         self.settings = settings
         essentials = stateStore.loadEssentials()
-        history = History(entries: stateStore.load([HistoryEntry].self, from: "history.json") ?? [])
+        // History can be 10,000 entries; it's decoded off the main thread below.
+        history = History()
         sitePreferences = stateStore.load(SitePreferenceStore.self, from: "site-preferences.json") ?? SitePreferenceStore()
         privateSignIns = stateStore.load(PrivateSignInExceptions.self, from: "private-signins.json") ?? PrivateSignInExceptions()
         tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior)
         blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
         downloads = DownloadManager(stateStore: stateStore)
 
-        blocker.onRuleListsChanged = { [weak self] lists in
+        blocker.onRuleListsChanged = { [weak self] _ in
             guard let self else { return }
-            for webTab in self.webTabs.values { webTab.replaceContentRuleLists(lists) }
-            self.activePeek?.replaceContentRuleLists(lists)
+            for webTab in self.webTabs.values { webTab.refreshContentRules() }
+            self.activePeek?.refreshContentRules()
         }
-        materializeSelectedTab()
+        materializeSelectedTab(deferLoad: true)
+        PerformanceLog.shared.mark(.modelReady)
         Task { await self.startBlocking() }
+        Task { await self.loadHistory() }
+        // Never hold the first page back for long, whatever WebKit does.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            self?.runLaunchLoad()
+        }
+        blocker.onMatcherReady = { [weak self] in self?.countPendingResources() }
+    }
+
+    /// Decodes the saved history in the background, then merges in any
+    /// visits made meanwhile.
+    private func loadHistory() async {
+        let store = stateStore
+        let saved = await Task.detached(priority: .userInitiated) {
+            store.load([HistoryEntry].self, from: "history.json") ?? []
+        }.value
+        var loaded = History(entries: saved)
+        loaded.merge(newer: visitsBeforeHistoryLoaded)
+        visitsBeforeHistoryLoaded = []
+        history = loaded
+        historyLoaded = true
     }
 
     nonisolated static func defaultStateStore() -> StateStore {
@@ -141,6 +172,13 @@ final class BrowserModel {
         return webTabs.values.reduce(0) { $0 + $1.blockedCount }
     }
 
+    /// Content rule lists for a page: none where the user turned blocking
+    /// off for the site, so that needs no recompiling.
+    func contentRuleLists(for url: URL?) -> [WKContentRuleList] {
+        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: url) else { return [] }
+        return blocker.ruleLists
+    }
+
     /// A recent page picture, for screens that have no page of their own.
     func anyPageSnapshot() -> UIImage? {
         if let snapshot = selectedWebTab?.snapshot { return snapshot }
@@ -148,12 +186,33 @@ final class BrowserModel {
     }
 
     /// Creates the selected tab's web view if it has a page but no live view
-    /// yet, e.g. a tab restored at launch. Its URL loads fresh.
-    private func materializeSelectedTab() {
+    /// yet, e.g. a tab restored at launch. Its URL loads fresh. A page whose
+    /// content process was stopped while it was out of sight reloads now.
+    private func materializeSelectedTab(deferLoad: Bool = false) {
         syncSpaces()
-        guard let tab = tabs.selected, webTabs[tab.id] == nil, let url = tab.url else { return }
+        guard let tab = tabs.selected else { return }
+        if let existing = webTabs[tab.id] {
+            existing.reloadIfContentProcessEnded()
+            return
+        }
+        guard let url = tab.url else { return }
         let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
-        webTab.load(url)
+        if deferLoad {
+            launchLoad = (webTab, url)
+        } else {
+            webTab.load(url)
+        }
+    }
+
+    /// Starts the page held back at launch.
+    private func runLaunchLoad() {
+        guard let pending = launchLoad else { return }
+        let (webTab, url) = pending
+        launchLoad = nil
+        if webTab.url == nil || webTab.url == url, webTabs.values.contains(where: { $0 === webTab }) {
+            webTab.refreshContentRules()
+            webTab.load(url)
+        }
     }
 
     private func makeWebTab(for tab: TabRecord, storeID: UUID?) -> WebTab {
@@ -474,10 +533,14 @@ final class BrowserModel {
     func toggleBlockingForSelectedSite() {
         let enabled = sitePreferences.blockingEnabled(for: selectedTab?.url)
         updateSitePreference { $0.blockingEnabled = !enabled }
-        Task {
-            await recompileBlocking(download: false)
-            selectedWebTab?.reloadOrStop()
-        }
+        // The lists are swapped on the tabs; nothing needs recompiling.
+        refreshContentRulesEverywhere()
+        selectedWebTab?.webView.reload()
+    }
+
+    private func refreshContentRulesEverywhere() {
+        for webTab in webTabs.values { webTab.refreshContentRules() }
+        activePeek?.refreshContentRules()
     }
 
     private func updateSitePreference(_ change: (inout SitePreferences) -> Void) {
@@ -519,6 +582,12 @@ final class BrowserModel {
 
     private func recordHistory(_ webTab: WebTab) {
         guard webTab.mode == .normal, webTab.tabID != nil, let url = webTab.url else { return }
+        guard historyLoaded else {
+            if AddressResolver.isStorableWebURL(url) {
+                visitsBeforeHistoryLoaded.append(HistoryEntry(url: url, title: webTab.title, visitedAt: Date()))
+            }
+            return
+        }
         history.recordVisit(url: url, title: webTab.title, mode: .normal, at: Date())
         scheduleHistorySave()
     }
@@ -558,38 +627,55 @@ final class BrowserModel {
         historySaveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            try? self.stateStore.save(self.history.entries, to: "history.json")
+            self.saveHistoryNow()
+        }
+    }
+
+    /// Encodes and writes history off the main thread (it can be 10,000
+    /// entries, tens of milliseconds to encode).
+    private func saveHistoryNow() {
+        historySaveTask?.cancel()
+        historySaveTask = nil
+        guard historyLoaded else { return }
+        let entries = history.entries
+        let store = stateStore
+        Task.detached(priority: .utility) {
+            try? store.save(entries, to: "history.json")
         }
     }
 
     // MARK: - Content blocking
 
+    /// At launch: reuse the lists compiled last time (milliseconds), or
+    /// compile them (seconds) if the filter lists changed. The restored page
+    /// waits for a cache hit, but not for a full compile.
     private func startBlocking() async {
-        await recompileBlocking(download: false)
-        if settings.contentBlocking, blocker.needsUpdate(enabled: settings.enabledFilterLists) {
+        let lists = settings.enabledFilterLists
+        let restored = await blocker.restoreCompiled(enabled: lists, blockingOn: settings.contentBlocking)
+        PerformanceLog.shared.mark(restored ? .blockingRestored : .blockingCacheMiss)
+        runLaunchLoad()
+        if !restored {
+            await blocker.compile(enabled: lists, blockingOn: settings.contentBlocking)
+            PerformanceLog.shared.mark(.blockingCompiled)
+        }
+        if settings.contentBlocking, blocker.needsUpdate(enabled: lists) {
             try? await Task.sleep(for: .seconds(4))
-            await blocker.update(enabled: settings.enabledFilterLists,
-                                 disabledSites: sitePreferences.blockingDisabledSites,
-                                 blockingOn: settings.contentBlocking)
+            await blocker.update(enabled: settings.enabledFilterLists, blockingOn: settings.contentBlocking)
         }
     }
 
     func recompileBlocking(download: Bool) async {
         if download {
-            await blocker.update(enabled: settings.enabledFilterLists,
-                                 disabledSites: sitePreferences.blockingDisabledSites,
-                                 blockingOn: settings.contentBlocking)
+            await blocker.update(enabled: settings.enabledFilterLists, blockingOn: settings.contentBlocking)
         } else {
-            await blocker.compile(enabled: settings.enabledFilterLists,
-                                  disabledSites: sitePreferences.blockingDisabledSites,
-                                  blockingOn: settings.contentBlocking)
+            await blocker.compile(enabled: settings.enabledFilterLists, blockingOn: settings.contentBlocking)
         }
     }
 
     func enableBlocking(on site: String) {
         sitePreferences.update(for: URL(string: "https://\(site)")) { $0.blockingEnabled = nil }
         try? stateStore.save(sitePreferences, to: "site-preferences.json")
-        Task { await recompileBlocking(download: false) }
+        refreshContentRulesEverywhere()
     }
 
     // MARK: - Private browsing
@@ -658,6 +744,8 @@ final class BrowserModel {
     /// Locks Private tabs (if enabled) when Poyolu goes to the background.
     func appDidEnterBackground() {
         saveNow()
+        // Don't lose the last second of history if iOS ends Poyolu in the background.
+        if historySaveTask != nil { saveHistoryNow() }
         if settings.lockPrivateTabs, !tabs.tabs(in: .private).isEmpty {
             isPrivateLocked = true
         }
@@ -728,7 +816,6 @@ final class BrowserModel {
 // MARK: - WebTabHost
 
 extension BrowserModel: WebTabHost {
-    var contentRuleLists: [WKContentRuleList] { blocker.ruleLists }
     var externalAppSetting: ExternalAppSetting { settings.externalApps }
 
     func sitePreferences(for url: URL?) -> SitePreferences {
@@ -812,13 +899,29 @@ extension BrowserModel: WebTabHost {
 
     func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
         guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
-              let matcher = blocker.matcher, let pageHost = pageURL.host else { return }
+              let pageHost = pageURL.host else { return }
+        guard let matcher = blocker.matcher else {
+            // Count them once the matcher is built.
+            pendingResourceCounts.append((WeakWebTab(webTab), resources, pageURL))
+            if pendingResourceCounts.count > 50 { pendingResourceCounts.removeFirst() }
+            blocker.prepareMatcher(enabled: settings.enabledFilterLists)
+            return
+        }
         let items = resources
         Task {
             let blocked = await Task.detached(priority: .utility) {
                 items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.count
             }.value
             if blocked > 0, webTab.url?.host == pageHost { webTab.blockedCount += blocked }
+        }
+    }
+
+    private func countPendingResources() {
+        let pending = pendingResourceCounts
+        pendingResourceCounts = []
+        for (box, resources, pageURL) in pending {
+            guard let webTab = box.value, webTab.url?.host == pageURL.host else { continue }
+            self.webTab(webTab, loadedResources: resources, pageURL: pageURL)
         }
     }
 
@@ -852,4 +955,10 @@ struct PendingImport: Identifiable {
     let id = UUID()
     let document: BackupDocument
     let preview: BackupPreview
+}
+
+/// A weak reference to a tab's web view, for work that shouldn't keep it alive.
+struct WeakWebTab {
+    weak var value: WebTab?
+    init(_ value: WebTab) { self.value = value }
 }

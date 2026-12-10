@@ -1,4 +1,4 @@
-import Combine
+import Observation
 import PoyoluCore
 import UIKit
 import WebKit
@@ -6,7 +6,8 @@ import WebKit
 /// What a web view needs from the rest of the app. Implemented by BrowserModel.
 @MainActor
 protocol WebTabHost: AnyObject {
-    var contentRuleLists: [WKContentRuleList] { get }
+    /// The content rule lists for a page (none where blocking is off for its site).
+    func contentRuleLists(for url: URL?) -> [WKContentRuleList]
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
     func scriptletSource(for url: URL?) -> String?
@@ -34,42 +35,54 @@ protocol WebTabHost: AnyObject {
 /// A live web view for one tab (or a Quick Peek sheet) plus the page state
 /// the UI shows. Web views stay alive while their tab is open, so switching
 /// tabs never reloads a page.
+///
+/// Observable per property: a view that shows the title isn't redrawn when
+/// the load progress ticks, and nothing is redrawn while scrolling unless
+/// the scroll direction flips.
 @MainActor
-final class WebTab: NSObject, ObservableObject, Identifiable {
+@Observable
+final class WebTab: NSObject, Identifiable {
     /// Identity of this web view instance (used to present Quick Peek sheets).
     let id = UUID()
     /// The tab this web view belongs to. Nil while it is shown in Quick Peek.
-    var tabID: UUID?
+    @ObservationIgnored var tabID: UUID?
     let mode: BrowsingMode
     /// For Private tabs using a Stay Signed In store; nil = in-memory store.
     let privateStoreID: UUID?
     let webView: WKWebView
-    weak var host: WebTabHost?
+    @ObservationIgnored weak var host: WebTabHost?
 
-    @Published private(set) var title = ""
-    @Published private(set) var url: URL?
-    @Published private(set) var canGoBack = false
-    @Published private(set) var canGoForward = false
-    @Published private(set) var isLoading = false
-    @Published private(set) var progress: Double = 0
-    @Published var blockedCount = 0
+    private(set) var title = ""
+    private(set) var url: URL?
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
+    private(set) var isLoading = false
+    private(set) var progress: Double = 0
+    var blockedCount = 0
     /// True while the user scrolls down a page (used to tuck the toolbar away).
-    @Published private(set) var isScrollingDown = false
+    private(set) var isScrollingDown = false
     /// A small picture of the visible page, for the drifting background and
     /// the tab overview's cards.
-    @Published private(set) var snapshot: UIImage?
+    private(set) var snapshot: UIImage?
     /// The colour the page asks browsers to use (its theme colour, or the
     /// colour behind its content), for tinting the island.
-    @Published private(set) var siteColor: UIColor?
+    private(set) var siteColor: UIColor?
 
-    private var observations: [NSKeyValueObservation] = []
-    private var lastScrollOffset: CGFloat = 0
-    private var pageFinishedLoading = false
-    private var countedResources = Set<String>()
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var lastScrollOffset: CGFloat = 0
+    @ObservationIgnored private var pageFinishedLoading = false
+    @ObservationIgnored private var countedResources = Set<String>()
     private let messageProxy = ScriptMessageProxy()
-    private var lastSnapshot: CFTimeInterval = 0
-    private var pinchArmed = false
+    @ObservationIgnored private var lastSnapshot: CFTimeInterval = 0
+    @ObservationIgnored private var snapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var pinchArmed = false
     private let refreshControl = UIRefreshControl()
+    /// Whether the content rule lists are installed, and which set.
+    @ObservationIgnored private var installedRuleLists: [WKContentRuleList] = []
+    /// iOS stopped this page's content process while it wasn't on screen.
+    @ObservationIgnored private var contentProcessEnded = false
+    /// When the current main-frame navigation started, for Settings › Performance.
+    @ObservationIgnored private var navigationStart: CFTimeInterval?
 
     init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
@@ -101,9 +114,6 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         messageProxy.target = self
         configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
         configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
-        for list in host?.contentRuleLists ?? [] {
-            configuration.userContentController.add(list)
-        }
         webView.allowsBackForwardNavigationGestures = true
         webView.isFindInteractionEnabled = true
         webView.navigationDelegate = self
@@ -143,9 +153,12 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// One pending snapshot at a time: a burst of scroll ends asks for one.
     private func scheduleSnapshot(after delay: Double) {
-        Task { @MainActor [weak self] in
+        snapshotTask?.cancel()
+        snapshotTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
             self?.captureSnapshot()
         }
     }
@@ -225,13 +238,16 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         ]
     }
 
+    /// Copies WebKit's state, writing only what changed so views that read a
+    /// value are only redrawn when it really moves.
     private func syncFromWebView(pageChanged: Bool) {
-        title = webView.title ?? ""
-        if let current = webView.url { url = current }
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
-        isLoading = webView.isLoading
-        progress = webView.estimatedProgress
+        let newTitle = webView.title ?? ""
+        if title != newTitle { title = newTitle }
+        if let current = webView.url, current != url { url = current }
+        if canGoBack != webView.canGoBack { canGoBack = webView.canGoBack }
+        if canGoForward != webView.canGoForward { canGoForward = webView.canGoForward }
+        if isLoading != webView.isLoading { isLoading = webView.isLoading }
+        if progress != webView.estimatedProgress { progress = webView.estimatedProgress }
         if pageChanged { host?.webTabPageChanged(self) }
     }
 
@@ -239,6 +255,8 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
 
     func load(_ url: URL) {
         self.url = url
+        contentProcessEnded = false
+        refreshContentRules(for: url)
         prepareScripts(for: url)
         applyDesktopMode(for: url)
         webView.load(URLRequest(url: url))
@@ -274,10 +292,23 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    func replaceContentRuleLists(_ lists: [WKContentRuleList]) {
+    /// Installs the content rule lists that apply to a page (the current
+    /// one by default), touching WebKit only when they differ.
+    func refreshContentRules(for pageURL: URL? = nil) {
+        let lists = host?.contentRuleLists(for: pageURL ?? url) ?? []
+        guard lists.count != installedRuleLists.count
+            || zip(lists, installedRuleLists).contains(where: { $0 !== $1 }) else { return }
         let controller = webView.configuration.userContentController
         controller.removeAllContentRuleLists()
         for list in lists { controller.add(list) }
+        installedRuleLists = lists
+    }
+
+    /// Reloads a page whose content process iOS ended while it was hidden.
+    func reloadIfContentProcessEnded() {
+        guard contentProcessEnded else { return }
+        contentProcessEnded = false
+        if webView.url != nil { webView.reload() } else if let url { load(url) }
     }
 
     func extractReaderArticle() async -> ReaderArticle? {
@@ -289,6 +320,7 @@ final class WebTab: NSObject, ObservableObject, Identifiable {
     /// Releases the page. Called when its tab closes.
     func tearDown() {
         observations.removeAll()
+        snapshotTask?.cancel()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
@@ -394,6 +426,7 @@ extension WebTab: WKNavigationDelegate {
         // Redirects that follow this navigation happen while it loads, so
         // they aren't mistaken for unsolicited ones.
         pageFinishedLoading = false
+        refreshContentRules(for: destination)
         prepareScripts(for: destination)
         let desktop = host?.sitePreferences(for: destination).desktopSite ?? false
         preferences.preferredContentMode = desktop ? .desktop : .mobile
@@ -429,15 +462,24 @@ extension WebTab: WKNavigationDelegate {
         host?.webTab(self, startedDownload: download)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        navigationStart = CACurrentMediaTime()
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pageFinishedLoading = false
         countedResources.removeAll()
-        blockedCount = 0
+        if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageFinishedLoading = true
+        if let start = navigationStart, tabID != nil {
+            PerformanceLog.shared.recordPageLoad(host: AddressResolver.displayHost(for: webView.url),
+                                                 seconds: CACurrentMediaTime() - start)
+        }
+        navigationStart = nil
         endRefreshing()
         updateSiteColor()
         host?.webTabDidFinishLoad(self)
@@ -454,8 +496,15 @@ extension WebTab: WKNavigationDelegate {
         endRefreshing()
     }
 
+    /// iOS ends background pages' content processes to free memory.
+    /// Reloading them all at once just gets them ended again, so only the
+    /// page on screen reloads now; the others reload when they're shown.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        webView.reload()
+        if webView.window != nil {
+            webView.reload()
+        } else {
+            contentProcessEnded = true
+        }
     }
 }
 
@@ -493,7 +542,10 @@ extension WebTab: UIScrollViewDelegate {
         guard abs(delta) > 12 else { return }
         let atTop = offset <= 0
         let down = delta > 0 && !atTop && scrollView.isTracking
-        if down != isScrollingDown, scrollView.isTracking || atTop { isScrollingDown = down && !atTop }
+        if down != isScrollingDown, scrollView.isTracking || atTop {
+            let value = down && !atTop
+            if value != isScrollingDown { isScrollingDown = value }
+        }
         lastScrollOffset = offset
     }
 
@@ -506,7 +558,7 @@ extension WebTab: UIScrollViewDelegate {
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
-        isScrollingDown = false
+        if isScrollingDown { isScrollingDown = false }
         return true
     }
 }

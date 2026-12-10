@@ -10,6 +10,9 @@ struct PoyoluApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        PerformanceLog.shared.mark(.appInit)
+        // Compile the drifting background's shaders while the rest starts up.
+        DriftGPU.prewarm()
         let sync = SyncModel()
         _sync = State(initialValue: sync)
         _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
@@ -27,6 +30,10 @@ struct PoyoluApp: App {
                     if scenePhase != .active && model.selectedMode == .private {
                         Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
                     }
+                }
+                .onAppear {
+                    // Runs after the first frame has been handed to the screen.
+                    DispatchQueue.main.async { PerformanceLog.shared.mark(.firstFrame) }
                 }
                 .onOpenURL { url in model.openExternally(url) }
                 .task {

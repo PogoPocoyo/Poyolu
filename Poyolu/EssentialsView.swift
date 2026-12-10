@@ -11,7 +11,6 @@ struct EssentialsView: View {
     @State private var renameText = ""
     @State private var isManaging = false
     @State private var appeared = false
-    @State private var pushIn = false
 
     var body: some View {
         ZStack {
@@ -51,11 +50,7 @@ struct EssentialsView: View {
             .scrollDismissesKeyboard(.immediately)
             .foregroundStyle(Theme.ink)
         }
-        .onAppear {
-            appeared = true
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 26).repeatForever(autoreverses: true)) { pushIn = true }
-        }
+        .onAppear { appeared = true }
         .onDisappear { appeared = false }
         .alert("Rename Pin", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $renameText)
@@ -74,11 +69,12 @@ struct EssentialsView: View {
     // MARK: Backdrop
 
     /// Full-bleed drifting colour, graded in the space's hue, with a slow
-    /// camera push-in, a vignette and a deep fade at the bottom.
+    /// camera push-in, a vignette and a deep fade at the bottom. The push-in
+    /// is drawn by the background's shader, and it stops drawing while the
+    /// tab overview or search covers it.
     private var backdrop: some View {
         ZStack {
-            DriftBackground(image: model.anyPageSnapshot())
-                .scaleEffect(pushIn ? 1.14 : 1.02)
+            DriftBackground(image: model.anyPageSnapshot(), isActive: !isCovered, pushIn: true)
             LinearGradient(colors: [hue.opacity(0.42), .clear], startPoint: .topLeading, endPoint: .center)
                 .blendMode(.softLight)
             LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
@@ -94,18 +90,27 @@ struct EssentialsView: View {
         .accessibilityHidden(true)
     }
 
+    /// Screens that cover the start page completely.
+    private var isCovered: Bool {
+        model.isShowingTabSwitcher || model.isShowingSearch
+    }
+
     // MARK: Top
 
     private var topRow: some View {
         HStack(spacing: 10) {
             Text(dateLine)
-                .font(.system(size: 12, weight: .semibold))
+                .scaledFont(12, weight: .semibold, relativeTo: .caption)
                 .tracking(2.2)
                 .foregroundStyle(Theme.inkSecondary)
                 .lineLimit(1)
             Spacer()
-            glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
-            glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
+            GlassGroup(spacing: 0) {
+                HStack(spacing: 10) {
+                    glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
+                    glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
+                }
+            }
         }
         .padding(.horizontal, 24)
         .padding(.top, 6)
@@ -125,7 +130,7 @@ struct EssentialsView: View {
         VStack(alignment: .leading, spacing: 16) {
             Spacer(minLength: 0)
             Text(greeting)
-                .font(.system(size: 58, weight: .thin))
+                .scaledFont(58, weight: .thin, relativeTo: .largeTitle)
                 .tracking(-1.6)
                 .lineSpacing(-6)
                 .foregroundStyle(LinearGradient(colors: [Theme.ink, Theme.ink.opacity(0.72)],
@@ -135,7 +140,7 @@ struct EssentialsView: View {
             HStack(spacing: 12) {
                 Capsule().fill(Theme.ink.opacity(0.7)).frame(width: 28, height: 1.5)
                 Text(subtitle)
-                    .font(.system(size: 15, weight: .regular))
+                    .scaledFont(15, weight: .regular, relativeTo: .subheadline)
                     .tracking(0.4)
                     .foregroundStyle(Theme.inkSecondary)
             }
@@ -173,39 +178,45 @@ struct EssentialsView: View {
 
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12, weight: .semibold))
+            .scaledFont(12, weight: .semibold, relativeTo: .caption)
             .textCase(.uppercase)
             .tracking(2)
             .foregroundStyle(Theme.inkSecondary)
     }
 
-    // MARK: Favourites
+    // MARK: Essentials
 
     private var favourites: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                sectionLabel("Favourites")
+                sectionLabel("Essentials")
                 Spacer()
                 if !model.essentials.pins.isEmpty {
                     Button("Edit") { isManaging = true }
-                        .font(.system(size: 14, weight: .medium))
+                        .scaledFont(14, weight: .medium, relativeTo: .subheadline)
                         .foregroundStyle(Theme.inkSecondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
             .padding(.horizontal, 24)
+            .padding(.vertical, -10)
             if model.essentials.pins.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "pin")
                     Text("Pin a page from the \(Image(systemName: "ellipsis")) menu to keep it here.")
                 }
-                .font(.system(size: 14))
+                .scaledFont(14, relativeTo: .subheadline)
                 .foregroundStyle(Theme.inkSecondary)
                 .padding(.horizontal, 24)
             } else {
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 18) {
-                        ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
-                            tile(pin, index: index)
+                    // One glass container renders all the tiles' glass together.
+                    GlassGroup(spacing: 0) {
+                        HStack(alignment: .top, spacing: 18) {
+                            ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
+                                tile(pin, index: index)
+                            }
                         }
                     }
                     .padding(.horizontal, 24)
@@ -222,7 +233,7 @@ struct EssentialsView: View {
             VStack(spacing: 8) {
                 GlassMonogram(title: pin.title, url: pin.url, size: 62)
                 Text(pin.title)
-                    .font(.system(size: 11, weight: .medium))
+                    .scaledFont(11, weight: .medium, relativeTo: .caption2)
                     .lineLimit(1)
                     .foregroundStyle(Theme.ink.opacity(0.85))
                     .frame(width: 72)
@@ -300,17 +311,17 @@ struct EssentialsView: View {
         let count = model.trackersBlockedInOpenTabs
         return HStack(spacing: 10) {
             Image(systemName: on ? "shield.lefthalf.filled" : "shield.slash")
-                .font(.system(size: 14))
+                .scaledFont(14, relativeTo: .subheadline)
             if on {
                 Text("\(count)")
-                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                    .scaledFont(15, weight: .semibold, monospacedDigits: true, relativeTo: .subheadline)
                     .contentTransition(.numericText())
                 Text(count == 1 ? "tracker blocked in your open tabs" : "trackers blocked in your open tabs")
             } else {
                 Text("Content blocking is off")
             }
         }
-        .font(.system(size: 13))
+        .scaledFont(13, relativeTo: .footnote)
         .foregroundStyle(Theme.inkSecondary)
         .accessibilityElement(children: .combine)
     }
@@ -357,17 +368,17 @@ private struct PosterCard: View {
                     .offset(x: 10, y: -14)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title)
-                        .font(.system(size: 16, weight: .medium))
+                        .scaledFont(16, weight: .medium, relativeTo: .callout)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text(AddressResolver.displayHost(for: entry.url))
-                        .font(.system(size: 11, weight: .semibold))
+                        .scaledFont(11, weight: .semibold, relativeTo: .caption2)
                         .tracking(1)
                         .textCase(.uppercase)
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(1)
                     Text(entry.visitedAt, style: .relative)
-                        .font(.system(size: 11))
+                        .scaledFont(11, relativeTo: .caption2)
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(1)
                 }
@@ -430,7 +441,7 @@ struct ManageEssentialsView: View {
                     EditButton()
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { dismiss() }
                 }
             }
             .safeAreaInset(edge: .bottom) {

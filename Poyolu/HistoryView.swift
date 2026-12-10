@@ -48,12 +48,12 @@ struct HistoryView: View {
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Clear…") { isConfirmingClear = true }
                         .disabled(model.history.entries.isEmpty)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { dismiss() }
                 }
             }
             .confirmationDialog("Clear History", isPresented: $isConfirmingClear, titleVisibility: .visible) {

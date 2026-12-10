@@ -98,6 +98,7 @@ struct TabSwitcherView: View {
             footer
         }
         .onAppear { appeared = true }
+        .sensoryFeedback(.selection, trigger: shown)
         .alert("Rename Space", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $nameText)
             Button("Save") {
@@ -146,11 +147,11 @@ struct TabSwitcherView: View {
         HStack(alignment: .lastTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(shownSpace?.name ?? "Private")
-                    .font(Theme.display(38))
+                    .displayFont(38)
                     .tracking(-0.6)
                     .contentTransition(.interpolate)
                 Text(count == 1 ? "1 tab" : "\(count) tabs")
-                    .font(.system(size: 15))
+                    .scaledFont(15, relativeTo: .subheadline)
                     .foregroundStyle(Theme.inkSecondary)
                     .contentTransition(.numericText())
             }
@@ -162,7 +163,7 @@ struct TabSwitcherView: View {
                     withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
                 } label: {
                     Text("Close All")
-                        .font(.system(size: 15, weight: .medium))
+                        .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
                         .glassSurface(Capsule(), tint: Color.red.opacity(0.35))
@@ -183,6 +184,8 @@ struct TabSwitcherView: View {
     private func grid(_ tabs: [TabRecord]) -> some View {
         let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
         return ScrollView {
+            // One glass container for all the cards renders their glass together.
+            GlassGroup(spacing: 0) {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                     GridTabCard(tab: tab, webTab: model.webTab(for: tab.id),
@@ -194,6 +197,7 @@ struct TabSwitcherView: View {
                         .transition(.condense)
                         .contextMenu { cardMenu(tab) }
                 }
+            }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
@@ -230,9 +234,9 @@ struct TabSwitcherView: View {
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: shown == .privateTabs ? "eyeglasses" : "square.on.square")
-                .font(.system(size: 30, weight: .light))
+                .scaledFont(30, weight: .light, relativeTo: .title)
             Text(shown == .privateTabs ? "No private tabs" : "No tabs in \(shownSpace?.name ?? "this space")")
-                .font(.system(size: 22, weight: .light))
+                .scaledFont(22, weight: .light, relativeTo: .title3)
             Text(shown == .privateTabs
                  ? "Private tabs keep their cookies and storage in memory and are never restored or backed up."
                  : "Tap + to open one.")
@@ -252,7 +256,7 @@ struct TabSwitcherView: View {
             HStack(spacing: 8) {
                 Button(action: newTab) {
                     Image(systemName: "plus")
-                        .font(.system(size: 18, weight: .semibold))
+                        .scaledFont(18, weight: .semibold, relativeTo: .title3)
                         .glassCircle(48)
                 }
                 .buttonStyle(SinkButtonStyle())
@@ -281,7 +285,7 @@ struct TabSwitcherView: View {
 
                 Button(action: dismiss) {
                     Text("Done")
-                        .font(.system(size: 15, weight: .semibold))
+                        .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
                         .padding(.horizontal, 18)
                         .frame(height: 48)
                         .foregroundStyle(Theme.sandInk)
@@ -293,6 +297,7 @@ struct TabSwitcherView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func chip(_ section: TabSection, title: String, color: Color, symbol: String? = nil) -> some View {
@@ -302,16 +307,17 @@ struct TabSwitcherView: View {
         } label: {
             HStack(spacing: 6) {
                 if let symbol {
-                    Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                    Image(systemName: symbol).scaledFont(12, weight: .semibold, relativeTo: .caption)
                 } else {
                     Circle().fill(color).frame(width: 8, height: 8)
                 }
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .scaledFont(14, weight: .medium, relativeTo: .subheadline)
                     .lineLimit(1)
             }
             .padding(.horizontal, 13)
             .frame(height: 40)
+            .contentShape(Capsule())
             .foregroundStyle(selected ? Theme.sandInk : Theme.ink)
             .background {
                 if selected {
@@ -369,22 +375,22 @@ private struct GridTabCard: View {
             HStack(spacing: 7) {
                 SiteMonogram(title: tab.displayTitle, url: tab.url, size: 20)
                 Text(tab.url == nil ? "Start Page" : tab.displayTitle)
-                    .font(.system(size: 13, weight: .medium))
+                    .scaledFont(13, weight: .medium, relativeTo: .footnote)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 Button(action: close) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
+                        .scaledFont(10, weight: .bold, relativeTo: .caption2)
                         .frame(width: 24, height: 24)
                         .background(Circle().fill(Color.white.opacity(0.18)))
-                        .frame(width: 34, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SinkButtonStyle())
                 .accessibilityLabel("Close \(tab.displayTitle)")
             }
             .padding(.leading, 10)
-            .padding(.trailing, 2)
+            .padding(.trailing, -3)
             .frame(height: 38)
             CardPreview(webTab: webTab, tab: tab)
                 .frame(maxWidth: .infinity)
@@ -447,7 +453,7 @@ private struct CardPreview: View {
     }
 
     private struct Live: View {
-        @ObservedObject var webTab: WebTab
+        let webTab: WebTab
         let tab: TabRecord
 
         var body: some View {
@@ -496,7 +502,7 @@ struct PageBackdrop: View {
     }
 
     private struct Live: View {
-        @ObservedObject var webTab: WebTab
+        let webTab: WebTab
         let fallback: UIImage?
 
         var body: some View {

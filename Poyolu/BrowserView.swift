@@ -17,6 +17,9 @@ struct BrowserView: View {
     /// How far the page has been dragged sideways by a swipe on the bar.
     @State private var swipeOffset: CGFloat = 0
     @State private var pageWidth: CGFloat = 390
+    /// Once the tab overview has fully covered the page, the page stops
+    /// being drawn (it would only be blurred and hidden underneath).
+    @State private var pageCoveredByOverview = false
 
     private var barOnTop: Bool { horizontalSizeClass == .regular && verticalSizeClass == .regular }
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
@@ -91,8 +94,24 @@ struct BrowserView: View {
             }
         }
         .onChange(of: model.tabs.selectedID) { _, _ in barCollapsed = false }
+        .onChange(of: overview) { _, shown in
+            guard shown else {
+                pageCoveredByOverview = false
+                return
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                if model.isShowingTabSwitcher { pageCoveredByOverview = true }
+            }
+        }
         .sensoryFeedback(.selection, trigger: model.tabs.selectedID)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: overview)
+        // A tap of feedback when a tab opens or closes, and when a page is
+        // pinned (success) or unpinned.
+        .sensoryFeedback(.impact(weight: .light), trigger: model.tabs.tabs.count)
+        .sensoryFeedback(trigger: model.essentials.pins.count) { old, new in
+            new > old ? .success : .impact(weight: .light)
+        }
         .statusBarHidden(isLandscapePhone && barCollapsed)
         .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
         .overlay(alignment: .top) {
@@ -223,8 +242,8 @@ struct BrowserView: View {
         .offset(x: swipeOffset)
         .rotation3DEffect(.degrees(reduceMotion ? 0 : Double(progress) * -28), axis: (x: 0, y: 1, z: 0),
                           anchor: progress < 0 ? .trailing : .leading, perspective: 0.55)
-        .blur(radius: overview ? 18 : 0)
-        .opacity(overview ? 0.35 : 1)
+        .blur(radius: overview && !pageCoveredByOverview ? 18 : 0)
+        .opacity(pageCoveredByOverview ? 0 : (overview ? 0.35 : 1))
         // The start page runs full-bleed under the status bar.
         .ignoresSafeArea(.container, edges: fullBleedEdges)
         .allowsHitTesting(!overview)
@@ -295,7 +314,7 @@ struct BrowserView: View {
 
 /// Reports the selected page's scroll direction.
 private struct ScrollWatcher: View {
-    @ObservedObject var webTab: WebTab
+    let webTab: WebTab
     let onChange: (Bool) -> Void
 
     var body: some View {
@@ -308,10 +327,16 @@ private struct ScrollWatcher: View {
 @MainActor
 func glassIconButton(_ symbol: String, _ label: String, size: CGFloat = 48,
                      action: @escaping () -> Void) -> some View {
-    Button(action: action) {
+    let slack = max(0, (44 - size) / 2)
+    return Button(action: action) {
         Image(systemName: symbol)
-            .font(.system(size: 17, weight: .medium))
+            .scaledFont(17, weight: .medium, relativeTo: .body)
             .glassCircle(size)
+            // At least 44 points to tap, as Apple recommends, without
+            // changing the button's drawn size or the layout.
+            .padding(slack)
+            .contentShape(Rectangle())
+            .padding(-slack)
     }
     .buttonStyle(SinkButtonStyle())
     .accessibilityLabel(label)
