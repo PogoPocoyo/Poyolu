@@ -66,9 +66,6 @@ final class BrowserModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    /// The restored tab's page, held back at launch until the content
-    /// blocker's lists are in place, so it doesn't load unblocked.
-    @ObservationIgnored private var launchLoad: (WebTab, URL)?
     /// Visits recorded before the saved history finished loading.
     @ObservationIgnored private var historyLoaded = false
     @ObservationIgnored private var visitsBeforeHistoryLoaded: [HistoryEntry] = []
@@ -100,15 +97,13 @@ final class BrowserModel {
             for webTab in self.webTabs.values { webTab.refreshContentRules() }
             self.activePeek?.refreshContentRules()
         }
-        materializeSelectedTab(deferLoad: true)
+        // The restored page loads right away. Holding it back until the
+        // blocking rules were restored (build 18) left an empty web view on
+        // screen, and a tap on it crashed in UIKit's touch delivery.
+        materializeSelectedTab()
         PerformanceLog.shared.mark(.modelReady)
         Task { await self.startBlocking() }
         Task { await self.loadHistory() }
-        // Never hold the first page back for long, whatever WebKit does.
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            self?.runLaunchLoad()
-        }
         blocker.onMatcherReady = { [weak self] in self?.countPendingResources() }
     }
 
@@ -188,7 +183,7 @@ final class BrowserModel {
     /// Creates the selected tab's web view if it has a page but no live view
     /// yet, e.g. a tab restored at launch. Its URL loads fresh. A page whose
     /// content process was stopped while it was out of sight reloads now.
-    private func materializeSelectedTab(deferLoad: Bool = false) {
+    private func materializeSelectedTab() {
         syncSpaces()
         guard let tab = tabs.selected else { return }
         if let existing = webTabs[tab.id] {
@@ -197,22 +192,7 @@ final class BrowserModel {
         }
         guard let url = tab.url else { return }
         let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
-        if deferLoad {
-            launchLoad = (webTab, url)
-        } else {
-            webTab.load(url)
-        }
-    }
-
-    /// Starts the page held back at launch.
-    private func runLaunchLoad() {
-        guard let pending = launchLoad else { return }
-        let (webTab, url) = pending
-        launchLoad = nil
-        if webTab.url == nil || webTab.url == url, webTabs.values.contains(where: { $0 === webTab }) {
-            webTab.refreshContentRules()
-            webTab.load(url)
-        }
+        webTab.load(url)
     }
 
     private func makeWebTab(for tab: TabRecord, storeID: UUID?) -> WebTab {
@@ -647,13 +627,12 @@ final class BrowserModel {
     // MARK: - Content blocking
 
     /// At launch: reuse the lists compiled last time (milliseconds), or
-    /// compile them (seconds) if the filter lists changed. The restored page
-    /// waits for a cache hit, but not for a full compile.
+    /// compile them (seconds) if the filter lists changed. Open tabs pick
+    /// the lists up as soon as they're ready.
     private func startBlocking() async {
         let lists = settings.enabledFilterLists
         let restored = await blocker.restoreCompiled(enabled: lists, blockingOn: settings.contentBlocking)
         PerformanceLog.shared.mark(restored ? .blockingRestored : .blockingCacheMiss)
-        runLaunchLoad()
         if !restored {
             await blocker.compile(enabled: lists, blockingOn: settings.contentBlocking)
             PerformanceLog.shared.mark(.blockingCompiled)
