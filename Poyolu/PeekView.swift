@@ -6,7 +6,7 @@ import SwiftUI
 /// moves the page into a new tab of the same mode.
 struct PeekView: View {
     @Environment(BrowserModel.self) private var model
-    @ObservedObject var webTab: WebTab
+    let webTab: WebTab
     @State private var appeared = false
 
     var body: some View {
@@ -16,12 +16,12 @@ struct PeekView: View {
                     Image(systemName: webTab.mode == .private ? "eyeglasses" : "eye")
                     Text(webTab.mode == .private ? "Private Peek" : "Quick Peek")
                 }
-                .font(.system(size: 13, weight: .semibold))
+                .scaledFont(13, weight: .semibold, relativeTo: .footnote)
                 .padding(.horizontal, 14)
                 .frame(height: 34)
                 .glassSurface(Capsule(), interactive: false)
                 Text(titleText)
-                    .font(.system(size: 15))
+                    .scaledFont(15, relativeTo: .subheadline)
                     .lineLimit(1)
                     .foregroundStyle(Theme.inkSecondary)
                 Spacer(minLength: 4)
@@ -50,7 +50,7 @@ struct PeekView: View {
                     model.openPeekInTab()
                 } label: {
                     Text("Open in New Tab")
-                        .font(.system(size: 16, weight: .semibold))
+                        .scaledFont(16, weight: .semibold, relativeTo: .callout)
                         .padding(.horizontal, 26)
                         .frame(height: 50)
                         .foregroundStyle(Theme.sandInk)
@@ -60,7 +60,7 @@ struct PeekView: View {
                 if let url = webTab.url {
                     ShareLink(item: url) {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 17, weight: .medium))
+                            .scaledFont(17, weight: .medium, relativeTo: .body)
                             .foregroundStyle(Theme.ink)
                             .glassCircle(50)
                     }

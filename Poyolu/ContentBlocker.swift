@@ -5,6 +5,13 @@ import WebKit
 
 /// Downloads filter lists, compiles them into WebKit content rule lists and
 /// provides scriptlets and the matcher used for per-page counts.
+///
+/// Compiling ~100,000 filters into WebKit's format takes seconds, so the
+/// compiled lists are kept in WebKit's store with a fingerprint of what
+/// went into them. At launch, if the fingerprint still matches, the lists
+/// are looked up (milliseconds) instead of rebuilt. Sites where blocking is
+/// off aren't compiled in: those pages just load without the lists (see
+/// WebTab), so switching blocking off for a site is instant.
 @MainActor
 @Observable
 final class ContentBlocker {
@@ -26,12 +33,25 @@ final class ContentBlocker {
 
     /// Called when the compiled rule lists change, so live tabs can swap them.
     @ObservationIgnored var onRuleListsChanged: (([WKContentRuleList]) -> Void)?
+    /// Called when the tracker-count matcher becomes available.
+    @ObservationIgnored var onMatcherReady: (() -> Void)?
 
     @ObservationIgnored private var scriptletFilters: [ScriptletFilter] = []
     @ObservationIgnored private(set) var matcher: FilterMatcher?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var compileTask: Task<Void, Never>?
     @ObservationIgnored private var compiledIdentifiers: [String] = []
+    @ObservationIgnored private var matcherTask: Task<Void, Never>?
+
+    /// Bump when the parser or compiler changes what they produce.
+    static let compilerVersion = "2"
+
+    private struct CompiledManifest: Codable {
+        var fingerprint: String
+        var identifiers: [String]
+        var ruleCount: Int
+        var failures: Int
+    }
 
     init(folder: URL) {
         self.folder = folder
@@ -43,6 +63,8 @@ final class ContentBlocker {
     }
 
     private var statusURL: URL { folder.appendingPathComponent("status.json") }
+    private var manifestURL: URL { folder.appendingPathComponent("compiled.json") }
+    private var scriptletsURL: URL { folder.appendingPathComponent("scriptlets.json") }
     private func listURL(_ id: String) -> URL { folder.appendingPathComponent("\(id).txt") }
 
     var lastUpdated: Date? {
@@ -58,7 +80,7 @@ final class ContentBlocker {
     // MARK: - Updating
 
     /// Downloads the enabled lists from their publishers, then recompiles.
-    func update(enabled ids: [String], disabledSites: [String], blockingOn: Bool) async {
+    func update(enabled ids: [String], blockingOn: Bool) async {
         guard !isUpdating else { return }
         isUpdating = true
         defer { isUpdating = false }
@@ -83,15 +105,81 @@ final class ContentBlocker {
             statuses[id] = status
         }
         saveStatuses()
-        await compile(enabled: ids, disabledSites: disabledSites, blockingOn: blockingOn)
+        await compile(enabled: ids, blockingOn: blockingOn)
     }
 
     // MARK: - Compiling
 
+    /// What the compiled lists were built from: the compiler, the enabled
+    /// lists and each downloaded file's size and date.
+    private func fingerprint(enabled ids: [String]) -> String {
+        var parts = ["v\(Self.compilerVersion)"]
+        for id in ids {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: listURL(id).path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1
+            let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            parts.append("\(id):\(size):\(Int(date))")
+        }
+        return parts.joined(separator: "|")
+    }
+
+    /// Loads the lists compiled at an earlier launch, if they still match the
+    /// enabled lists. Returns false when they need compiling.
+    func restoreCompiled(enabled ids: [String], blockingOn: Bool) async -> Bool {
+        guard blockingOn else {
+            await compile(enabled: ids, blockingOn: false)
+            return true
+        }
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(CompiledManifest.self, from: data),
+              manifest.fingerprint == fingerprint(enabled: ids), !manifest.identifiers.isEmpty,
+              let store = WKContentRuleListStore.default() else { return false }
+        var lists: [WKContentRuleList] = []
+        for identifier in manifest.identifiers {
+            guard let list = await Self.lookUp(store, identifier: identifier) else { return false }
+            lists.append(list)
+        }
+        let scriptlets = (try? Data(contentsOf: scriptletsURL))
+            .flatMap { try? JSONDecoder().decode([ScriptletFilter].self, from: $0) } ?? []
+        compiledIdentifiers = manifest.identifiers
+        ruleLists = lists
+        scriptletFilters = scriptlets
+        compiledRuleCount = manifest.ruleCount
+        lastCompileError = manifest.failures > 0 ? "\(manifest.failures) rules couldn't be used by WebKit and were skipped." : nil
+        onRuleListsChanged?(lists)
+        return true
+    }
+
+    /// Builds the matcher used for the tracker counts in the background. Only
+    /// needed after lists were restored from the cache.
+    func prepareMatcher(enabled ids: [String]) {
+        guard matcher == nil, matcherTask == nil else { return }
+        let sources = ids.map { listURL($0) }
+        matcherTask = Task { [weak self] in
+            let built = await Task.detached(priority: .background) { () -> FilterMatcher in
+                var combined: [NetworkFilter] = []
+                for url in sources {
+                    guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                    combined += FilterParser.parse(text).network
+                }
+                if combined.isEmpty { combined = FilterParser.parse(FilterListCatalog.starterRules).network }
+                return FilterMatcher(filters: combined)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.matcherTask = nil
+            if self.matcher == nil {
+                self.matcher = built
+                self.onMatcherReady?()
+            }
+        }
+    }
+
     /// Parses the downloaded lists (or the starter rules) and compiles them
     /// into WebKit rule lists. Safe to call often; only the latest call wins.
-    func compile(enabled ids: [String], disabledSites: [String], blockingOn: Bool) async {
+    func compile(enabled ids: [String], blockingOn: Bool) async {
         compileTask?.cancel()
+        matcherTask?.cancel()
+        matcherTask = nil
         guard blockingOn else {
             ruleLists = []
             scriptletFilters = []
@@ -101,6 +189,10 @@ final class ContentBlocker {
             return
         }
         let sources: [(String, URL?)] = ids.map { ($0, listURL($0)) }
+        let fingerprint = fingerprint(enabled: ids)
+        // The stored lists are about to be overwritten; don't trust them until
+        // this compile has finished.
+        try? FileManager.default.removeItem(at: manifestURL)
         let task = Task { [weak self] in
             guard let self else { return }
             self.isCompiling = true
@@ -134,27 +226,40 @@ final class ContentBlocker {
 
             let combined = parsed.1
             let output = await Task.detached(priority: .utility) {
-                ContentRuleCompiler.compile(combined, disabledSites: disabledSites)
+                ContentRuleCompiler.compile(combined)
             }.value
             if Task.isCancelled { return }
 
-            let lists = await self.compileIntoWebKit(output.chunks)
+            let (lists, failures) = await self.compileIntoWebKit(output.chunks)
             if Task.isCancelled { return }
             self.ruleLists = lists
             self.compiledRuleCount = output.ruleCount
             self.scriptletFilters = combined.scriptlets
-            self.matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: combined.network) }.value
             self.onRuleListsChanged?(lists)
+            self.saveManifest(CompiledManifest(fingerprint: fingerprint, identifiers: self.compiledIdentifiers,
+                                               ruleCount: output.ruleCount, failures: failures),
+                              scriptlets: combined.scriptlets)
+            self.matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: combined.network) }.value
+            self.onMatcherReady?()
         }
         compileTask = task
         await task.value
     }
 
+    private func saveManifest(_ manifest: CompiledManifest, scriptlets: [ScriptletFilter]) {
+        let encoder = JSONEncoder()
+        guard let manifestData = try? encoder.encode(manifest),
+              let scriptletData = try? encoder.encode(scriptlets) else { return }
+        // Write the scriptlets first: a manifest without them must not match.
+        try? scriptletData.write(to: scriptletsURL, options: .atomic)
+        try? manifestData.write(to: manifestURL, options: .atomic)
+    }
+
     /// Compiles each JSON chunk. If WebKit rejects a chunk (for example an
     /// odd selector), it's split in half until the bad rules are isolated
     /// and dropped, so one bad filter can't disable blocking.
-    private func compileIntoWebKit(_ chunks: [String]) async -> [WKContentRuleList] {
-        guard let store = WKContentRuleListStore.default() else { return [] }
+    private func compileIntoWebKit(_ chunks: [String]) async -> ([WKContentRuleList], Int) {
+        guard let store = WKContentRuleListStore.default() else { return ([], 0) }
         var lists: [WKContentRuleList] = []
         var identifiers: [String] = []
         var failures = 0
@@ -189,7 +294,15 @@ final class ContentBlocker {
         }
         compiledIdentifiers = identifiers
         lastCompileError = failures > 0 ? "\(failures) rules couldn't be used by WebKit and were skipped." : nil
-        return lists
+        return (lists, failures)
+    }
+
+    private static func lookUp(_ store: WKContentRuleListStore, identifier: String) async -> WKContentRuleList? {
+        await withCheckedContinuation { continuation in
+            store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
+                continuation.resume(returning: list)
+            }
+        }
     }
 
     private static func compile(_ store: WKContentRuleListStore, identifier: String, json: String) async throws -> WKContentRuleList {

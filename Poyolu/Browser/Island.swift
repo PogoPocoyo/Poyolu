@@ -11,9 +11,11 @@ struct PageState {
     var canGoBack = false
     var canGoForward = false
     var isLoading = false
-    var progress: Double = 0
     var siteColor: UIColor?
-    var blockedCount = 0
+    /// The live page, for the few views that follow fast-changing values
+    /// (load progress, blocked count) themselves, so the whole island isn't
+    /// redrawn on every progress tick.
+    var webTab: WebTab?
 
     init(record: TabRecord?) {
         url = record?.url
@@ -27,9 +29,8 @@ struct PageState {
         canGoBack = webTab.canGoBack
         canGoForward = webTab.canGoForward
         isLoading = webTab.isLoading
-        progress = webTab.progress
         siteColor = webTab.siteColor
-        blockedCount = webTab.blockedCount
+        self.webTab = webTab
     }
 
     var host: String { AddressResolver.displayHost(for: url) }
@@ -56,7 +57,7 @@ struct PageObserver<Content: View>: View {
 }
 
 private struct LivePage<Content: View>: View {
-    @ObservedObject var webTab: WebTab
+    let webTab: WebTab
     let record: TabRecord?
     let content: (PageState) -> Content
 
@@ -153,7 +154,7 @@ extension BrowserModel {
 // MARK: - Island
 
 /// The floating Liquid Glass toolbar. Its controls, rows and glass are
-/// chosen in Customise Toolbar; while scrolling down it condenses into a
+/// chosen in Customize Toolbar; while scrolling down it condenses into a
 /// small pill showing the site.
 struct Island: View {
     @Environment(BrowserModel.self) private var model
@@ -166,6 +167,9 @@ struct Island: View {
         PageObserver(webTab: model.selectedWebTab, record: model.selectedTab) { page in
             IslandBody(page: page, collapsed: collapsed, oneRowOnly: oneRowOnly, expand: expand)
         }
+        // The bar follows the text size setting, up to the size its
+        // fixed-height controls can hold.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
@@ -243,7 +247,7 @@ private struct IslandBody: View {
                 if model.selectedMode == .private {
                     Image(systemName: "eyeglasses")
                 } else if page.url?.scheme == "https" {
-                    Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "lock.fill").scaledFont(9, weight: .semibold, relativeTo: .caption2)
                 }
                 Text(page.url == nil ? "Start" : page.host)
             }
@@ -251,6 +255,10 @@ private struct IslandBody: View {
             .padding(.horizontal, 16)
             .frame(height: 32)
             .glassSurface(Capsule(), tint: look.tint, dark: look.dark, clear: look.clear)
+            // Drawn at 32 points, tappable at 44.
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .padding(.vertical, -6)
         }
         .buttonStyle(SinkButtonStyle())
         .accessibilityLabel("Show toolbar")
@@ -258,7 +266,7 @@ private struct IslandBody: View {
 
     @ViewBuilder private var islandMenu: some View {
         Button { model.isShowingToolbarCustomizer = true } label: {
-            Label("Customise Toolbar…", systemImage: "slider.horizontal.3")
+            Label("Customize Toolbar…", systemImage: "slider.horizontal.3")
         }
         Menu {
             ForEach(ToolbarConfig.Preset.allCases) { preset in
@@ -311,7 +319,7 @@ struct IslandIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 18, weight: .medium))
+            .scaledFont(18, weight: .medium, relativeTo: .title3)
             .symbolEffect(.bounce, value: lit)
             .frame(width: 44, height: 44)
             .background {
@@ -340,7 +348,7 @@ private struct TabsCountButton: View {
                     .strokeBorder(lineWidth: 1.7)
                     .frame(width: 22, height: 22)
                 Text(count > 99 ? "∞" : "\(count)")
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .scaledFont(11, weight: .semibold, design: .rounded, relativeTo: .caption2)
                     .contentTransition(.numericText())
             }
             .frame(width: 44, height: 44)
@@ -377,7 +385,7 @@ private struct AddressPill: View {
             if showsReader && model.canPinSelectedPage {
                 Button { model.showReader() } label: {
                     Text("aA")
-                        .font(.system(size: 15, weight: .semibold))
+                        .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
                         .frame(width: 40, height: 40)
                 }
                 .buttonStyle(SinkButtonStyle())
@@ -388,18 +396,18 @@ private struct AddressPill: View {
                 HStack(spacing: 5) {
                     if isPrivate {
                         Image(systemName: "eyeglasses")
-                            .font(.system(size: 13, weight: .semibold))
+                            .scaledFont(13, weight: .semibold, relativeTo: .footnote)
                     } else if hasPage {
                         Image(systemName: page.url?.scheme == "https" ? "lock.fill" : "lock.slash")
-                            .font(.system(size: 11, weight: .semibold))
+                            .scaledFont(11, weight: .semibold, relativeTo: .caption2)
                             .opacity(0.75)
                     } else {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 14, weight: .semibold))
+                            .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
                             .opacity(0.7)
                     }
                     Text(label)
-                        .font(.system(size: compact ? 15 : 16, weight: hasPage ? .medium : .regular))
+                        .scaledFont(compact ? 15 : 16, weight: hasPage ? .medium : .regular, relativeTo: .callout)
                         .lineLimit(1)
                         .opacity(hasPage ? 1 : 0.7)
                         .contentTransition(.opacity)
@@ -413,7 +421,7 @@ private struct AddressPill: View {
             if hasPage {
                 Button { model.reloadOrStop() } label: {
                     Image(systemName: page.isLoading ? "xmark" : "arrow.clockwise")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 40, height: 40)
                 }
@@ -427,7 +435,9 @@ private struct AddressPill: View {
         .frame(minWidth: compact ? 120 : nil)
         .frame(maxWidth: .infinity)
         .background(Capsule().fill(look.ink.opacity(0.09)))
-        .overlay { LoadingHalo(progress: page.progress, isLoading: page.isLoading) }
+        .overlay {
+            if let webTab = page.webTab { LoadingHalo(webTab: webTab) }
+        }
         .animation(.poyoluMorph, value: hasPage)
         .contextMenu {
             if let url = page.url {
@@ -442,7 +452,7 @@ private struct AddressPill: View {
                 }
             }
             Button { model.isShowingToolbarCustomizer = true } label: {
-                Label("Customise Toolbar…", systemImage: "slider.horizontal.3")
+                Label("Customize Toolbar…", systemImage: "slider.horizontal.3")
             }
         }
     }
@@ -456,10 +466,11 @@ private struct AddressPill: View {
 /// While a page loads, a point of light runs round the pill's rim, its
 /// trail growing as the page arrives.
 private struct LoadingHalo: View {
-    let progress: Double
-    let isLoading: Bool
+    let webTab: WebTab
 
     var body: some View {
+        let progress = webTab.progress
+        let isLoading = webTab.isLoading
         let head = max(0.04, progress)
         Capsule()
             .trim(from: max(0, head - 0.22), to: head)

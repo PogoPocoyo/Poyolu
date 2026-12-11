@@ -49,6 +49,35 @@ public struct History: Equatable, Sendable {
         entries[index].title = title
     }
 
+    /// The newest `limit` visits matching `query`. Stops scanning as soon as
+    /// it has enough, so typing in the address bar doesn't walk all 10,000
+    /// entries on every keystroke.
+    public func search(_ query: String, limit: Int) -> [HistoryEntry] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return Array(entries.prefix(limit)) }
+        var result: [HistoryEntry] = []
+        result.reserveCapacity(limit)
+        for entry in entries where entry.title.localizedCaseInsensitiveContains(needle)
+            || entry.url.absoluteString.localizedCaseInsensitiveContains(needle) {
+            result.append(entry)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
+    /// Adds visits recorded elsewhere (e.g. while the saved history was still
+    /// loading), newest first, without duplicating the newest one.
+    public mutating func merge(newer: [HistoryEntry]) {
+        guard !newer.isEmpty else { return }
+        var combined = newer.sorted { $0.visitedAt > $1.visitedAt }
+        if let oldest = combined.last, let first = entries.first, first.url == oldest.url {
+            entries.removeFirst()
+        }
+        combined += entries
+        entries = combined
+        trim()
+    }
+
     public func search(_ query: String) -> [HistoryEntry] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return entries }

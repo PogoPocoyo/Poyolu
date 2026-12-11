@@ -24,7 +24,7 @@ struct ReaderView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { dismiss() }
+                        SheetDoneButton { dismiss() }
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button { isTranslating = true } label: {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Customise Toolbar: presets, rows, glass, what the address shows, and
+/// Customize Toolbar: presets, rows, glass, what the address shows, and
 /// where each control goes (island, menu or off), with a live preview.
 struct CustomizeToolbarView: View {
     @Environment(BrowserModel.self) private var model
@@ -24,7 +24,7 @@ struct CustomizeToolbarView: View {
                                 withAnimation(.poyoluMorph) { model.toolbar = ToolbarConfig.preset(preset) }
                             } label: {
                                 Text(preset.title)
-                                    .font(.system(size: 15, weight: .medium))
+                                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 40)
                                     .foregroundStyle(selected ? Theme.sandInk : Color.primary)
@@ -72,11 +72,11 @@ struct CustomizeToolbarView: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
-            .navigationTitle("Customise Toolbar")
+            .navigationTitle("Customize Toolbar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { dismiss() }
                 }
             }
         }
@@ -101,7 +101,7 @@ struct CustomizeToolbarView: View {
     private func row(_ entry: ToolbarConfig.Entry) -> some View {
         HStack(spacing: 12) {
             Image(systemName: entry.kind.symbol)
-                .font(.system(size: 16, weight: .medium))
+                .scaledFont(16, weight: .medium, relativeTo: .callout)
                 .frame(width: 30, height: 30)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(entry.placement == .island ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06)))

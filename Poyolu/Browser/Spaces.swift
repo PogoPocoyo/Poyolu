@@ -73,7 +73,10 @@ final class SpaceStore {
 
     func didSelect(tabID: UUID) {
         let space = spaceID(for: tabID)
-        currentID = space
+        // Selecting tabs happens a lot; only touch state (and redraw views
+        // that read it) when something actually changes.
+        guard currentID != space || lastSelected[space] != tabID else { return }
+        if currentID != space { currentID = space }
         lastSelected[space] = tabID
         save()
     }

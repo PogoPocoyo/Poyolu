@@ -37,12 +37,12 @@ struct DownloadsView: View {
             .navigationTitle("Downloads")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Clear") { downloads.clearFinished() }
                         .disabled(!downloads.list.records.contains { $0.state != .inProgress })
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { dismiss() }
                 }
             }
             .quickLookPreview($previewURL)
@@ -115,7 +115,7 @@ struct PrivateLockView: View {
             Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
             VStack(spacing: 16) {
                 Image(systemName: "lock.fill")
-                    .font(.system(size: 44))
+                    .scaledFont(44, relativeTo: .largeTitle)
                     .foregroundStyle(.purple)
                 Text("Private Tabs Locked")
                     .font(.title3.weight(.semibold))

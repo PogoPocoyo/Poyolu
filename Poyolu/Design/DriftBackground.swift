@@ -19,6 +19,13 @@
 // Differences from Spicy Lyrics: the drift runs at one steady speed. Its
 // music-driven clock (tempo, loudness and beat pulses) is left out. With
 // Reduce Motion on it slows to a tenth, as Spicy Lyrics does when paused.
+//
+// Cost: the shaders are compiled once per launch, off the main thread
+// (DriftGPU), not once per background. The picture is so blurred that the
+// warp is computed on a small texture and the view draws at 1× scale; the
+// compositor's upscaling is invisible on content this soft. That is about
+// 1/36 of the warp work and 1/9 of the pixels of drawing it at full
+// resolution, and ~40 MB less GPU memory per background.
 
 import MetalKit
 import SwiftUI
@@ -36,6 +43,60 @@ enum DriftSettings {
     static let speed: Double = 1.0
     static let reducedSpeed: Double = 0.1
     static let blurSize = 128
+    /// The view draws at this scale (points to pixels).
+    static let drawScale: CGFloat = 1
+    /// The warp is computed at this fraction of the drawable's size.
+    static let warpScale = 0.5
+    /// The slow camera push-in (start page): from 1.02 to 1.14 and back.
+    static let pushInPeriod: Double = 52
+}
+
+/// Metal state shared by every drifting background: the device, the queue
+/// and the compiled pipelines. Built once, in the background at launch.
+final class DriftGPU: @unchecked Sendable {
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    let tint: MTLRenderPipelineState
+    let blur: MTLRenderPipelineState
+    let blend: MTLRenderPipelineState
+    let warp: MTLRenderPipelineState
+    let output: MTLRenderPipelineState
+
+    /// Nil where Metal isn't available.
+    static let shared: DriftGPU? = DriftGPU()
+
+    /// Compiles the shaders off the main thread, so the first background
+    /// that appears doesn't wait for them.
+    static func prewarm() {
+        Task.detached(priority: .userInitiated) { _ = DriftGPU.shared }
+    }
+
+    private init?() {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let library = try? device.makeLibrary(source: DriftRenderer.shaderSource, options: nil)
+        else { return nil }
+        func pipeline(_ fragment: String, _ format: MTLPixelFormat) -> MTLRenderPipelineState? {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "drift_vertex")
+            descriptor.fragmentFunction = library.makeFunction(name: fragment)
+            descriptor.colorAttachments[0].pixelFormat = format
+            return try? device.makeRenderPipelineState(descriptor: descriptor)
+        }
+        guard let tint = pipeline("drift_tint", .rgba16Float),
+              let blur = pipeline("drift_blur", .rgba16Float),
+              let blend = pipeline("drift_blend", .rgba16Float),
+              let warp = pipeline("drift_warp", .rgba16Float),
+              let output = pipeline("drift_output", .bgra8Unorm)
+        else { return nil }
+        self.device = device
+        self.queue = queue
+        self.tint = tint
+        self.blur = blur
+        self.blend = blend
+        self.warp = warp
+        self.output = output
+    }
 }
 
 /// Shows a page's colours drifting behind the content.
@@ -44,7 +105,10 @@ struct DriftBackground: UIViewRepresentable {
     /// own earthy palette.
     var image: UIImage?
     var isActive = true
+    /// A slow camera push-in, drawn by the shader (no SwiftUI animation).
+    var pushIn = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -62,6 +126,7 @@ struct DriftBackground: UIViewRepresentable {
         let view = MTKView(frame: .zero, device: renderer.device)
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = true
+        view.contentScaleFactor = DriftSettings.drawScale
         view.preferredFramesPerSecond = 30
         view.isOpaque = true
         view.backgroundColor = .black
@@ -75,8 +140,10 @@ struct DriftBackground: UIViewRepresentable {
         let source = image ?? DriftPalette.defaultImage
         if let mtk = view as? MTKView, let renderer = context.coordinator.renderer {
             renderer.speed = reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed
+            renderer.pushIn = pushIn && !reduceMotion
             renderer.setImage(source)
-            mtk.isPaused = !isActive
+            let paused = !isActive || scenePhase == .background
+            if mtk.isPaused != paused { mtk.isPaused = paused }
         } else if let imageView = view as? UIImageView, imageView.image !== source {
             UIView.transition(with: imageView, duration: 0.6, options: .transitionCrossDissolve) {
                 imageView.image = source
@@ -90,7 +157,7 @@ struct DriftBackground: UIViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        let renderer = DriftRenderer(device: MTLCreateSystemDefaultDevice())
+        let renderer = DriftGPU.shared.flatMap(DriftRenderer.init(gpu:))
     }
 }
 
@@ -122,13 +189,14 @@ enum DriftPalette {
 /// vignette and dithering.
 @MainActor
 final class DriftRenderer: NSObject, MTKViewDelegate {
-    let device: MTLDevice
-    private let queue: MTLCommandQueue
-    private let tint: MTLRenderPipelineState
-    private let blur: MTLRenderPipelineState
-    private let blend: MTLRenderPipelineState
-    private let warp: MTLRenderPipelineState
-    private let output: MTLRenderPipelineState
+    private let gpu: DriftGPU
+    var device: MTLDevice { gpu.device }
+    private var queue: MTLCommandQueue { gpu.queue }
+    private var tint: MTLRenderPipelineState { gpu.tint }
+    private var blur: MTLRenderPipelineState { gpu.blur }
+    private var blend: MTLRenderPipelineState { gpu.blend }
+    private var warp: MTLRenderPipelineState { gpu.warp }
+    private var output: MTLRenderPipelineState { gpu.output }
     private let blurA: MTLTexture
     private let blurB: MTLTexture
     private var currentAlbum: MTLTexture
@@ -142,23 +210,10 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     private var lastFrame: CFTimeInterval?
     private var time: Double = Double.random(in: 0...200)
     var speed: Double = DriftSettings.speed
+    var pushIn = false
 
-    init?(device: MTLDevice?) {
-        guard let device,
-              let queue = device.makeCommandQueue(),
-              let library = try? device.makeLibrary(source: DriftRenderer.shaderSource, options: nil)
-        else { return nil }
-        self.device = device
-        self.queue = queue
-        loader = MTKTextureLoader(device: device)
-
-        func pipeline(_ fragment: String, _ format: MTLPixelFormat) -> MTLRenderPipelineState? {
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "drift_vertex")
-            descriptor.fragmentFunction = library.makeFunction(name: fragment)
-            descriptor.colorAttachments[0].pixelFormat = format
-            return try? device.makeRenderPipelineState(descriptor: descriptor)
-        }
+    init?(gpu: DriftGPU) {
+        let device = gpu.device
         func texture(_ size: Int) -> MTLTexture? {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .rgba16Float, width: size, height: size, mipmapped: false)
@@ -166,19 +221,11 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
             descriptor.storageMode = .private
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let tint = pipeline("drift_tint", .rgba16Float),
-              let blur = pipeline("drift_blur", .rgba16Float),
-              let blend = pipeline("drift_blend", .rgba16Float),
-              let warp = pipeline("drift_warp", .rgba16Float),
-              let output = pipeline("drift_output", .bgra8Unorm),
-              let blurA = texture(DriftSettings.blurSize), let blurB = texture(DriftSettings.blurSize),
+        guard let blurA = texture(DriftSettings.blurSize), let blurB = texture(DriftSettings.blurSize),
               let currentAlbum = texture(DriftSettings.blurSize), let nextAlbum = texture(DriftSettings.blurSize)
         else { return nil }
-        self.tint = tint
-        self.blur = blur
-        self.blend = blend
-        self.warp = warp
-        self.output = output
+        self.gpu = gpu
+        loader = MTKTextureLoader(device: device)
         self.blurA = blurA
         self.blurB = blurB
         self.currentAlbum = currentAlbum
@@ -255,6 +302,7 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     nonisolated func draw(in view: MTKView) {
+        guard Thread.isMainThread else { return }
         MainActor.assumeIsolated { render(in: view) }
     }
 
@@ -268,9 +316,12 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
 
         let width = drawable.texture.width
         let height = drawable.texture.height
-        if warpTexture?.width != width || warpTexture?.height != height {
+        // The warped picture is pure soft colour: a small texture holds it.
+        let warpWidth = max(32, Int(Double(width) * DriftSettings.warpScale))
+        let warpHeight = max(32, Int(Double(height) * DriftSettings.warpScale))
+        if warpTexture?.width != warpWidth || warpTexture?.height != warpHeight {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
+                pixelFormat: .rgba16Float, width: warpWidth, height: warpHeight, mipmapped: false)
             descriptor.usage = [.renderTarget, .shaderRead]
             descriptor.storageMode = .private
             warpTexture = device.makeTexture(descriptor: descriptor)
@@ -305,8 +356,12 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
             encoder.setFragmentBytes(&intensity, length: MemoryLayout<Float>.stride, index: 1)
         }
 
+        // The push-in eases between 1.02 and 1.14 over the period.
+        let scale = pushIn
+            ? Float(1.08 - 0.06 * cos(2 * .pi * time / DriftSettings.pushInPeriod))
+            : 1
         var uniforms = OutputUniforms(saturation: DriftSettings.saturation, dithering: DriftSettings.dithering,
-                                      time: warpTime, scale: 1,
+                                      time: warpTime, scale: scale,
                                       resolution: SIMD2<Float>(Float(width), Float(height)))
         pass(buffer, target: drawable.texture) { encoder in
             encoder.setRenderPipelineState(output)
@@ -326,7 +381,7 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Kawarp's GLSL shaders, translated to the Metal Shading Language.
-    private static let shaderSource = """
+    nonisolated static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
 
