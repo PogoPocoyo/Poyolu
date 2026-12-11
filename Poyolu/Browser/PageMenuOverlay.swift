@@ -8,8 +8,14 @@ import SwiftUI
 struct PageMenuOverlay: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var dragY: CGFloat = 0
     @State private var appeared = false
+    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.standard.rawValue
+
+    /// The glass redesign draws the menu as a pane of smoked glass with
+    /// white text, whatever the system appearance.
+    private var isSmoked: Bool { material == PoyoluMaterial.glassmorphism.rawValue }
 
     private let columns = [GridItem(.adaptive(minimum: 74), spacing: 10)]
 
@@ -91,14 +97,15 @@ struct PageMenuOverlay: View {
         }
         .padding(18)
         .frame(maxWidth: 560)
-        .glassSurface(RoundedRectangle(cornerRadius: 34, style: .continuous), interactive: false)
+        .glassSurface(RoundedRectangle(cornerRadius: 34, style: .continuous), interactive: false, dark: isSmoked)
+        .environment(\.colorScheme, isSmoked ? .dark : colorScheme)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func header(_ page: PageState) -> some View {
         HStack(spacing: 12) {
             if page.url != nil {
-                SiteMonogram(title: page.displayTitle, url: page.url, size: 44)
+                GlassTile(title: page.displayTitle, url: page.url, size: 44)
             } else {
                 Image(systemName: model.selectedMode == .private ? "eyeglasses" : "sparkles")
                     .scaledFont(20, weight: .medium, relativeTo: .title3)

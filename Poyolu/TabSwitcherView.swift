@@ -27,6 +27,7 @@ struct TabSwitcherView: View {
     @State private var nameText = ""
     @State private var isAddingSpace = false
     @Namespace private var chipPill
+    @AppStorage(PoyoluBackdrop.storageKey) private var backdrop = PoyoluBackdrop.standard.rawValue
 
     init(initial: TabSection) {
         _shown = State(initialValue: initial)
@@ -57,7 +58,11 @@ struct TabSwitcherView: View {
         ZStack(alignment: .bottom) {
             PageBackdrop(webTab: model.selectedWebTab, fallback: model.anyPageSnapshot())
                 .overlay {
-                    LinearGradient(colors: [hueColor.opacity(0.62), hueColor.opacity(0.25), Color.black.opacity(0.5)],
+                    // On the dusk scene only a breath of the space's hue, so
+                    // the scene still reads through the glass cards.
+                    let scene = backdrop == PoyoluBackdrop.scene.rawValue
+                    LinearGradient(colors: [hueColor.opacity(scene ? 0.22 : 0.62), hueColor.opacity(scene ? 0.06 : 0.25),
+                                            Color.black.opacity(scene ? 0.3 : 0.5)],
                                    startPoint: .top, endPoint: .bottom)
                         .animation(.easeInOut(duration: 0.5), value: shown)
                 }
@@ -97,6 +102,8 @@ struct TabSwitcherView: View {
 
             footer
         }
+        // Dark glass over a dark backdrop in either appearance.
+        .environment(\.colorScheme, .dark)
         .onAppear { appeared = true }
         .sensoryFeedback(.selection, trigger: shown)
         .alert("Rename Space", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -489,9 +496,12 @@ private struct CardPreview: View {
 struct PageBackdrop: View {
     var webTab: WebTab?
     var fallback: UIImage? = nil
+    @AppStorage(PoyoluBackdrop.storageKey) private var backdrop = PoyoluBackdrop.standard.rawValue
 
     var body: some View {
-        if let webTab {
+        if backdrop == PoyoluBackdrop.scene.rawValue {
+            DuskScene()
+        } else if let webTab {
             Live(webTab: webTab, fallback: fallback)
         } else {
             DriftBackground(image: fallback)

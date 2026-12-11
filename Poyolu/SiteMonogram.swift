@@ -50,3 +50,33 @@ struct GlassMonogram: View {
             .accessibilityHidden(true)
     }
 }
+
+/// The glass redesign's site mark: a glossy rounded tile in the site's
+/// colour, lit from the top, with its initial in white.
+struct GlassTile: View {
+    let title: String
+    let url: URL?
+    var size: CGFloat = 56
+
+    var body: some View {
+        let tone = SiteMonogram.color(for: url)
+        let shape = RoundedRectangle(cornerRadius: size * 0.32, style: .continuous)
+        shape
+            .fill(Color.black.opacity(0.35))
+            .overlay { shape.fill(LinearGradient(colors: [tone, tone.opacity(0.7)], startPoint: .top, endPoint: .bottom)) }
+            .overlay {
+                shape.fill(LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0)],
+                                          startPoint: .top, endPoint: .center))
+            }
+            .overlay { shape.stroke(.white.opacity(0.35), lineWidth: 0.8) }
+            .overlay {
+                Text(SiteMonogram.letter(title: title, url: url))
+                    .font(.system(size: size * 0.4, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.25), radius: 1, y: 1)
+            }
+            .frame(width: size, height: size)
+            .shadow(color: .black.opacity(0.25), radius: 8, y: 5)
+            .accessibilityHidden(true)
+    }
+}

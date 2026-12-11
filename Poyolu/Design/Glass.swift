@@ -2,15 +2,48 @@ import SwiftUI
 
 /// The material Poyolu draws its bars, cards and buttons with.
 enum PoyoluMaterial: String, CaseIterable, Identifiable {
+    /// Glassmorphism: frosted panes with a bright rim and a sheen, the
+    /// default since the glass redesign.
+    case glassmorphism
     case liquidGlass
     case frosted
 
     static let storageKey = "poyolu.material"
+    static let standard = PoyoluMaterial.glassmorphism
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .glassmorphism: "Glass"
         case .liquidGlass: "Liquid Glass"
         case .frosted: "Frosted"
+        }
+    }
+
+    /// Moves everyone to the glass redesign once, whatever material they
+    /// had before. After that their own choice in Settings sticks.
+    static func adoptGlassRedesign(_ defaults: UserDefaults = .standard) {
+        let key = "poyolu.glassRedesignAdopted"
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(PoyoluMaterial.glassmorphism.rawValue, forKey: storageKey)
+        defaults.set(PoyoluBackdrop.scene.rawValue, forKey: PoyoluBackdrop.storageKey)
+        defaults.set(true, forKey: key)
+    }
+}
+
+/// What Poyolu draws behind its own screens (start page, tabs, search).
+enum PoyoluBackdrop: String, CaseIterable, Identifiable {
+    /// A painted lake at dusk, for the glass to sit on.
+    case scene
+    /// The current page's colours, blurred and drifting.
+    case pageColors
+
+    static let storageKey = "poyolu.backdrop"
+    static let standard = PoyoluBackdrop.scene
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .scene: "Dusk Lake"
+        case .pageColors: "Page Colors"
         }
     }
 }
@@ -76,7 +109,8 @@ extension Animation {
 /// A surface in the chosen material. Liquid Glass needs iOS 26; older
 /// systems, and the Frosted setting, get a frosted material with a fine rim.
 private struct GlassSurface<S: Shape>: ViewModifier {
-    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
+    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.standard.rawValue
+    @Environment(\.colorScheme) private var colorScheme
     let shape: S
     var tint: Color?
     var interactive: Bool
@@ -84,6 +118,14 @@ private struct GlassSurface<S: Shape>: ViewModifier {
     var clear: Bool = false
 
     func body(content: Content) -> some View {
+        if material == PoyoluMaterial.glassmorphism.rawValue {
+            glassmorphic(content)
+        } else {
+            systemGlass(content)
+        }
+    }
+
+    @ViewBuilder private func systemGlass(_ content: Content) -> some View {
         if #available(iOS 26.0, *) {
             if material == PoyoluMaterial.liquidGlass.rawValue {
                 content.glassEffect(glass, in: shape)
@@ -104,6 +146,35 @@ private struct GlassSurface<S: Shape>: ViewModifier {
             glass = glass.tint(Color.black.opacity(0.28))
         }
         return interactive ? glass.interactive() : glass
+    }
+
+    /// Glassmorphism: a pane of frosted glass. The blur comes from the
+    /// system material; a white sheen falls from the top edge, a bright rim
+    /// catches the light on the upper left, and a soft shadow lifts it.
+    /// Dark panes (over Poyolu's own backdrops) use the dark material so
+    /// white text reads on them in light mode too.
+    private func glassmorphic(_ content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                        .environment(\.colorScheme, dark ? .dark : colorScheme)
+                        .opacity(clear ? 0.6 : 1)
+                    if let tint {
+                        shape.fill(tint.opacity(0.55))
+                    } else if dark {
+                        shape.fill(Color.black.opacity(0.12))
+                    }
+                    shape.fill(LinearGradient(colors: [.white.opacity(dark ? 0.16 : 0.24), .white.opacity(0.03)],
+                                              startPoint: .top, endPoint: .bottom))
+                }
+            }
+            .overlay {
+                shape.stroke(LinearGradient(colors: [.white.opacity(0.7), .white.opacity(0.1), .white.opacity(0.28)],
+                                            startPoint: .topLeading, endPoint: .bottomTrailing),
+                             lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 20, y: 10)
     }
 
     private func frosted(_ content: Content) -> some View {

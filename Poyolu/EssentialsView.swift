@@ -1,12 +1,14 @@
 import PoyoluCore
 import SwiftUI
 
-/// The start page, shot like a film still: the last page's colours drift
-/// full-bleed behind a large, quiet title, with favourites and a reel of
-/// recent sites below. The title drifts and fades as you scroll.
+/// The start page, as panes of frosted glass over a lake at dusk (or the
+/// last page's drifting colours, if chosen in Settings): the space you're
+/// in, your Essentials, the last sites you visited, and what the blocker
+/// caught. The panes sit in the top half, so the scene's horizon shows
+/// below them.
 struct EssentialsView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(PoyoluBackdrop.storageKey) private var backdropChoice = PoyoluBackdrop.standard.rawValue
     @State private var renaming: Pin?
     @State private var renameText = ""
     @State private var isManaging = false
@@ -16,40 +18,39 @@ struct EssentialsView: View {
         ZStack {
             backdrop
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 14) {
                     topRow
                         .cascade(0, visible: appeared)
-                    hero
                     if model.selectedMode == .private {
                         privateNotice
-                            .padding(.horizontal, 24)
-                            .padding(.top, 26)
-                            .cascade(3, visible: appeared)
+                            .padding(.horizontal, 16)
+                            .cascade(1, visible: appeared)
                     }
                     favourites
-                        .padding(.top, 34)
-                        .cascade(4, visible: appeared)
+                        .padding(.top, 6)
+                        .cascade(2, visible: appeared)
                     if model.selectedMode == .normal {
                         let recent = recentVisits
                         if !recent.isEmpty {
-                            reel(recent)
-                                .padding(.top, 34)
-                                .cascade(5, visible: appeared)
+                            recents(recent)
+                                .padding(.top, 6)
+                                .cascade(3, visible: appeared)
                         }
                     }
-                    privacyLine
-                        .padding(.horizontal, 24)
-                        .padding(.top, 34)
-                        .cascade(6, visible: appeared)
+                    privacyCard
+                        .padding(.horizontal, 16)
+                        .cascade(4, visible: appeared)
                 }
                 .padding(.bottom, 150)
-                .frame(maxWidth: 760)
+                .frame(maxWidth: 620)
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.immediately)
             .foregroundStyle(Theme.ink)
         }
+        // The panes are dark glass over a dark scene in either appearance.
+        .environment(\.colorScheme, .dark)
         .onAppear { appeared = true }
         .onDisappear { appeared = false }
         .alert("Rename Pin", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -68,22 +69,29 @@ struct EssentialsView: View {
 
     // MARK: Backdrop
 
-    /// Full-bleed drifting colour, graded in the space's hue, with a slow
-    /// camera push-in, a vignette and a deep fade at the bottom. The push-in
-    /// is drawn by the background's shader, and it stops drawing while the
-    /// tab overview or search covers it.
-    private var backdrop: some View {
-        ZStack {
-            DriftBackground(image: model.anyPageSnapshot(), isActive: !isCovered, pushIn: true)
-            LinearGradient(colors: [hue.opacity(0.42), .clear], startPoint: .topLeading, endPoint: .center)
-                .blendMode(.softLight)
-            LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
-                                   .init(color: .clear, location: 0.22),
-                                   .init(color: .clear, location: 0.45),
-                                   .init(color: .black.opacity(0.55), location: 0.78),
-                                   .init(color: .black.opacity(0.82), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [.clear, .black.opacity(0.45)], center: .center, startRadius: 160, endRadius: 620)
+    /// The dusk scene with a breath of the space's hue, or (Page Colors)
+    /// the drifting colours of the last page with a slow push-in, which
+    /// stops drawing while the tab overview or search covers it.
+    @ViewBuilder private var backdrop: some View {
+        Group {
+            if backdropChoice == PoyoluBackdrop.scene.rawValue {
+                ZStack {
+                    DuskScene()
+                    LinearGradient(colors: [hue.opacity(0.35), .clear], startPoint: .topLeading, endPoint: .center)
+                        .blendMode(.softLight)
+                }
+            } else {
+                ZStack {
+                    DriftBackground(image: model.anyPageSnapshot(), isActive: !isCovered, pushIn: true)
+                    LinearGradient(colors: [hue.opacity(0.42), .clear], startPoint: .topLeading, endPoint: .center)
+                        .blendMode(.softLight)
+                    LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0),
+                                           .init(color: .clear, location: 0.3),
+                                           .init(color: .black.opacity(0.55), location: 0.78),
+                                           .init(color: .black.opacity(0.82), location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+            }
         }
         .animation(.easeInOut(duration: 0.8), value: model.spaces.currentID)
         .ignoresSafeArea()
@@ -95,97 +103,64 @@ struct EssentialsView: View {
         model.isShowingTabSwitcher || model.isShowingSearch
     }
 
-    // MARK: Top
-
-    private var topRow: some View {
-        HStack(spacing: 10) {
-            Text(dateLine)
-                .scaledFont(12, weight: .semibold, relativeTo: .caption)
-                .tracking(2.2)
-                .foregroundStyle(Theme.inkSecondary)
-                .lineLimit(1)
-            Spacer()
-            glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
-            glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 6)
-    }
-
-    private var dateLine: String {
-        let date = Date().formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)).uppercased()
-        let place = model.selectedMode == .private ? "PRIVATE" : model.spaces.current.name.uppercased()
-        return "\(date)  ·  \(place)"
-    }
-
-    // MARK: Hero
-
-    /// The title sits low in a tall frame, like a title card, and lifts
-    /// away and fades as the page scrolls.
-    private var hero: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Spacer(minLength: 0)
-            Text(greeting)
-                .scaledFont(58, weight: .thin, relativeTo: .largeTitle)
-                .tracking(-1.6)
-                .lineSpacing(-6)
-                .foregroundStyle(LinearGradient(colors: [Theme.ink, Theme.ink.opacity(0.72)],
-                                                startPoint: .top, endPoint: .bottom))
-                .fixedSize(horizontal: false, vertical: true)
-                .cascade(1, visible: appeared)
-            HStack(spacing: 12) {
-                Capsule().fill(Theme.ink.opacity(0.7)).frame(width: 28, height: 1.5)
-                Text(subtitle)
-                    .scaledFont(15, weight: .regular, relativeTo: .subheadline)
-                    .tracking(0.4)
-                    .foregroundStyle(Theme.inkSecondary)
-            }
-            .cascade(2, visible: appeared)
-        }
-        .padding(.horizontal, 24)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .containerRelativeFrame(.vertical, alignment: .bottom) { height, _ in max(300, height * 0.5) }
-        .visualEffect { content, proxy in
-            let y = proxy.frame(in: .scrollView).minY
-            return content
-                .offset(y: y < 0 ? -y * 0.45 : 0)
-                .opacity(y < 0 ? max(0, 1 + Double(y) / 320) : 1)
-                .blur(radius: y < 0 ? min(12, -y / 30) : 0)
-        }
-    }
-
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
-        case 5..<12: "Good\nmorning."
-        case 12..<18: "Good\nafternoon."
-        case 18..<23: "Good\nevening."
-        default: "Still up,\nnight owl?"
-        }
-    }
-
-    private var subtitle: String {
-        if model.selectedMode == .private { return "Nothing here is kept after you close it." }
-        return "Where to next?"
-    }
-
     private var hue: Color {
         model.selectedMode == .private ? Theme.privateTint : model.spaces.current.color
     }
 
-    private func sectionLabel(_ text: String) -> some View {
+    private var placeName: String {
+        model.selectedMode == .private ? "Private" : model.spaces.current.name
+    }
+
+    // MARK: Top
+
+    /// The space you're in (tap for your tabs), Synced Tabs and Settings.
+    private var topRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                model.showTabOverview()
+            } label: {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(LinearGradient(colors: [hue.opacity(0.75), hue], startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                        .frame(width: 20, height: 20)
+                    Text(placeName)
+                        .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .scaledFont(11, weight: .bold, relativeTo: .caption)
+                        .foregroundStyle(Theme.inkSecondary)
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 14)
+                .frame(minHeight: 40)
+                .contentShape(Capsule())
+                .glassSurface(Capsule(), dark: true)
+            }
+            .buttonStyle(SinkButtonStyle())
+            .accessibilityLabel("\(placeName) space")
+            .accessibilityHint("Shows your tabs")
+            Spacer()
+            glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
+            glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+    }
+
+    private func paneTitle(_ text: String) -> some View {
         Text(text)
-            .scaledFont(12, weight: .semibold, relativeTo: .caption)
-            .textCase(.uppercase)
-            .tracking(2)
-            .foregroundStyle(Theme.inkSecondary)
+            .scaledFont(17, weight: .semibold, relativeTo: .headline)
+            .foregroundStyle(Theme.ink)
     }
 
     // MARK: Essentials
 
+    /// Pinned sites as a grid of glossy tiles on one pane of glass.
     private var favourites: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
-                sectionLabel("Essentials")
+                paneTitle("Essentials")
                 Spacer()
                 if !model.essentials.pins.isEmpty {
                     Button("Edit") { isManaging = true }
@@ -195,8 +170,8 @@ struct EssentialsView: View {
                         .contentShape(Rectangle())
                 }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, -10)
+            .padding(.leading, 4)
+            .padding(.vertical, -8)
             if model.essentials.pins.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "pin")
@@ -204,33 +179,35 @@ struct EssentialsView: View {
                 }
                 .scaledFont(14, relativeTo: .subheadline)
                 .foregroundStyle(Theme.inkSecondary)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
             } else {
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 18) {
-                        ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
-                            tile(pin, index: index)
-                        }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 14) {
+                    ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
+                        tile(pin, index: index)
                     }
-                    .padding(.horizontal, 24)
                 }
-                .scrollIndicators(.hidden)
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassSurface(RoundedRectangle(cornerRadius: 28, style: .continuous), interactive: false, dark: true)
+        .padding(.horizontal, 16)
     }
 
     private func tile(_ pin: Pin, index: Int) -> some View {
         Button {
             model.open(pin)
         } label: {
-            VStack(spacing: 8) {
-                GlassMonogram(title: pin.title, url: pin.url, size: 62)
+            VStack(spacing: 7) {
+                GlassTile(title: pin.title, url: pin.url, size: 56)
                 Text(pin.title)
-                    .scaledFont(11, weight: .medium, relativeTo: .caption2)
+                    .scaledFont(12, weight: .medium, relativeTo: .caption)
                     .lineLimit(1)
-                    .foregroundStyle(Theme.ink.opacity(0.85))
-                    .frame(width: 72)
+                    .foregroundStyle(Theme.ink.opacity(0.9))
+                    .frame(maxWidth: 76)
             }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(SinkButtonStyle())
         .accessibilityLabel(pin.title)
@@ -257,7 +234,7 @@ struct EssentialsView: View {
         }
     }
 
-    // MARK: Reel
+    // MARK: Recent
 
     /// The last few distinct sites visited.
     private var recentVisits: [HistoryEntry] {
@@ -266,56 +243,56 @@ struct EssentialsView: View {
         for entry in model.history.entries {
             guard hosts.insert(AddressResolver.displayHost(for: entry.url)).inserted else { continue }
             list.append(entry)
-            if list.count == 8 { break }
+            if list.count == 4 { break }
         }
         return list
     }
 
-    /// Recent sites as tall poster cards that tilt as they slide by.
-    private func reel(_ entries: [HistoryEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionLabel("Pick up where you left off")
-                .padding(.horizontal, 24)
-            ScrollView(.horizontal) {
-                HStack(spacing: 12) {
-                    ForEach(entries) { entry in
-                        PosterCard(entry: entry) { model.load(entry.url) }
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                content
-                                    .rotation3DEffect(.degrees(phase.value * -14), axis: (x: 0, y: 1, z: 0),
-                                                      perspective: 0.6)
-                                    .scaleEffect(1 - abs(phase.value) * 0.06)
-                                    .opacity(1 - abs(phase.value) * 0.25)
-                            }
-                    }
+    /// Recent sites as glass cards, two to a row.
+    private func recents(_ entries: [HistoryEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            paneTitle("Pick up where you left off")
+                .padding(.horizontal, 6)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                      spacing: 12) {
+                ForEach(entries) { entry in
+                    RecentCard(entry: entry) { model.load(entry.url) }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 24)
             }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollIndicators(.hidden)
         }
+        .padding(.horizontal, 16)
     }
 
     // MARK: Privacy
 
-    private var privacyLine: some View {
+    private var privacyCard: some View {
         let on = model.settings.contentBlocking
         let count = model.trackersBlockedInOpenTabs
-        return HStack(spacing: 10) {
-            Image(systemName: on ? "shield.lefthalf.filled" : "shield.slash")
-                .scaledFont(14, relativeTo: .subheadline)
-            if on {
-                Text("\(count)")
-                    .scaledFont(15, weight: .semibold, monospacedDigits: true, relativeTo: .subheadline)
-                    .contentTransition(.numericText())
-                Text(count == 1 ? "tracker blocked in your open tabs" : "trackers blocked in your open tabs")
-            } else {
-                Text("Content blocking is off")
+        return HStack(spacing: 12) {
+            Image(systemName: on ? "checkmark.shield" : "shield.slash")
+                .scaledFont(20, relativeTo: .title3)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                if on {
+                    Text(count == 1 ? "1 tracker blocked" : "\(count) trackers blocked")
+                        .scaledFont(15, weight: .semibold, monospacedDigits: true, relativeTo: .subheadline)
+                        .contentTransition(.numericText())
+                    Text("In your open tabs")
+                        .scaledFont(13, relativeTo: .footnote)
+                        .foregroundStyle(Theme.inkSecondary)
+                } else {
+                    Text("Content blocking is off")
+                        .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
+                    Text("Turn it on in Settings to block trackers.")
+                        .scaledFont(13, relativeTo: .footnote)
+                        .foregroundStyle(Theme.inkSecondary)
+                }
             }
+            Spacer(minLength: 0)
         }
-        .scaledFont(13, relativeTo: .footnote)
-        .foregroundStyle(Theme.inkSecondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glassSurface(RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: false, dark: true)
         .accessibilityElement(children: .combine)
     }
 
@@ -338,9 +315,9 @@ struct EssentialsView: View {
     }
 }
 
-/// A recent site as a film poster: its colour graded to black, a huge thin
-/// initial, and the title along the bottom.
-private struct PosterCard: View {
+/// A recent site as a pane of glass: a band of the site's colour with its
+/// initial, then its title and address.
+private struct RecentCard: View {
     let entry: HistoryEntry
     let open: () -> Void
 
@@ -349,42 +326,39 @@ private struct PosterCard: View {
     }
 
     var body: some View {
+        let tone = SiteMonogram.color(for: entry.url)
         Button(action: open) {
-            ZStack(alignment: .bottomLeading) {
-                LinearGradient(colors: [SiteMonogram.color(for: entry.url), SiteMonogram.color(for: entry.url).opacity(0.35),
-                                        .black.opacity(0.85)],
-                               startPoint: .top, endPoint: .bottom)
-                Text(SiteMonogram.letter(title: entry.title, url: entry.url))
-                    .font(.system(size: 120, weight: .ultraLight))
-                    .foregroundStyle(.white.opacity(0.22))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .offset(x: 10, y: -14)
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                LinearGradient(colors: [tone, tone.opacity(0.6), .black.opacity(0.5)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay(alignment: .topTrailing) {
+                        Text(SiteMonogram.letter(title: entry.title, url: entry.url))
+                            .font(.system(size: 60, weight: .ultraLight))
+                            .foregroundStyle(.white.opacity(0.3))
+                            .padding(.trailing, 10)
+                            .offset(y: -6)
+                    }
+                    .frame(height: 88)
+                    .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                    .padding(5)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .scaledFont(16, weight: .medium, relativeTo: .callout)
+                        .scaledFont(15, weight: .semibold, relativeTo: .callout)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text(AddressResolver.displayHost(for: entry.url))
-                        .scaledFont(11, weight: .semibold, relativeTo: .caption2)
-                        .tracking(1)
-                        .textCase(.uppercase)
-                        .foregroundStyle(Theme.inkSecondary)
-                        .lineLimit(1)
-                    Text(entry.visitedAt, style: .relative)
-                        .scaledFont(11, relativeTo: .caption2)
+                        .scaledFont(13, relativeTo: .footnote)
                         .foregroundStyle(Theme.inkSecondary)
                         .lineLimit(1)
                 }
-                .padding(14)
+                .padding(.horizontal, 11)
+                .padding(.top, 3)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
             }
             .foregroundStyle(Theme.ink)
-            .frame(width: 150, height: 210)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(.white.opacity(0.16), lineWidth: 0.8)
-            }
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 10)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .glassSurface(RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: false, dark: true)
         }
         .buttonStyle(SinkButtonStyle())
         .accessibilityLabel("\(title), \(AddressResolver.displayHost(for: entry.url))")
