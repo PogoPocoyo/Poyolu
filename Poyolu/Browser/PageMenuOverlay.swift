@@ -33,6 +33,9 @@ struct PageMenuOverlay: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 6)
         }
+        // Dock the card at the bottom of the screen, where the island was,
+        // however tall it is.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .onAppear { appeared = true }
         // Another screen opening from the menu takes over.
         .onChange(of: model.isShowingHistory || model.isShowingDownloads || model.isShowingSettings
