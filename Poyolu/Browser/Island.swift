@@ -180,6 +180,13 @@ private struct IslandBody: View {
     let oneRowOnly: Bool
     let expand: () -> Void
 
+    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.standard.rawValue
+
+    /// The Glass theme splits the island into separate Liquid Glass
+    /// bubbles (the address, and a round one per control) that melt into
+    /// each other as they move.
+    private var isBubbles: Bool { material == PoyoluMaterial.glassmorphism.rawValue }
+
     private var config: ToolbarConfig { model.toolbar }
     private var look: IslandLook {
         IslandLook(glass: config.glass, siteColor: page.siteColor, isPrivate: model.selectedMode == .private)
@@ -190,9 +197,21 @@ private struct IslandBody: View {
             if collapsed {
                 mini.transition(.condense)
             } else if config.layout == .twoRow && !oneRowOnly {
-                twoRow.transition(.move(edge: .bottom).combined(with: .opacity))
+                Group {
+                    if isBubbles { bubbleTwoRow } else { twoRow }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                oneRow.transition(.move(edge: .bottom).combined(with: .opacity))
+                Group {
+                    // Bubbles need room: more than four round controls
+                    // beside the address keep to the single bar.
+                    if isBubbles && config.kinds(.island).filter({ $0 != .pill }).count <= 4 {
+                        bubbleOneRow
+                    } else {
+                        oneRow
+                    }
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .foregroundStyle(look.ink)
@@ -238,6 +257,55 @@ private struct IslandBody: View {
         }
         .padding(5)
         .glassSurface(Capsule(), tint: look.tint, dark: look.dark, clear: look.clear)
+        .contextMenu { islandMenu }
+    }
+
+    // MARK: Bubbles (Glass theme)
+
+    private func bubble(_ kind: ToolbarItemKind) -> some View {
+        control(kind)
+            .padding(3)
+            .glassSurface(Circle(), tint: look.tint, dark: look.dark, clear: look.clear)
+    }
+
+    private func addressBubble(showsReader: Bool, compact: Bool) -> some View {
+        AddressPill(page: page, look: look, showsReader: showsReader, compact: compact)
+            .padding(5)
+            .glassSurface(Capsule(), tint: look.tint, dark: look.dark, clear: look.clear)
+    }
+
+    private var bubbleOneRow: some View {
+        let kinds = config.kinds(.island)
+        return GlassGroup(spacing: 12) {
+            HStack(spacing: 8) {
+                ForEach(kinds) { kind in
+                    if kind == .pill {
+                        addressBubble(showsReader: false, compact: true)
+                    } else {
+                        bubble(kind).transition(.condense)
+                    }
+                }
+            }
+        }
+        .contextMenu { islandMenu }
+    }
+
+    private var bubbleTwoRow: some View {
+        let others = config.kinds(.island).filter { $0 != .pill }
+        return GlassGroup(spacing: 12) {
+            VStack(spacing: 8) {
+                addressBubble(showsReader: config.placement(of: .reader) != .island, compact: false)
+                if !others.isEmpty {
+                    HStack(spacing: 0) {
+                        ForEach(others) { kind in
+                            bubble(kind)
+                                .frame(maxWidth: .infinity)
+                                .transition(.condense)
+                        }
+                    }
+                }
+            }
+        }
         .contextMenu { islandMenu }
     }
 

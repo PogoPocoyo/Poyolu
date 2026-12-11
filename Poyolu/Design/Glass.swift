@@ -119,10 +119,44 @@ private struct GlassSurface<S: Shape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if material == PoyoluMaterial.glassmorphism.rawValue {
-            glassmorphic(content)
+            glassTheme(content)
         } else {
             systemGlass(content)
         }
+    }
+
+    /// The Glass theme. On iOS 26 it's Apple's Liquid Glass in its clear
+    /// variant (the most see-through, so the page or scene refracts through
+    /// it), with a bright specular rim and a soft lift; dark panes use
+    /// regular Liquid Glass dimmed, so white text reads on them. Before
+    /// iOS 26, frosted glassmorphism.
+    @ViewBuilder private func glassTheme(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(themeGlass, in: shape)
+                .overlay {
+                    shape.stroke(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.05), .white.opacity(0.22)],
+                                                startPoint: .topLeading, endPoint: .bottomTrailing),
+                                 lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        } else {
+            glassmorphic(content)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private var themeGlass: Glass {
+        let glass: Glass
+        if let tint {
+            glass = Glass.clear.tint(tint)
+        } else if dark {
+            glass = Glass.regular.tint(Color.black.opacity(0.3))
+        } else {
+            glass = Glass.clear
+        }
+        return interactive ? glass.interactive() : glass
     }
 
     @ViewBuilder private func systemGlass(_ content: Content) -> some View {

@@ -48,7 +48,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("Backdrop is what shows behind the start page, tabs and search. Liquid Glass needs iOS 26; earlier versions of iOS use Frosted.")
+                    Text("Glass uses clear Liquid Glass and splits the toolbar into floating bubbles. Backdrop is what shows behind the start page, tabs and search. Liquid Glass needs iOS 26; earlier versions of iOS use frosted glass.")
                 }
 
                 Section("Search") {
