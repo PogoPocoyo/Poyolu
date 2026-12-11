@@ -1,5 +1,6 @@
 import Foundation
 import MetricKit
+import UIKit
 
 /// Keeps crash reports where they can be read and shared from Settings ›
 /// Performance, so a crash can be traced to the line that caused it.
@@ -22,10 +23,47 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, @unchecked Senda
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         MXMetricManager.shared.add(self)
         NSSetUncaughtExceptionHandler { exception in
-            let text = "\(exception.name.rawValue): \(exception.reason ?? "")\n\n"
+            var text = "\(exception.name.rawValue): \(exception.reason ?? "")\n\n"
                 + exception.callStackSymbols.joined(separator: "\n")
+            // The crash happens while UIKit hands out a touch, so record
+            // which gesture recognizers were holding or handling touches.
+            if Thread.isMainThread {
+                text += "\n\n" + MainActor.assumeIsolated { CrashReporter.gestureSnapshot() }
+            }
             try? text.write(to: CrashReporter.exceptionURL, atomically: true, encoding: .utf8)
         }
+    }
+
+    /// Every gesture recognizer on screen that isn't idle, or that delays
+    /// touches, with its view and where that view sits in the hierarchy.
+    @MainActor
+    static func gestureSnapshot() -> String {
+        var lines = ["Gesture recognizers (active or delaying touches):"]
+        func describe(_ view: UIView, depth: Int) {
+            for recognizer in view.gestureRecognizers ?? [] {
+                let delays = recognizer.delaysTouchesBegan || recognizer.delaysTouchesEnded
+                guard recognizer.state != .possible || recognizer.delaysTouchesBegan else { continue }
+                var path: [String] = []
+                var current: UIView? = view
+                while let node = current, path.count < 6 {
+                    path.append(String(describing: type(of: node)))
+                    current = node.superview
+                }
+                lines.append("- \(type(of: recognizer)) state=\(recognizer.state.rawValue) "
+                    + "enabled=\(recognizer.isEnabled) delaysBegan=\(recognizer.delaysTouchesBegan) "
+                    + "delaysEnded=\(recognizer.delaysTouchesEnded) delays=\(delays) "
+                    + "inWindow=\(view.window != nil) view=\(path.joined(separator: " < "))")
+            }
+            for subview in view.subviews { describe(subview, depth: depth + 1) }
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                lines.append("Window \(type(of: window)) key=\(window.isKeyWindow)")
+                describe(window, depth: 0)
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
