@@ -22,6 +22,20 @@ final class PerformanceTests: XCTestCase {
         XCTAssertTrue(blocked("https://cdn.test/banner-ads/allowed.js", type: .script), "exception is image-only")
     }
 
+    /// Two generic filters whose literal text is exactly four letters and the
+    /// same piece used to crash the index build (an empty 1...0 range).
+    func testFiltersWithTheSameFourLetterTokenDontCrash() {
+        let list = FilterParser.parse("""
+        /ads^
+        /ads^$script
+        -ads-
+        """)
+        XCTAssertGreaterThanOrEqual(list.network.count, 2)
+        let matcher = FilterMatcher(filters: list.network)
+        XCTAssertTrue(matcher.shouldBlock(URL(string: "https://x.test/ads/1.png")!, pageHost: "a.test", type: .image))
+        XCTAssertFalse(matcher.shouldBlock(URL(string: "https://x.test/adsl/1.png")!, pageHost: "a.test", type: .image))
+    }
+
     func testFourLetterPieces() {
         XCTAssertEqual(FilterMatcher.grams(of: "abc"), [])
         XCTAssertEqual(FilterMatcher.grams(of: "abcdab").count, 3)

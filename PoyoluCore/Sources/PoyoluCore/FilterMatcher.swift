@@ -43,7 +43,7 @@ public final class FilterMatcher: @unchecked Sendable {
             let bytes = Array(token.utf8)
             var best: UInt32 = FilterMatcher.gram(bytes, at: 0)
             var bestSize = byGram[best]?.count ?? 0
-            if bestSize > 0 {
+            if bestSize > 0, bytes.count > 4 {
                 for start in 1...(bytes.count - 4) {
                     let key = FilterMatcher.gram(bytes, at: start)
                     let size = byGram[key]?.count ?? 0
