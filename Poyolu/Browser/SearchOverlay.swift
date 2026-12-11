@@ -262,7 +262,6 @@ struct SearchOverlay: View {
         let found = hits
         if !found.isEmpty {
             section("Top hits", index: 0) {
-                GlassGroup(spacing: 0) {
                 VStack(spacing: 6) {
                     ForEach(found) { hit in
                         Button {
@@ -279,7 +278,6 @@ struct SearchOverlay: View {
                         .buttonStyle(SinkButtonStyle())
                         .transition(.condense)
                     }
-                }
                 }
             }
         }

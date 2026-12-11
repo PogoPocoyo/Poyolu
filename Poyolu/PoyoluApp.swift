@@ -11,6 +11,7 @@ struct PoyoluApp: App {
 
     init() {
         PerformanceLog.shared.mark(.appInit)
+        CrashReporter.shared.start()
         // Compile the drifting background's shaders while the rest starts up.
         DriftGPU.prewarm()
         let sync = SyncModel()

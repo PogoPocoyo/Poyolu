@@ -302,6 +302,7 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     nonisolated func draw(in view: MTKView) {
+        guard Thread.isMainThread else { return }
         MainActor.assumeIsolated { render(in: view) }
     }
 

@@ -184,8 +184,6 @@ struct TabSwitcherView: View {
     private func grid(_ tabs: [TabRecord]) -> some View {
         let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
         return ScrollView {
-            // One glass container for all the cards renders their glass together.
-            GlassGroup(spacing: 0) {
             LazyVGrid(columns: columns, spacing: 16) {
                 ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
                     GridTabCard(tab: tab, webTab: model.webTab(for: tab.id),
@@ -197,7 +195,6 @@ struct TabSwitcherView: View {
                         .transition(.condense)
                         .contextMenu { cardMenu(tab) }
                 }
-            }
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)

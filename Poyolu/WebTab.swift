@@ -212,28 +212,28 @@ final class WebTab: NSObject, Identifiable {
         // WebKit posts these KVO changes on the main thread.
         observations = [
             webView.observe(\.title, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: true) }
+                onMain { self?.syncFromWebView(pageChanged: true) }
             },
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: true) }
+                onMain { self?.syncFromWebView(pageChanged: true) }
             },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+                onMain { self?.syncFromWebView(pageChanged: false) }
             },
             webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+                onMain { self?.syncFromWebView(pageChanged: false) }
             },
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+                onMain { self?.syncFromWebView(pageChanged: false) }
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.syncFromWebView(pageChanged: false) }
+                onMain { self?.syncFromWebView(pageChanged: false) }
             },
             webView.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateSiteColor() }
+                onMain { self?.updateSiteColor() }
             },
             webView.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.updateSiteColor() }
+                onMain { self?.updateSiteColor() }
             },
         ]
     }
@@ -596,4 +596,15 @@ struct ReaderArticle: Codable, Equatable {
     var siteName: String?
     var html: String
     var text: String
+}
+
+/// Runs WebKit's KVO callbacks on the main actor. They normally arrive on
+/// the main thread; if one ever doesn't, it's queued there instead of
+/// stopping the app (MainActor.assumeIsolated traps off the main thread).
+func onMain(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+        MainActor.assumeIsolated { work() }
+    } else {
+        DispatchQueue.main.async { work() }
+    }
 }

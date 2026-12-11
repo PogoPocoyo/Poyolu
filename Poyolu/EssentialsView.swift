@@ -105,12 +105,8 @@ struct EssentialsView: View {
                 .foregroundStyle(Theme.inkSecondary)
                 .lineLimit(1)
             Spacer()
-            GlassGroup(spacing: 0) {
-                HStack(spacing: 10) {
-                    glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
-                    glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
-                }
-            }
+            glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 40) { model.isShowingSyncedTabs = true }
+            glassIconButton("gearshape", "Settings", size: 40) { model.isShowingSettings = true }
         }
         .padding(.horizontal, 24)
         .padding(.top, 6)
@@ -211,12 +207,9 @@ struct EssentialsView: View {
                 .padding(.horizontal, 24)
             } else {
                 ScrollView(.horizontal) {
-                    // One glass container renders all the tiles' glass together.
-                    GlassGroup(spacing: 0) {
-                        HStack(alignment: .top, spacing: 18) {
-                            ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
-                                tile(pin, index: index)
-                            }
+                    HStack(alignment: .top, spacing: 18) {
+                        ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
+                            tile(pin, index: index)
                         }
                     }
                     .padding(.horizontal, 24)

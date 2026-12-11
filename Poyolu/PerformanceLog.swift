@@ -92,6 +92,22 @@ struct PerformanceView: View {
                 Text("Measured from the moment iOS started Poyolu. \"From cache\" means the content blocker reused the rules it compiled last time instead of compiling them again.")
             }
             Section {
+                let reports = CrashReporter.reports()
+                if reports.isEmpty {
+                    Text("No crash reports").foregroundStyle(.secondary)
+                } else {
+                    ForEach(reports, id: \.self) { url in
+                        ShareLink(item: url) {
+                            Label(url.lastPathComponent, systemImage: "ladybug")
+                        }
+                    }
+                }
+            } header: {
+                Text("Crash Reports")
+            } footer: {
+                Text("iOS delivers a crash's report the next time Poyolu opens. Share it to show exactly where the crash happened.")
+            }
+            Section {
                 if log.pageLoads.isEmpty {
                     Text("No pages loaded yet").foregroundStyle(.secondary)
                 } else {
