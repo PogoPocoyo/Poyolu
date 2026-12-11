@@ -266,8 +266,12 @@ struct BrowserView: View {
     /// Room under the page for the island, so the end of a page scrolls clear.
     private var bottomInset: CGFloat {
         if barOnTop { return 0 }
-        if barCollapsed { return 40 }
-        return model.toolbar.layout == .twoRow && !isLandscapePhone ? 110 : 66
+        if barCollapsed { return 44 }
+        switch model.toolbar.layout {
+        case .floating: return isLandscapePhone ? 66 : 74
+        case .twoRow: return isLandscapePhone ? 66 : 110
+        case .oneRow: return 66
+        }
     }
 
     // MARK: - Bar gestures (as in Safari)
@@ -300,7 +304,7 @@ struct BrowserView: View {
     /// The page turns away, the next tab turns in from the other side.
     private func turnPage(forward: Bool) {
         let away = forward ? -pageWidth : pageWidth
-        withAnimation(.easeIn(duration: reduceMotion ? 0.05 : 0.17)) {
+        withAnimation(reduceMotion ? .easeIn(duration: 0.05) : .poyoluFling) {
             swipeOffset = away
         } completion: {
             model.cycleTabs(by: forward ? 1 : -1)
@@ -352,7 +356,7 @@ private struct SiteColorBackdrop: View {
         if tinted {
             PageObserver(webTab: model.selectedWebTab, record: model.selectedTab) { page in
                 Color(uiColor: page.siteColor ?? .systemBackground)
-                    .animation(.easeInOut(duration: 0.45), value: page.siteColor)
+                    .animation(.poyoluFade, value: page.siteColor)
             }
         } else {
             Color(.systemBackground)

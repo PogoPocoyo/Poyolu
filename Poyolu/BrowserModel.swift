@@ -457,6 +457,19 @@ final class BrowserModel {
         saveEssentials()
     }
 
+    /// Pins or unpins any page (from the start page's cards).
+    func togglePin(url: URL, title: String) {
+        guard AddressResolver.isStorableWebURL(url) else { return }
+        if let pin = essentials.pin(for: url) {
+            essentials.remove(pin.id)
+            showToast("Removed from Essentials")
+        } else {
+            _ = try? essentials.add(url: url, title: title)
+            showToast("Pinned to Essentials")
+        }
+        saveEssentials()
+    }
+
     func open(_ pin: Pin) {
         load(pin.url)
     }
@@ -580,6 +593,8 @@ final class BrowserModel {
     func clearHistory(since date: Date?) {
         if let date { history.clear(since: date) } else { history.clearAll() }
         scheduleHistorySave()
+        // Pages' saved pictures go with the history that led to them.
+        LeadImages.shared.removeAll()
     }
 
     /// Forget This Site: removes its history (subdomains included), its

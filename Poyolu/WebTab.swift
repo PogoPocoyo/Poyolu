@@ -484,6 +484,21 @@ extension WebTab: WKNavigationDelegate {
         updateSiteColor()
         host?.webTabDidFinishLoad(self)
         scheduleSnapshot(after: 0.6)
+        findLeadImage()
+    }
+
+    /// Asks the page for the picture it offers for sharing, and saves it for
+    /// the start page and tab cards. Never in Private tabs.
+    private func findLeadImage() {
+        guard mode == .normal, tabID != nil, let page = webView.url,
+              let scheme = page.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              LeadImages.shared.isEnabled, !LeadImages.shared.hasImage(for: page) else { return }
+        webView.evaluateJavaScript(LeadImages.findScript, in: nil, in: .defaultClient) { result in
+            guard case .success(let value) = result, let string = value as? String,
+                  let imageURL = URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: page)?
+                    .absoluteURL else { return }
+            Task { @MainActor in LeadImages.shared.fetch(imageURL, for: page) }
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

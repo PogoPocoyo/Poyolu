@@ -179,6 +179,7 @@ private struct IslandBody: View {
     let collapsed: Bool
     let oneRowOnly: Bool
     let expand: () -> Void
+    @Namespace private var glassSpace
 
     private var config: ToolbarConfig { model.toolbar }
     private var look: IslandLook {
@@ -187,7 +188,9 @@ private struct IslandBody: View {
 
     var body: some View {
         Group {
-            if collapsed {
+            if config.layout == .floating {
+                floating.transition(.condense)
+            } else if collapsed {
                 mini.transition(.condense)
             } else if config.layout == .twoRow && !oneRowOnly {
                 twoRow.transition(.move(edge: .bottom).combined(with: .opacity))
@@ -197,10 +200,83 @@ private struct IslandBody: View {
         }
         .foregroundStyle(look.ink)
         .animation(.poyoluMorph, value: config)
-        .animation(.easeInOut(duration: 0.45), value: page.siteColor)
+        .animation(.poyoluFade, value: page.siteColor)
     }
 
     // MARK: Layouts
+
+    /// Each control is its own piece of Liquid Glass floating over the page:
+    /// round buttons either side of the address pill. They sit in one glass
+    /// container, so while scrolling down they melt together into the small
+    /// site pill, and pull apart again when it's tapped.
+    private var floating: some View {
+        let kinds = config.kinds(.island)
+        return GlassGroup(spacing: 18) {
+            HStack(spacing: 8) {
+                if collapsed {
+                    floatingMini
+                        .glassID(ToolbarItemKind.pill.rawValue, in: glassSpace)
+                } else {
+                    ForEach(kinds) { kind in
+                        floatingPiece(kind)
+                            .glassID(kind.rawValue, in: glassSpace)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder private func floatingPiece(_ kind: ToolbarItemKind) -> some View {
+        if kind == .pill {
+            AddressPill(page: page, look: look, showsReader: false, compact: true, bare: true)
+                .frame(height: Self.pieceSize)
+                .glassSurface(Capsule(), tint: look.tint, dark: look.dark, clear: look.clear)
+                .overlay {
+                    if let webTab = page.webTab { LoadingHalo(webTab: webTab) }
+                }
+        } else {
+            Group {
+                if kind == .tabs {
+                    TabsCountButton()
+                } else {
+                    control(kind)
+                }
+            }
+            .frame(width: Self.pieceSize, height: Self.pieceSize)
+            .contentShape(Circle())
+            .glassSurface(Circle(), tint: look.tint, dark: look.dark, clear: look.clear)
+        }
+    }
+
+    /// The floating pieces' height: a little larger than the 44-point touch
+    /// target, like the round buttons of Apple's own apps.
+    static let pieceSize: CGFloat = 52
+
+    private var floatingMini: some View {
+        Button(action: expand) {
+            HStack(spacing: 5) {
+                if model.selectedMode == .private {
+                    Image(systemName: "eyeglasses")
+                } else if page.url?.scheme == "https" {
+                    Image(systemName: "lock.fill").scaledFont(9, weight: .semibold, relativeTo: .caption2)
+                }
+                Text(page.url == nil ? "Start" : page.host)
+                    .lineLimit(1)
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 18)
+            .frame(height: 36)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SinkButtonStyle())
+        .glassSurface(Capsule(), tint: look.tint, dark: look.dark, clear: look.clear)
+        // Drawn at 36 points, tappable at 44.
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .padding(.vertical, -4)
+        .accessibilityLabel("Show toolbar")
+    }
 
     private var twoRow: some View {
         let others = config.kinds(.island).filter { $0 != .pill }
@@ -376,6 +452,9 @@ private struct AddressPill: View {
     let look: IslandLook
     var showsReader: Bool
     var compact = false
+    /// On its own piece of glass: no inner fill, and the loading light runs
+    /// round the glass instead.
+    var bare = false
 
     private var isPrivate: Bool { model.selectedMode == .private }
     private var hasPage: Bool { page.url != nil }
@@ -434,9 +513,10 @@ private struct AddressPill: View {
         .padding(.horizontal, 2)
         .frame(minWidth: compact ? 120 : nil)
         .frame(maxWidth: .infinity)
-        .background(Capsule().fill(look.ink.opacity(0.09)))
+        .padding(.horizontal, bare ? 6 : 0)
+        .background(Capsule().fill(look.ink.opacity(bare ? 0 : 0.09)))
         .overlay {
-            if let webTab = page.webTab { LoadingHalo(webTab: webTab) }
+            if !bare, let webTab = page.webTab { LoadingHalo(webTab: webTab) }
         }
         .animation(.poyoluMorph, value: hasPage)
         .contextMenu {

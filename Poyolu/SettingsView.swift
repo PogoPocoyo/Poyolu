@@ -15,10 +15,17 @@ struct SettingsView: View {
     @State private var pendingImport: PendingImport?
     @State private var message: SettingsMessage?
     @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
+    @AppStorage(LeadImages.enabledKey) private var pagePictures = true
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    profileHeader
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+
                 Section {
                     Picker("On Launch", selection: launchBehavior) {
                         ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
@@ -39,10 +46,14 @@ struct SettingsView: View {
                             Text(option.title).tag(option.rawValue)
                         }
                     }
+                    Toggle("Page Pictures", isOn: $pagePictures)
+                        .onChange(of: pagePictures) { _, on in
+                            if !on { LeadImages.shared.removeAll() }
+                        }
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted.")
+                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted. Page Pictures saves the photo a page offers for sharing, while you're on it, to show on the start page and your tabs. Private tabs never save one, and clearing history removes them.")
                 }
 
                 Section("Search") {
@@ -156,7 +167,33 @@ struct SettingsView: View {
             .alert(item: $message) { message in
                 Alert(title: Text(message.title), message: Text(message.text))
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.canvas.ignoresSafeArea())
         }
+        .preferredColorScheme(.dark)
+    }
+
+    /// Big and bold at the top, like a profile: who Poyolu syncs as.
+    private var profileHeader: some View {
+        let initial = sync.isSignedIn ? (sync.email?.first.map { String($0).uppercased() } ?? "P") : "P"
+        return VStack(spacing: 8) {
+            Text(initial)
+                .font(.system(size: 36, weight: .heavy))
+                .foregroundStyle(Theme.canvas)
+                .frame(width: 88, height: 88)
+                .background(Circle().fill(Theme.sand))
+                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 4).padding(-4))
+                .accessibilityHidden(true)
+            Text(sync.isSignedIn ? (sync.email ?? "Signed In") : "Poyolu")
+                .scaledFont(28, weight: .heavy, relativeTo: .title)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(sync.isSignedIn ? "Mozilla account · syncing with Zen" : "Not signed in to sync")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
     }
 
     private var launchBehavior: Binding<LaunchBehavior> {
