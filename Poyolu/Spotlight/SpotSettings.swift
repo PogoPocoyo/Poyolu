@@ -5,7 +5,7 @@ import UIKit
 
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
-    case root, custom, toolbar, engine, privacy, passwords, sync, advanced
+    case root, custom, toolbar, engine, privacy, passwords, sync, advanced, tabs, websites
 }
 
 /// Settings as one full page, laid out as in the Spotlight mockup: a
@@ -47,6 +47,10 @@ struct SettingsView: View {
             EnginePane(back: back)
         case .privacy:
             PrivacyPane(back: back)
+        case .tabs:
+            TabsPane(back: back)
+        case .websites:
+            WebsitesPane(back: back)
         case .passwords:
             PasswordsSettingsView()
                 .environment(model).environment(sync).environment(passwords)
@@ -154,6 +158,12 @@ private struct SettingsRootPane: View {
             }
             Color.clear.frame(height: 14)
             SpotGroup {
+                SpotLinkRow(title: "Tabs", value: model.archiveAfter == .never ? "Keep open"
+                            : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
+                SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
+            }
+            Color.clear.frame(height: 14)
+            SpotGroup {
                 SpotLinkRow(title: "Sync", value: sync.isSignedIn ? (sync.email ?? "On") : "Off") { open(.sync) }
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
             }
@@ -161,6 +171,15 @@ private struct SettingsRootPane: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.vertical, 22)
+        }
+    }
+
+    private var websitesSummary: String {
+        switch (model.darkPagesEverywhere, model.httpsOnly) {
+        case (true, true): "Dark, HTTPS only"
+        case (true, false): "Dark pages"
+        case (false, true): "HTTPS only"
+        case (false, false): "Default"
         }
     }
 
@@ -247,6 +266,104 @@ private struct EnginePane: View {
                     .accessibilityAddTraits(model.settings.searchEngine == engine ? .isSelected : [])
                 }
             }
+        }
+    }
+}
+
+// MARK: - Tabs
+
+/// Archive untouched tabs after a while (per Space), and the archive.
+private struct TabsPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        SpotPane(title: "Tabs", back: back) {
+            SpotLabel("Archive tabs")
+            SpotGroup {
+                ForEach(BrowserModel.ArchiveAfter.allCases) { option in
+                    Button {
+                        model.archiveAfter = option
+                    } label: {
+                        SpotRow(title: option.title) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(model.archiveAfter == option ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.archiveAfter == option ? .isSelected : [])
+                }
+            }
+            Text("Tabs you haven't looked at for this long move to their Space's archive. Pinned tabs, the current tab and Private tabs stay.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            ForEach(model.spaces.spaces) { space in
+                let archived = model.archived(in: space.id)
+                if !archived.isEmpty {
+                    SpotLabel("Archived in \(space.name)")
+                    SpotGroup {
+                        ForEach(archived.prefix(50)) { item in
+                            Button {
+                                model.restoreArchived(item)
+                                withAnimation(Spot.motion) { model.isShowingSettings = false }
+                            } label: {
+                                SpotRow(title: item.title.isEmpty ? AddressResolver.displayHost(for: item.url) : item.title,
+                                        subtitle: AddressResolver.displayHost(for: item.url)) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.5))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { model.deleteArchived(item) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                        Button {
+                            model.clearArchive(in: space.id)
+                        } label: {
+                            Text("Clear Archive")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.38))
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Websites
+
+private struct WebsitesPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        SpotPane(title: "Websites", back: back) {
+            Color.clear.frame(height: 18)
+            SpotGroup {
+                SpotToggleRow(title: "Dark pages",
+                              subtitle: "Darken sites that have no dark look of their own",
+                              isOn: model.darkPagesEverywhere) { on in model.darkPagesEverywhere = on }
+                SpotToggleRow(title: "HTTPS-only mode",
+                              subtitle: "Use secure connections, and ask before an insecure site",
+                              isOn: model.httpsOnly) { on in model.httpsOnly = on }
+            }
+            Text("Turn Dark Page off (or on) for one site from This Site in a page's ··· menu.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
         }
     }
 }

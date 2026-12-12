@@ -43,11 +43,11 @@ final class BookmarkStore {
 
     var isEmpty: Bool { bookmarks.isEmpty && folders.isEmpty }
 
-    func folders(in spaceID: UUID) -> [Folder] {
+    func folderList(in spaceID: UUID) -> [Folder] {
         folders.filter { $0.spaceID == spaceID }
     }
 
-    func bookmarks(in spaceID: UUID, folder: UUID?) -> [Bookmark] {
+    func items(in spaceID: UUID, folder: UUID?) -> [Bookmark] {
         bookmarks.filter { $0.spaceID == spaceID && $0.folderID == folder }
     }
 

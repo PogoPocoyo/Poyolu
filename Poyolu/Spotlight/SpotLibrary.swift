@@ -86,6 +86,19 @@ struct LibraryView: View {
             if historyEntries.isEmpty {
                 empty("No history yet", "Pages you visit in normal tabs show up here.")
             } else {
+                if !model.recentlyClosed.isEmpty {
+                    SpotGroup {
+                        ForEach(model.recentlyClosed.prefix(5)) { closed in
+                            row(title: closed.title.isEmpty ? AddressResolver.displayHost(for: closed.url) : closed.title,
+                                subtitle: AddressResolver.displayHost(for: closed.url), meta: "Closed",
+                                symbol: "arrow.uturn.backward", color: spotSiteColor(closed.url)) {
+                                withAnimation(Spot.motion) { model.isShowingLibrary = false }
+                                model.reopen(closed)
+                            }
+                        }
+                    }
+                    SpotLabel("Earlier")
+                }
                 SpotGroup {
                     ForEach(historyEntries) { entry in
                         row(title: entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title,
@@ -218,8 +231,8 @@ private struct BookmarksSection: View {
                 .buttonStyle(.plain)
                 Text(folder.name).font(.system(size: 22, weight: .bold)).padding(.bottom, 8)
             }
-            let folders = folderID == nil ? store.folders(in: space) : []
-            let items = store.bookmarks(in: space, folder: folderID)
+            let folders = folderID == nil ? store.folderList(in: space) : []
+            let items = store.items(in: space, folder: folderID)
             if folders.isEmpty && items.isEmpty {
                 VStack(spacing: 6) {
                     Text(folderID == nil ? "No bookmarks in this Space" : "This folder is empty")
@@ -343,7 +356,7 @@ private struct BookmarksSection: View {
             } label: { Label("Rename", systemImage: "pencil") }
             Menu {
                 Button("Not in a Folder") { store.move(bookmark.id, to: nil, spaceID: bookmark.spaceID) }
-                ForEach(store.folders(in: bookmark.spaceID)) { folder in
+                ForEach(store.folderList(in: bookmark.spaceID)) { folder in
                     Button(folder.name) { store.move(bookmark.id, to: folder.id, spaceID: folder.spaceID) }
                 }
             } label: { Label("Move to Folder", systemImage: "folder") }

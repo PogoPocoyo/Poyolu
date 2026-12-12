@@ -55,6 +55,16 @@ struct BrowserView: View {
         } message: { _ in
             Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
         }
+        // HTTPS-only: the site has no working secure version.
+        .alert("Not Secure",
+               isPresented: Binding(get: { model.insecurePrompt != nil },
+                                    set: { if !$0 { model.insecurePrompt = nil } }),
+               presenting: model.insecurePrompt) { prompt in
+            Button("Continue to Site", role: .destructive) { model.continueInsecure(prompt) }
+            Button("Go Back", role: .cancel) { model.insecurePrompt = nil }
+        } message: { prompt in
+            Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
+        }
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()

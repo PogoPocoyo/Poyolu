@@ -24,6 +24,13 @@ protocol WebTabHost: AnyObject {
     func webTab(_ tab: WebTab, linkAction action: LinkAction, url: URL)
     /// The link menu closed (its preview can go unless it was kept).
     func webTabLinkMenuEnded(_ tab: WebTab)
+    /// Settings: darken every site that has no dark look of its own.
+    var darkPagesEverywhere: Bool { get }
+    /// Settings: HTTPS-only mode.
+    var httpsOnly: Bool { get }
+    /// HTTPS-only: a site couldn't be reached securely; ask before its
+    /// insecure version.
+    func webTab(_ tab: WebTab, couldNotUpgrade insecureURL: URL)
     func webTab(_ tab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool)
     func webTab(_ tab: WebTab, wantsNewTabWith request: URLRequest)
     func webTab(_ tab: WebTab, needsStore storeID: UUID?, toLoad url: URL)
@@ -88,6 +95,8 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var pageShotTask: Task<Void, Never>?
     @ObservationIgnored private var pinchArmed = false
+    /// HTTPS-only: the plain-HTTP address now being tried securely.
+    @ObservationIgnored private var upgradedFrom: URL?
     @ObservationIgnored private var pageZoomPaused = false
     private let refreshControl = UIRefreshControl()
     /// Pinch in on the page to see all tabs (see init).
@@ -346,8 +355,8 @@ final class WebTab: NSObject, Identifiable {
     func applySitePreferences(reloadForDesktopChange: Bool) {
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
         webView.pageZoom = prefs.zoom ?? 1.0
-        let dark = prefs.darkMode ?? false
-        webView.evaluateJavaScript(PageScripts.setDarkMode(dark), completionHandler: nil)
+        let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
+        webView.evaluateJavaScript(PageScripts.setDarkMode(dark, auto: prefs.darkMode == nil), completionHandler: nil)
         prepareScripts(for: url)
         if reloadForDesktopChange {
             applyDesktopMode(for: url)
@@ -403,8 +412,11 @@ final class WebTab: NSObject, Identifiable {
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
-        if prefs.darkMode == true {
-            controller.addUserScript(WKUserScript(source: PageScripts.setDarkMode(true), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // Dark Page: on for this site, or for every site without a dark
+        // look of its own (Settings), unless switched off for this site.
+        if prefs.darkMode ?? (host?.darkPagesEverywhere ?? false) {
+            controller.addUserScript(WKUserScript(source: PageScripts.setDarkMode(true, auto: prefs.darkMode == nil),
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         if let scriptlets = host?.scriptletSource(for: url) {
             controller.addUserScript(WKUserScript(source: scriptlets, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -468,6 +480,24 @@ extension WebTab: WKNavigationDelegate {
 
         guard isMainFrame, ["http", "https"].contains(destination.scheme?.lowercased() ?? "") else {
             return (.allow, preferences)
+        }
+
+        // HTTPS-only: go to the secure version of a plain-HTTP address
+        // first; if that fails, the person is asked before the insecure one.
+        if host?.httpsOnly == true, let secure = HTTPSOnly.upgrade(destination) {
+            // The secure version sent us straight back to plain HTTP: it
+            // has none that works. Ask instead of going round in circles.
+            if let previous = upgradedFrom, previous.host == destination.host {
+                upgradedFrom = nil
+                host?.webTab(self, couldNotUpgrade: destination)
+                return (.cancel, preferences)
+            }
+            upgradedFrom = destination
+            webView.load(URLRequest(url: secure))
+            return (.cancel, preferences)
+        }
+        if destination.scheme?.lowercased() == "https", upgradedFrom?.host != destination.host {
+            upgradedFrom = nil
         }
 
         // Block scripts that bounce a loaded page to another site on their own.
@@ -545,6 +575,7 @@ extension WebTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageFinishedLoading = true
+        upgradedFrom = nil
         if let start = navigationStart, tabID != nil {
             PerformanceLog.shared.recordPageLoad(host: AddressResolver.displayHost(for: webView.url),
                                                  seconds: CACurrentMediaTime() - start)
@@ -588,6 +619,10 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         pageFinishedLoading = webView.url != nil
         endRefreshing()
+        if let insecure = upgradedFrom, HTTPSOnly.isSecureConnectionFailure(error) {
+            upgradedFrom = nil
+            host?.webTab(self, couldNotUpgrade: insecure)
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -821,5 +856,41 @@ enum LinkDestination {
             }
         }
         return url
+    }
+}
+
+/// HTTPS-only mode: which addresses to try securely, and which failures
+/// mean a site has no working secure version.
+enum HTTPSOnly {
+    /// Plain-HTTP hosts the person chose to open anyway (this launch only).
+    @MainActor static var allowedInsecureHosts = Set<String>()
+
+    /// The https version of an http address, or nil to load it as it is
+    /// (already secure, allowed, or a local address).
+    @MainActor static func upgrade(_ url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "http", let host = url.host?.lowercased(),
+              !allowedInsecureHosts.contains(host), !isLocal(host),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.scheme = "https"
+        if components.port == 80 { components.port = nil }
+        return components.url
+    }
+
+    static func isLocal(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") || !host.contains(".") { return true }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 10 || parts[0] == 127 || (parts[0] == 192 && parts[1] == 168)
+            || (parts[0] == 172 && (16...31).contains(parts[1])) || (parts[0] == 169 && parts[1] == 254)
+    }
+
+    static func isSecureConnectionFailure(_ error: Error) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSURLErrorDomain else { return false }
+        return [NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate,
+                NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
+                NSURLErrorServerCertificateNotYetValid, NSURLErrorClientCertificateRejected,
+                NSURLErrorCannotConnectToHost, NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost,
+                NSURLErrorCannotFindHost, NSURLErrorBadServerResponse].contains(error.code)
     }
 }

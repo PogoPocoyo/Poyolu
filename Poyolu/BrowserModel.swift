@@ -280,6 +280,36 @@ final class BrowserModel {
 
     // MARK: - Tab archive
 
+    // MARK: - Website settings (Settings › Websites)
+
+    /// Darken every site that has no dark look of its own.
+    var darkPagesEverywhere: Bool = UserDefaults.standard.bool(forKey: "poyolu.darkPages") {
+        didSet {
+            UserDefaults.standard.set(darkPagesEverywhere, forKey: "poyolu.darkPages")
+            for webTab in webTabs.values { webTab.applySitePreferences(reloadForDesktopChange: false) }
+        }
+    }
+
+    /// Always try the secure (https) version of a site first.
+    var httpsOnly: Bool = UserDefaults.standard.bool(forKey: "poyolu.httpsOnly") {
+        didSet { UserDefaults.standard.set(httpsOnly, forKey: "poyolu.httpsOnly") }
+    }
+
+    /// HTTPS-only couldn't reach a site securely: asks before the insecure page.
+    struct InsecurePrompt: Identifiable {
+        let id = UUID()
+        let url: URL
+        weak var tab: WebTab?
+    }
+
+    var insecurePrompt: InsecurePrompt?
+
+    func continueInsecure(_ prompt: InsecurePrompt) {
+        if let host = prompt.url.host?.lowercased() { HTTPSOnly.allowedInsecureHosts.insert(host) }
+        prompt.tab?.load(prompt.url)
+        insecurePrompt = nil
+    }
+
     /// Settings › Tabs: after how long an untouched tab moves to its
     /// Space's archive.
     enum ArchiveAfter: String, CaseIterable, Identifiable {
@@ -359,7 +389,7 @@ final class BrowserModel {
     }
 
     /// The archive of one Space.
-    func archivedTabs(in spaceID: UUID) -> [ArchivedTab] {
+    func archived(in spaceID: UUID) -> [ArchivedTab] {
         archivedTabs.filter { $0.spaceID == spaceID }
     }
 
@@ -625,15 +655,27 @@ final class BrowserModel {
     // MARK: Recently closed, pinned and reordered tabs
 
     /// A closed normal tab that can be opened again.
-    struct ClosedTab: Identifiable, Equatable {
-        let id = UUID()
-        let url: URL
-        let title: String
-        let spaceID: UUID
+    struct ClosedTab: Identifiable, Equatable, Codable {
+        var id = UUID()
+        var url: URL
+        var title: String
+        var spaceID: UUID
     }
 
-    /// Recently closed normal tabs, newest first (this session only).
-    private(set) var recentlyClosed: [ClosedTab] = []
+    /// Recently closed normal tabs, newest first. Kept across launches
+    /// (normal tabs only; Private ones are never remembered).
+    private(set) var recentlyClosed: [ClosedTab] = BrowserModel.loadRecentlyClosed() {
+        didSet {
+            if let data = try? JSONEncoder().encode(recentlyClosed) {
+                UserDefaults.standard.set(data, forKey: "poyolu.recentlyClosed.v1")
+            }
+        }
+    }
+
+    private static func loadRecentlyClosed() -> [ClosedTab] {
+        guard let data = UserDefaults.standard.data(forKey: "poyolu.recentlyClosed.v1") else { return [] }
+        return (try? JSONDecoder().decode([ClosedTab].self, from: data)) ?? []
+    }
 
     /// Opens a closed tab again, in its own tab group.
     func reopen(_ closed: ClosedTab) {
@@ -840,8 +882,15 @@ final class BrowserModel {
 
     var selectedSite: String? { SiteKey.site(for: selectedTab?.url) }
 
+    /// Whether Dark Page is on for the current site (its own choice, or
+    /// Settings' Dark Pages for every site).
+    var isDarkPageOnForSelectedSite: Bool {
+        selectedSitePreferences.darkMode ?? darkPagesEverywhere
+    }
+
     func toggleDarkMode() {
-        updateSitePreference { $0.darkMode = !($0.darkMode ?? false) }
+        let on = isDarkPageOnForSelectedSite
+        updateSitePreference { $0.darkMode = !on }
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
     }
 
@@ -1226,6 +1275,10 @@ extension BrowserModel: WebTabHost {
             UIPasteboard.general.url = url
             showToast("Link copied")
         }
+    }
+
+    func webTab(_ webTab: WebTab, couldNotUpgrade insecureURL: URL) {
+        insecurePrompt = InsecurePrompt(url: insecureURL, tab: webTab)
     }
 
     func webTabLinkMenuEnded(_ webTab: WebTab) {

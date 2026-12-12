@@ -224,6 +224,10 @@ struct SpotPageMenu: View {
                 if model.settings.contentBlocking { model.toggleBlockingForSelectedSite() }
             }
             divider
+            toggleRow("Dark Page", symbol: "moon", on: model.isDarkPageOnForSelectedSite) {
+                model.toggleDarkMode()
+            }
+            divider
             toggleRow("Desktop Site", symbol: "desktopcomputer", on: model.selectedSitePreferences.desktopSite ?? false) {
                 model.toggleDesktopSite()
             }
