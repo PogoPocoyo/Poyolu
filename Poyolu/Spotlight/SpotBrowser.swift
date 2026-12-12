@@ -46,6 +46,10 @@ struct SpotBrowser: View {
     @State private var cardFrames: [UUID: CGRect] = [:]
     @State private var transition: PageTransition = .fade
     @State private var stripIn = true
+    /// True once the page has landed in its card in the tab grid; until
+    /// then the page itself is the card.
+    @State private var pageLanded = false
+    @State private var landingTask: Task<Void, Never>?
     @FocusState private var fieldFocused: Bool
 
     // MARK: State
@@ -75,9 +79,9 @@ struct SpotBrowser: View {
                 pageBackdrop
                 homeLayer
                 SpotOverview(size: size, insets: insets, cardFrames: $cardFrames,
+                             hiddenCard: pageLanded ? nil : model.tabs.selectedID,
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
                     .opacity(mode == .tabs ? 1 : 0)
-                    .scaleEffect(mode == .tabs ? 1 : 1.05)
                     .allowsHitTesting(mode == .tabs)
                     .accessibilityHidden(mode != .tabs)
                 pageLayer
@@ -124,6 +128,18 @@ struct SpotBrowser: View {
         .onChange(of: mode) { old, new in
             if new == .home && old != .search { replayStrip() }
             if new != .home { revealed = false }
+            landingTask?.cancel()
+            if new == .tabs {
+                landingTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(520))
+                    guard !Task.isCancelled, mode == .tabs else { return }
+                    var instant = Transaction()
+                    instant.disablesAnimations = true
+                    withTransaction(instant) { pageLanded = true }
+                }
+            } else if pageLanded {
+                unland()
+            }
         }
         .background {
             if let webTab = model.selectedWebTab {
@@ -284,20 +300,33 @@ struct SpotBrowser: View {
     // MARK: Navigation
 
     /// A tab card was tapped: the page grows out of it.
+    /// The page takes over from its card again, at once, before it grows.
+    private func unland() {
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { pageLanded = false }
+    }
+
+    /// A tab card was tapped: its page grows out of the card. A different
+    /// tab is switched to first, unseen, so the page starts from its own card.
     private func openFromCard(_ id: UUID, _ rect: CGRect) {
-        transition = .zoom(rect)
-        DispatchQueue.main.async {
-            withAnimation(Spot.motion) {
-                if id == model.tabs.selectedID {
-                    model.isShowingTabSwitcher = false
-                } else {
-                    model.select(id)
-                }
+        if id != model.tabs.selectedID {
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                transition = .fade
+                model.select(id)
+                model.isShowingTabSwitcher = true
             }
+        }
+        DispatchQueue.main.async {
+            unland()
+            withAnimation(Spot.motion) { model.isShowingTabSwitcher = false }
         }
     }
 
     private func closeOverview(_ section: TabSection) {
+        unland()
         withAnimation(Spot.motion) {
             switch section {
             case .privateTabs:
@@ -319,6 +348,7 @@ struct SpotBrowser: View {
     }
 
     private func newTabFromOverview(_ section: TabSection) {
+        unland()
         transition = .fade
         withAnimation(Spot.motion) {
             switch section {
@@ -486,12 +516,21 @@ struct SpotBrowser: View {
 
     // MARK: Page
 
+    /// The live page. Going to the tab grid it flies, still live, into its
+    /// own card (clipped to the card's shape) and only then hands over to
+    /// the card, so there is only ever one window on screen, as in Safari.
+    /// A pinch moves the same window, so letting go continues the motion.
     private var pageLayer: some View {
         let selectedID = model.tabs.selectedID
         let card = selectedID.flatMap { cardFrames[$0] } ?? defaultCardRect
-        let k = card.width / max(W, 1)
-        let anchor = zoomAnchor(for: card, scale: k)
+        let k = max(card.width / max(W, 1), 0.01)
         let pinch = mode == .page ? (model.selectedWebTab?.pinchScale ?? 1) : 1
+        let inTabs = mode == .tabs
+        let scale = inTabs ? k : pinch
+        let offset = inTabs
+            ? CGSize(width: card.minX, height: card.minY)
+            : CGSize(width: (1 - pinch) * W / 2, height: (1 - pinch) * H / 2)
+        let radius: CGFloat = inTabs ? 22 / k : (pinch < 1 ? 40 / max(pinch, 0.1) : 0)
         return ZStack {
             if let webTab = model.selectedWebTab {
                 WebViewHost(webView: webTab.webView, bottomInset: pageInset)
@@ -501,11 +540,13 @@ struct SpotBrowser: View {
             }
         }
         .frame(width: W, height: H)
-        .clipShape(RoundedRectangle(cornerRadius: mode == .tabs ? 22 / max(k, 0.1) : (pinch < 1 ? 44 : 0),
-                                    style: .continuous))
+        .frame(width: W, height: inTabs ? card.height / k : H, alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .shadow(color: .black.opacity(pinch < 1 ? 0.45 : 0), radius: 30, y: 16)
-        .scaleEffect(mode == .tabs ? k : pinch, anchor: mode == .tabs ? anchor : .center)
-        .opacity(mode == .tabs ? 0 : 1)
+        .scaleEffect(scale, anchor: .topLeading)
+        .offset(offset)
+        .frame(width: W, height: H, alignment: .topLeading)
+        .opacity(pageLanded ? 0 : 1)
         .animation(model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion,
                    value: pinch)
         .allowsHitTesting(mode == .page)
@@ -784,6 +825,9 @@ struct SpotBrowser: View {
         .simultaneousGesture(pillDrag, including: searching ? .subviews : .all)
         .position(x: rect.midX, y: rect.midY)
         .opacity(visible ? 1 : 0)
+        // Out of the way at once when the grid opens, so it never overlaps
+        // the grid's own bar.
+        .animation(.easeOut(duration: visible ? 0.3 : 0.1), value: visible)
         .allowsHitTesting(visible)
         .animation(Spot.pillMotion, value: rect)
         .accessibilityElement(children: searching ? .contain : .ignore)

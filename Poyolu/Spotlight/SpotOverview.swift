@@ -10,6 +10,9 @@ struct SpotOverview: View {
     let size: CGSize
     let insets: EdgeInsets
     @Binding var cardFrames: [UUID: CGRect]
+    /// The card the live page is flying into (or out of): drawn by the
+    /// page itself until it lands.
+    let hiddenCard: UUID?
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
@@ -139,6 +142,7 @@ struct SpotOverview: View {
                     .buttonStyle(SinkButtonStyle())
                     .accessibilityLabel("Close \(tab.displayTitle)")
                 }
+                .opacity(hiddenCard == tab.id ? 0 : 1)
             }
             .frame(width: width, height: width * 1.372)
             HStack(spacing: 6) {
