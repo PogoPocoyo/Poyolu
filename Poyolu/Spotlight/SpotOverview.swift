@@ -5,14 +5,16 @@ import SwiftUI
 /// with the title and site colour under each, over the dimmed background.
 /// Along the bottom: New Tab, the tab group menu and Done. Scroll up at the
 /// top to show the Settings gear.
-struct SpotOverview: View {
+struct SpotOverview: View, Equatable {
     @Environment(BrowserModel.self) private var model
     let size: CGSize
     let insets: EdgeInsets
-    @Binding var cardFrames: [UUID: CGRect]
+    let cardFrames: CardFrames
     /// The card the live page is flying into (or out of): drawn by the
     /// page itself until it lands.
     let hiddenCard: UUID?
+    /// Called when that card moves, so the flying page follows it.
+    let hiddenCardMoved: () -> Void
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
@@ -39,6 +41,14 @@ struct SpotOverview: View {
     @State private var menuTab: UUID?
     /// True while a lifted card is held; drops it however the touch ends.
     @GestureState private var holding = false
+
+    /// The main screen redraws on every frame of a pinch; the grid only
+    /// needs to when what it's given changes (the closures always point at
+    /// the same screen). What it reads from the model still updates it.
+    nonisolated static func == (lhs: SpotOverview, rhs: SpotOverview) -> Bool {
+        lhs.size == rhs.size && lhs.insets == rhs.insets && lhs.hiddenCard == rhs.hiddenCard
+            && lhs.cardFrames === rhs.cardFrames
+    }
 
     private var W: CGFloat { size.width }
     private var H: CGFloat { size.height }
@@ -113,6 +123,14 @@ struct SpotOverview: View {
             }
         }
         .onAppear { shown = currentSection }
+    }
+
+    /// Notes where a card is. Only the card the page is flying to makes
+    /// the main screen redraw.
+    private func record(_ frame: CGRect, for id: UUID) {
+        guard cardFrames[id] != frame else { return }
+        cardFrames[id] = frame
+        if id == hiddenCard { hiddenCardMoved() }
     }
 
     // MARK: Grid
@@ -196,8 +214,8 @@ struct SpotOverview: View {
                 }
                 .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
                 .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .onAppear { cardFrames[tab.id] = proxy.frame(in: .named("spot")) }
-                .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
+                .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
+                .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
                 .overlay(alignment: .topTrailing) {
                     Button {
                         closeTab(tab.id)
@@ -512,8 +530,8 @@ struct SpotOverview: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { open(tab.id, proxy.frame(in: .named("spot"))) }
-            .onAppear { cardFrames[tab.id] = proxy.frame(in: .named("spot")) }
-            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
+            .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
+            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
             .opacity(hiddenCard == tab.id ? 0 : 1)
         }
         .frame(height: 74)

@@ -49,13 +49,21 @@ struct SpotBrowser: View {
     @State private var searchFrom: SpotMode = .home
     @State private var pillDX: CGFloat = 0
     @State private var histPop = false
-    @State private var cardFrames: [UUID: CGRect] = [:]
     @State private var transition: PageTransition = .fade
     @State private var stripIn = true
     /// True once the page has landed in its card in the tab grid; until
     /// then the page itself is the card.
     @State private var pageLanded = false
     @State private var landingTask: Task<Void, Never>?
+    /// True once an opaque screen (the page, Settings, the Library) has
+    /// finished covering the background: its GPU drift and grain pause.
+    @State private var backdropCovered = false
+    @State private var coverTask: Task<Void, Never>?
+    /// The tab grid's card frames. Not observed: cards report their frames
+    /// on every frame of a scroll, which used to redraw this whole screen.
+    @State private var cardFrames = CardFrames()
+    /// Bumped when the card the page is flying to moves, so it retargets.
+    @State private var flyingCardMoves = 0
     @FocusState private var fieldFocused: Bool
 
     // MARK: State
@@ -78,15 +86,17 @@ struct SpotBrowser: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
-                StartBackdrop()
+                StartBackdrop(active: !backdropCovered)
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
                 pageBackdrop
                 homeLayer
-                SpotOverview(size: size, insets: insets, cardFrames: $cardFrames,
+                SpotOverview(size: size, insets: insets, cardFrames: cardFrames,
                              hiddenCard: pageLanded ? nil : model.tabs.selectedID,
+                             hiddenCardMoved: { flyingCardMoves += 1 },
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
+                    .equatable()
                     .opacity(mode == .tabs ? 1 : 0)
                     .allowsHitTesting(mode == .tabs)
                     .accessibilityHidden(mode != .tabs)
@@ -128,6 +138,7 @@ struct SpotBrowser: View {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { keyboard = 0 }
         }
         .onChange(of: model.isShowingSearch) { _, showing in searchChanged(showing) }
+        .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
         // A tick as the ··· menu opens and closes.
         .onChange(of: model.isShowingPageMenu) { _, _ in UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         .onChange(of: model.tabs.selectedID) { _, _ in
@@ -161,6 +172,29 @@ struct SpotBrowser: View {
         }
         .preferredColorScheme(.dark)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    /// Whether an opaque screen hides the whole background (the page
+    /// itself, search over the page, Settings or the Library).
+    private var backdropHidden: Bool {
+        let pinching = model.selectedWebTab?.isPinching == true
+        return (mode == .page && !pinching) || (mode == .search && searchFrom == .page)
+            || model.isShowingSettings || model.isShowingLibrary
+    }
+
+    /// Pauses the background once the covering screen has finished arriving,
+    /// and resumes it at once when it starts to leave.
+    private func coverBackdrop(_ hidden: Bool) {
+        coverTask?.cancel()
+        guard hidden else {
+            if backdropCovered { backdropCovered = false }
+            return
+        }
+        coverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, backdropHidden else { return }
+            backdropCovered = true
+        }
     }
 
     private var backgroundDim: Double {
@@ -506,7 +540,7 @@ struct SpotBrowser: View {
                 .offset(y: mode == .home ? 0 : -28)
                 .scaleEffect(mode == .home ? 1 : 0.96)
 
-            SpotTabStrip(tabs: stripTabs, open: { id, rect in
+            SpotTabStrip(tabs: stripTabs, active: mode == .home && hasStrip, open: { id, rect in
                 transition = .zoom(rect)
                 DispatchQueue.main.async { withAnimation(Spot.motion) { model.select(id) } }
             })
@@ -608,6 +642,7 @@ struct SpotBrowser: View {
     /// A pinch moves the same window, so letting go continues the motion.
     private var pageLayer: some View {
         let selectedID = model.tabs.selectedID
+        _ = flyingCardMoves
         let card = selectedID.flatMap { cardFrames[$0] } ?? defaultCardRect
         let k = max(card.width / max(W, 1), 0.01)
         let pinch = mode == .page ? (model.selectedWebTab?.pinchScale ?? 1) : 1
@@ -1137,6 +1172,8 @@ private struct SpotTabStrip: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tabs: [TabRecord]
+    /// False while the strip is hidden: its drift stops redrawing.
+    var active = true
     let open: (UUID, CGRect) -> Void
     @State private var dragging: UUID?
     @State private var dragY: CGFloat = 0
@@ -1149,7 +1186,7 @@ private struct SpotTabStrip: View {
         let loop = tabs.count >= 3
         let setWidth = CGFloat(tabs.count) * 114
         let duration = Double(tabs.count) * 7
-        TimelineView(.animation(paused: !loop || dragging != nil || reduceMotion)) { context in
+        TimelineView(.animation(paused: !active || !loop || dragging != nil || reduceMotion)) { context in
             let elapsed = context.date.timeIntervalSince(started)
             let shift = loop && !reduceMotion
                 ? CGFloat((elapsed / duration).truncatingRemainder(dividingBy: 1)) * setWidth : 0
@@ -1232,5 +1269,17 @@ private struct SpotScrollWatcher: View {
     var body: some View {
         Color.clear
             .onChange(of: webTab.isScrollingDown) { _, down in onChange(down) }
+    }
+}
+
+/// Where each tab card sits in the grid, kept outside SwiftUI's state so a
+/// scrolling grid doesn't redraw the whole screen on every frame.
+@MainActor
+final class CardFrames {
+    private var frames: [UUID: CGRect] = [:]
+
+    subscript(id: UUID) -> CGRect? {
+        get { frames[id] }
+        set { frames[id] = newValue }
     }
 }

@@ -63,22 +63,25 @@ struct StartBackdrop: View {
     @AppStorage(StartLook.paletteKey) private var palette = HazePalette.amber.rawValue
     @AppStorage(StartLook.grainKey) private var grain = true
     @AppStorage(StartLook.driftKey) private var drift = true
+    /// False while something opaque (a page) covers the whole background:
+    /// the drift and the grain stop drawing then, as nobody can see them.
+    var active = true
 
     var body: some View {
         Group {
             if model.selectedMode == .private {
                 // Private: the same drift, drained of colour, dark and dull.
                 HazeBackdrop(colors: (UIColor(white: 0.30, alpha: 1), UIColor(white: 0.40, alpha: 1),
-                                      UIColor(white: 0.14, alpha: 1)), drift: drift)
+                                      UIColor(white: 0.14, alpha: 1)), drift: drift, active: active)
                     .saturation(0)
                     .overlay(Color.black.opacity(0.35))
             } else if background == StartBackground.spotlight.rawValue {
                 SpotlightBackdrop()
             } else {
-                HazeBackdrop(colors: hazeColors, drift: drift)
+                HazeBackdrop(colors: hazeColors, drift: drift, active: active)
             }
         }
-        .overlay { if grain { FilmGrain() } }
+        .overlay { if grain { FilmGrain(active: active) } }
         .clipped()
         .ignoresSafeArea()
         .accessibilityHidden(true)
@@ -146,13 +149,14 @@ struct SpotlightBackdrop: View {
 struct HazeBackdrop: View {
     let colors: (UIColor, UIColor, UIColor)
     var drift = true
+    var active = true
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 // Spicy Lyrics' dynamic cover drift (our MIT Kawarp port),
                 // fed with the Haze picture instead of an album cover.
-                DriftBackground(image: HazeArt.image(colors), still: !drift, warp: 0.7)
+                DriftBackground(image: HazeArt.image(colors), isActive: active, still: !drift, warp: 0.7)
                 // Dark edges: clear in the middle, 78% black at the rim.
                 EllipticalGradient(stops: [.init(color: .clear, location: 0),
                                            .init(color: .clear, location: 0.42),
@@ -209,15 +213,19 @@ enum HazeArt {
 /// every frame (a PCG hash of its position and a new random seed), drawn
 /// by the GPU as light and dark specks over whatever is below.
 struct FilmGrain: View {
+    var active = true
+
     var body: some View {
-        GrainView()
+        GrainView(active: active)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
 }
 
 private struct GrainView: UIViewRepresentable {
+    var active = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     func makeCoordinator() -> GrainRenderer? { GrainRenderer.make() }
 
@@ -239,7 +247,11 @@ private struct GrainView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIView, context: Context) {
-        (view as? MTKView)?.preferredFramesPerSecond = reduceMotion ? 6 : 24
+        guard let view = view as? MTKView else { return }
+        let fps = reduceMotion ? 6 : 24
+        if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
+        let paused = !active || scenePhase == .background
+        if view.isPaused != paused { view.isPaused = paused }
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: GrainRenderer?) {

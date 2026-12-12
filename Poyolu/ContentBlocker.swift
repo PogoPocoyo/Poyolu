@@ -92,11 +92,16 @@ final class ContentBlocker {
                 var request = URLRequest(url: info.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
                 request.setValue("text/plain", forHTTPHeaderField: "Accept")
                 let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-                      let text = String(data: data, encoding: .utf8), text.count > 100 else {
-                    throw URLError(.badServerResponse)
-                }
-                try data.write(to: listURL(id), options: .atomic)
+                // Checked and written off the main thread: lists are megabytes,
+                // and counting a String's characters walks all of it.
+                let destination = listURL(id)
+                let valid = try await Task.detached(priority: .utility) { () throws -> Bool in
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count > 100,
+                          String(data: data, encoding: .utf8) != nil else { return false }
+                    try data.write(to: destination, options: .atomic)
+                    return true
+                }.value
+                guard valid else { throw URLError(.badServerResponse) }
                 status.lastUpdated = Date()
                 status.lastError = nil
             } catch {

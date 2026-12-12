@@ -150,16 +150,22 @@ final class WebTab: NSObject, Identifiable {
         configuration.afterScreenUpdates = false
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
             guard let image else { return }
-            let target = CGSize(width: 400, height: max(1, (400 * image.size.height / max(image.size.width, 1)).rounded()))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = true
-            let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-                image.draw(in: CGRect(origin: .zero, size: target))
+            // Scaling the picture down takes a few milliseconds: do it off
+            // the main thread so scrolling and gestures never wait for it.
+            Self.downscaleQueue.async {
+                let target = CGSize(width: 400, height: max(1, (400 * image.size.height / max(image.size.width, 1)).rounded()))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.opaque = true
+                let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                    image.draw(in: CGRect(origin: .zero, size: target))
+                }
+                Task { @MainActor in self?.snapshot = small }
             }
-            Task { @MainActor in self?.snapshot = small }
         }
     }
+
+    nonisolated private static let downscaleQueue = DispatchQueue(label: "Poyolu.snapshots", qos: .utility)
 
     /// One pending snapshot at a time: a burst of scroll ends asks for one.
     private func scheduleSnapshot(after delay: Double) {
@@ -187,11 +193,22 @@ final class WebTab: NSObject, Identifiable {
                 // The whole window shrinks now, so the page must not also
                 // zoom out inside it (WebKit's rubber-band zoom): stop the
                 // page's own pinch for this gesture and settle its zoom.
-                if let zoom = scrollView.pinchGestureRecognizer, zoom.isEnabled {
-                    zoom.isEnabled = false
-                    pageZoomPaused = true
+                //
+                // Not from inside this callback, though: UIKit is still
+                // walking its list of gesture recognizers for this touch,
+                // and switching one off mid-walk is what crashed in
+                // -[UIGestureRecognizer _delayTouchesForEvent:inPhase:]
+                // (inserting nil) on iOS 27. The next turn of the run loop
+                // is a frame later, between touch deliveries.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isPinching, !self.pageZoomPaused else { return }
+                    let scrollView = self.webView.scrollView
+                    if let zoom = scrollView.pinchGestureRecognizer, zoom.isEnabled {
+                        zoom.isEnabled = false
+                        self.pageZoomPaused = true
+                    }
+                    scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
                 }
-                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
             }
             if isPinching { pinchScale = scale }
         default:

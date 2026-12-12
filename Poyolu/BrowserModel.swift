@@ -133,6 +133,8 @@ final class BrowserModel {
     @ObservationIgnored private var visitsBeforeHistoryLoaded: [HistoryEntry] = []
     /// Resources seen while the tracker matcher was still being built.
     @ObservationIgnored private var pendingResourceCounts: [(WeakWebTab, [(URL, FilterResourceType)], URL)] = []
+    @ObservationIgnored private var matcherScheduled: Task<Void, Never>?
+    @ObservationIgnored private let launchTime = CACurrentMediaTime()
 
     struct PendingPrivateDownload: Identifiable {
         let id = UUID()
@@ -162,6 +164,9 @@ final class BrowserModel {
         // The restored page loads right away. Holding it back until the
         // blocking rules were restored (build 18) left an empty web view on
         // screen, and a tap on it crashed in UIKit's touch delivery.
+        // Decode the open tabs' saved pictures in the background, so the tab
+        // grid doesn't decode them on the main thread as it first draws.
+        PageShots.shared.prefetch(tabs.tabs(in: .normal).compactMap(\.url))
         materializeSelectedTab()
         PerformanceLog.shared.mark(.modelReady)
         Task { await self.startBlocking() }
@@ -923,15 +928,25 @@ final class BrowserModel {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled else { return }
-            self?.saveNow()
+            guard !Task.isCancelled, let self else { return }
+            // Written on a background queue: every title change of every
+            // tab lands here, and the main thread shouldn't wait on disk.
+            let snapshot = SessionSnapshot(capturing: self.tabs)
+            let store = self.stateStore
+            Self.saveQueue.async { try? store.saveSession(snapshot) }
         }
     }
 
-    /// Writes normal tabs to disk. Private tabs are never written.
+    /// One queue for every session write, so they land in order.
+    nonisolated private static let saveQueue = DispatchQueue(label: "Poyolu.session", qos: .utility)
+
+    /// Writes normal tabs to disk now (leaving the app). Private tabs are
+    /// never written.
     func saveNow() {
         saveTask?.cancel()
-        try? stateStore.saveSession(SessionSnapshot(capturing: tabs))
+        let snapshot = SessionSnapshot(capturing: tabs)
+        let store = stateStore
+        Self.saveQueue.sync { try? store.saveSession(snapshot) }
     }
 }
 
@@ -1009,7 +1024,10 @@ extension BrowserModel: WebTabHost {
     }
 
     func webTabConfirmPrivateDownload(_ webTab: WebTab, filename: String) async -> Bool {
-        await withCheckedContinuation { continuation in
+        // Only one question at a time: an earlier one still waiting is
+        // answered "no", so its download (and its continuation) never hangs.
+        pendingPrivateDownload?.decide(false)
+        return await withCheckedContinuation { continuation in
             var resumed = false
             pendingPrivateDownload = PendingPrivateDownload(filename: filename) { allowed in
                 guard !resumed else { return }
@@ -1026,7 +1044,7 @@ extension BrowserModel: WebTabHost {
             // Count them once the matcher is built.
             pendingResourceCounts.append((WeakWebTab(webTab), resources, pageURL))
             if pendingResourceCounts.count > 50 { pendingResourceCounts.removeFirst() }
-            blocker.prepareMatcher(enabled: settings.enabledFilterLists)
+            scheduleMatcher()
             return
         }
         let items = resources
@@ -1035,6 +1053,21 @@ extension BrowserModel: WebTabHost {
                 items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.count
             }.value
             if blocked > 0, webTab.url?.host == pageHost { webTab.blockedCount += blocked }
+        }
+    }
+
+    /// Builds the tracker-count matcher a few seconds after launch rather
+    /// than the moment the first page loads, so parsing the lists doesn't
+    /// compete with launch and that first page for the CPU. The counts
+    /// catch up as soon as it's ready.
+    private func scheduleMatcher() {
+        guard matcherScheduled == nil else { return }
+        let delay = max(0, 4 - (CACurrentMediaTime() - launchTime))
+        matcherScheduled = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard let self else { return }
+            self.matcherScheduled = nil
+            self.blocker.prepareMatcher(enabled: self.settings.enabledFilterLists)
         }
     }
 
