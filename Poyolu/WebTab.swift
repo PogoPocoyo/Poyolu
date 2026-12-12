@@ -129,10 +129,8 @@ final class WebTab: NSObject, Identifiable {
         pinch.delegate = self
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesEnded = false
+        pinch.delaysTouchesBegan = false
         webView.addGestureRecognizer(pinch)
-        // Zooming out past the page's own size would show black around it;
-        // a pinch-in at that size shrinks the page toward the tab grid instead.
-        webView.scrollView.bouncesZoom = false
         refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
         observeWebView()
@@ -187,12 +185,17 @@ final class WebTab: NSObject, Identifiable {
             if isPinching { pinchScale = scale }
         default:
             let wasPinching = isPinching && pinchArmed
+            let wantsOverview = wasPinching && pinchScale < 0.82
             pinchArmed = false
-            isPinching = false
-            if wasPinching, pinchScale < 0.82 {
-                host?.webTabWantsTabOverview(self)
+            // Changing the screen while UIKit is still delivering this touch
+            // can crash inside its gesture handling (seen on iOS 27), so the
+            // hand-over waits for the next turn of the run loop.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if wantsOverview { self.host?.webTabWantsTabOverview(self) }
+                self.isPinching = false
+                self.pinchScale = 1
             }
-            pinchScale = 1
         }
     }
 
