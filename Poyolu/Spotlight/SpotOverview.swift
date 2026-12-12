@@ -52,6 +52,8 @@ struct SpotOverview: View, Equatable {
     /// The group being renamed, and the name being typed.
     @State private var renaming: UUID?
     @State private var newName = ""
+    /// The group being named was just made (the alert says New, not Rename).
+    @State private var renamingNew = false
     @State private var menuTab: UUID?
     /// True while a lifted card is held; drops it however the touch ends.
     @GestureState private var holding = false
@@ -127,10 +129,10 @@ struct SpotOverview: View, Equatable {
         }
         .frame(width: W, height: H)
         .onChange(of: holding) { _, held in if !held, dragID != nil { drop() } }
-        .alert("Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.words)
-            Button("Rename") {
+            Button(renamingNew ? "Save" : "Rename") {
                 if let id = renaming { model.spaces.rename(id, to: newName) }
                 renaming = nil
             }
@@ -233,14 +235,17 @@ struct SpotOverview: View, Equatable {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
+                // The current tab's ring sits just outside the card with a
+                // clear gap, its corners concentric with the card's, so it
+                // never merges into a white page as an uneven frame.
                 .overlay {
                     if selected {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(Color.white.opacity(0.9), lineWidth: 3)
-                            .padding(-1.5)
+                        RoundedRectangle(cornerRadius: 26.5, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.92), lineWidth: 2.5)
+                            .padding(-4.5)
                     }
                 }
-                .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
                 .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
                 .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
@@ -258,7 +263,17 @@ struct SpotOverview: View, Equatable {
                     }
                     .buttonStyle(SinkButtonStyle())
                     .accessibilityLabel("Close \(tab.displayTitle)")
+                    // Fades in once the page has landed in its card,
+                    // rather than popping in as the card takes over.
+                    .opacity(hiddenCard == tab.id ? 0 : 1)
+                    .transaction(value: hiddenCard == tab.id) { t in
+                        // The hand-over itself is instant; this fade isn't.
+                        t.disablesAnimations = false
+                        t.animation = .easeOut(duration: 0.22)
+                    }
                 }
+                // The card itself swaps with the landed page in one frame:
+                // the two show the same picture, so nothing visibly jumps.
                 .opacity(hiddenCard == tab.id ? 0 : 1)
             }
             .frame(width: width, height: width * 1.372)
@@ -391,6 +406,7 @@ struct SpotOverview: View, Equatable {
                 .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { shown = .space(space.id) }
+                    model.enterSpace(space.id)
                     startRenaming(spaceID: space.id)
                 })
             }
@@ -428,14 +444,31 @@ struct SpotOverview: View, Equatable {
             let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
             shown = .space(space.id)
             groupsMenu = false
+            // A real Space at once: current, with its own start page.
+            model.enterSpace(space.id)
+            // As in Safari, name it straight away (or keep the default).
+            startRenaming(spaceID: space.id, new: true)
         }
         UISelectionFeedbackGenerator().selectionChanged()
-        model.showToast("New tab group")
+    }
+
+    /// Deletes a group. Its tabs aren't lost: they move to the first
+    /// remaining group, which the grid then shows.
+    private func deleteGroup(_ id: UUID) {
+        let hadTabs = !model.tabsInSpace(id).filter { $0.url != nil }.isEmpty
+        model.removeSpace(id)
+        let current = model.spaces.currentID
+        shown = .space(current)
+        model.enterSpace(current)
+        if hadTabs, let space = model.spaces.space(current) {
+            model.showToast("Tabs moved to \(groupName(space))")
+        }
     }
 
     /// Asks for a new name for one group, found by its id at that moment.
-    private func startRenaming(spaceID: UUID) {
+    private func startRenaming(spaceID: UUID, new: Bool = false) {
         guard let space = model.spaces.space(spaceID) else { return }
+        renamingNew = new
         newName = space.name
         renaming = spaceID
     }
@@ -448,6 +481,9 @@ struct SpotOverview: View, Equatable {
                 shown = section
                 groupsMenu = false
             }
+            // A group is a Space: choosing it makes it the current one, so
+            // the start page, new tabs and the next launch follow it.
+            if case .space(let id) = section { model.enterSpace(id) }
         } label: {
             label()
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
@@ -482,6 +518,10 @@ struct SpotOverview: View, Equatable {
             if case .space(let id) = shown, let space = model.spaces.space(id) {
                 Divider().overlay(Color.white.opacity(0.1))
                 groupRow("Rename Group", symbol: "pencil") { startRenaming(spaceID: space.id) }
+                if model.spaces.spaces.count > 1 {
+                    Divider().overlay(Color.white.opacity(0.1))
+                    groupRow("Delete Group", symbol: "trash", destructive: true) { deleteGroup(space.id) }
+                }
             }
             if !tabs.isEmpty {
                 Divider().overlay(Color.white.opacity(0.1))

@@ -161,13 +161,22 @@ final class BrowserModel {
             for webTab in self.webTabs.values { webTab.refreshContentRules() }
             self.activePeek?.refreshContentRules()
         }
-        // The restored page loads right away. Holding it back until the
-        // blocking rules were restored (build 18) left an empty web view on
-        // screen, and a tap on it crashed in UIKit's touch delivery.
         // Decode the open tabs' saved pictures in the background, so the tab
         // grid doesn't decode them on the main thread as it first draws.
         PageShots.shared.prefetch(tabs.tabs(in: .normal).compactMap(\.url))
-        materializeSelectedTab()
+        if settings.launchBehavior == .openEssentials {
+            // Open on the start page of the Space last in use, not on any
+            // start page (that would quietly switch Spaces at launch).
+            let current = spaces.currentID
+            if let blank = tabs.tabs(in: .normal).last(where: { $0.url == nil && spaces.assignment[$0.id] == current }) {
+                tabs.select(blank.id)
+            } else if let selected = tabs.selected, spaces.assignment[selected.id] != nil,
+                      spaces.assignment[selected.id] != current {
+                tabs.open(mode: .normal)
+            }
+        }
+        // The restored page's web view is NOT made here: see windowDidAppear.
+        syncSpaces()
         PerformanceLog.shared.mark(.modelReady)
         Task { await self.startBlocking() }
         Task { await self.loadHistory() }
@@ -247,6 +256,21 @@ final class BrowserModel {
         return webTabs.values.lazy.compactMap(\.snapshot).first
     }
 
+    /// Set once the app's window is on screen. A WKWebView made before the
+    /// window exists (here, in init, for the tab restored at launch) aborts
+    /// on the first touch in -[UIGestureRecognizer _delayTouchesForEvent:
+    /// inPhase:] (insertObject nil) on iOS 26 and later: the crash on the
+    /// first tap or pinch after reopening the app (builds 18 to 35). Web
+    /// views are only made once this is true.
+    @ObservationIgnored private var windowReady = false
+
+    /// Called by the first window as it appears: makes the restored page.
+    func windowDidAppear() {
+        guard !windowReady else { return }
+        windowReady = true
+        materializeSelectedTab()
+    }
+
     /// Creates the selected tab's web view if it has a page but no live view
     /// yet, e.g. a tab restored at launch. Its URL loads fresh. A page whose
     /// content process was stopped while it was out of sight reloads now.
@@ -257,7 +281,7 @@ final class BrowserModel {
             existing.reloadIfContentProcessEnded()
             return
         }
-        guard let url = tab.url else { return }
+        guard windowReady, let url = tab.url else { return }
         let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
         webTab.load(url)
     }
@@ -431,6 +455,27 @@ final class BrowserModel {
         } else {
             newTab(inSpace: spaceID)
         }
+    }
+
+    /// Makes a Space the current one from the tab grid's group switch,
+    /// staying in the grid: its last-used tab is selected (or a start page
+    /// is opened in it if it has none), so leaving the grid, new tabs, the
+    /// start page and the next launch are all in that Space.
+    func enterSpace(_ spaceID: UUID) {
+        guard spaces.space(spaceID) != nil else { return }
+        if let selected = tabs.selected, selected.mode == .normal, spaces.spaceID(for: selected.id) == spaceID {
+            spaces.setCurrent(spaceID)
+            return
+        }
+        let section = tabsInSpace(spaceID)
+        if let target = section.first(where: { $0.id == spaces.lastSelectedTab(in: spaceID) }) ?? section.last {
+            tabs.select(target.id)
+        } else {
+            spaces.setCurrent(spaceID)
+            tabs.open(mode: .normal)
+        }
+        materializeSelectedTab()
+        scheduleSave()
     }
 
     // MARK: Recently closed, pinned and reordered tabs

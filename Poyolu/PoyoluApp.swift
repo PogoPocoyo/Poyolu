@@ -33,6 +33,9 @@ struct PoyoluApp: App {
                     }
                 }
                 .onAppear {
+                    // The window exists now: only now may web views be made
+                    // (one made earlier crashes on the first touch).
+                    model.windowDidAppear()
                     // Runs after the first frame has been handed to the screen.
                     DispatchQueue.main.async { PerformanceLog.shared.mark(.firstFrame) }
                 }

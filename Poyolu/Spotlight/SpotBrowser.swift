@@ -171,6 +171,21 @@ struct SpotBrowser: View {
                 landingTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(520))
                     guard !Task.isCancelled, mode == .tabs else { return }
+                    // The card must show exactly what the flying page shows
+                    // as they swap, or its picture visibly jumps: the
+                    // picture taken as the pinch began is out of date if the
+                    // page scrolled or zoomed under the fingers. Take a
+                    // fresh one now the page has settled (at most ~0.3 s).
+                    if let webTab = model.selectedWebTab {
+                        let old = webTab.snapshot
+                        webTab.captureSnapshot(force: true)
+                        for _ in 0..<10 where webTab.snapshot === old {
+                            try? await Task.sleep(for: .milliseconds(30))
+                        }
+                        // One frame for the card to draw the new picture.
+                        try? await Task.sleep(for: .milliseconds(34))
+                    }
+                    guard !Task.isCancelled, mode == .tabs else { return }
                     var instant = Transaction()
                     instant.disablesAnimations = true
                     withTransaction(instant) { pageLanded = true }
@@ -198,7 +213,7 @@ struct SpotBrowser: View {
         let pinching = model.selectedWebTab?.isPinching == true
         // In the tab grid the page's own blurred picture covers it (when
         // the page has one).
-        let gridCovers = mode == .tabs && overviewHasTabs && model.selectedWebTab?.snapshot != nil
+        let gridCovers = gridShowsPage && model.selectedWebTab?.snapshot != nil
         return (mode == .page && !pinching) || (mode == .search && searchFrom == .page) || gridCovers
             || model.isShowingSettings || model.isShowingLibrary
     }
@@ -442,8 +457,15 @@ struct SpotBrowser: View {
             switch section {
             case .privateTabs: model.newTab(mode: .private, focus: false)
             case .space(let id):
-                model.spaces.setCurrent(id)
-                model.newTab(mode: .normal, focus: false)
+                // Choosing an empty group already opened its start page:
+                // type on that one rather than leave a spare behind.
+                if let selected = model.selectedTab, selected.mode == .normal, selected.url == nil,
+                   model.spaces.spaceID(for: selected.id) == id {
+                    model.spaces.setCurrent(id)
+                } else {
+                    model.spaces.setCurrent(id)
+                    model.newTab(mode: .normal, focus: false)
+                }
             }
             model.isShowingTabSwitcher = false
         }
@@ -695,13 +717,25 @@ struct SpotBrowser: View {
         .accessibilityHidden(mode == .tabs || mode == .home)
     }
 
+    /// Whether the tab grid shows the current page, blurred, behind it.
+    /// Not for an empty group, and not for a group given its own colour:
+    /// that one shows its coloured Haze, as its start page does.
+    private var gridShowsPage: Bool {
+        guard mode == .tabs, overviewHasTabs else { return false }
+        if let id = overviewGroup, model.spaces.space(id)?.tinted == true { return false }
+        // Another group's page doesn't belong behind this group's tabs.
+        if let id = overviewGroup, model.selectedMode == .normal,
+           let selected = model.tabs.selectedID, model.spaces.spaceID(for: selected) != id { return false }
+        return true
+    }
+
     /// Behind a pinched page and the tab grid: the page itself, blurred
     /// and darkened, as Safari does.
     @ViewBuilder private var pageBackdrop: some View {
         let pinching = (model.selectedWebTab?.pinchScale ?? 1) < 1
         // An empty group in the grid shows the plain background, not
         // another group's page.
-        let on = model.selectedWebTab != nil && ((mode == .tabs && overviewHasTabs) || (mode == .page && pinching))
+        let on = model.selectedWebTab != nil && (gridShowsPage || (mode == .page && pinching))
         if let shot = model.selectedWebTab?.snapshot {
             Image(uiImage: shot)
                 .resizable()
