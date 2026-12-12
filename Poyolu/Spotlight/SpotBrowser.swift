@@ -48,6 +48,9 @@ struct SpotBrowser: View {
     @State private var selection: TextSelection?
     @State private var searchFrom: SpotMode = .home
     @State private var pillDX: CGFloat = 0
+    /// True while a finger drags the address pill. Resets by itself however
+    /// the drag ends, even when it's cancelled without an end event.
+    @GestureState private var pillDragging = false
     @State private var histPop = false
     @State private var transition: PageTransition = .fade
     @State private var stripIn = true
@@ -138,6 +141,15 @@ struct SpotBrowser: View {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { keyboard = 0 }
         }
         .onChange(of: model.isShowingSearch) { _, showing in searchChanged(showing) }
+        // A drag the system cancelled never reaches onEnded and used to leave
+        // the pill pushed sideways over the bar's buttons, where it caught
+        // their taps (··· opened the address field). Put it back.
+        .onChange(of: pillDragging) { _, dragging in
+            guard !dragging else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                if !pillDragging, pillDX != 0 { withAnimation(Spot.pillMotion) { pillDX = 0 } }
+            }
+        }
         .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
         // A tick as the ··· menu opens and closes.
         .onChange(of: model.isShowingPageMenu) { _, _ in UIImpactFeedbackGenerator(style: .light).impactOccurred() }
@@ -847,7 +859,7 @@ struct SpotBrowser: View {
     }
 
     private var barButtons: some View {
-        let kinds: [ToolbarItemKind] = [.back, .forward, .tabs, .share, .reload, .menu]
+        let kinds = Self.barKinds
         return ZStack(alignment: .topLeading) {
             ForEach(kinds) { kind in
                 let rect = buttonRect(kind)
@@ -988,7 +1000,14 @@ struct SpotBrowser: View {
     }
 
     private var pillTap: some Gesture {
-        TapGesture().onEnded {
+        SpatialTapGesture(coordinateSpace: .named("spot")).onEnded { tap in
+            // A tap on a bar button belongs to the button, even if the pill
+            // (drawn above the buttons) was still sliding back over it.
+            if mode == .page, !isCompact,
+               let kind = Self.barKinds.first(where: { buttonRect($0)?.contains(tap.location) == true }) {
+                perform(kind)
+                return
+            }
             switch mode {
             case .home: startSearch()
             case .page:
@@ -997,6 +1016,8 @@ struct SpotBrowser: View {
             }
         }
     }
+
+    private static let barKinds: [ToolbarItemKind] = [.back, .forward, .tabs, .share, .reload, .menu]
 
     private var pillHold: some Gesture {
         LongPressGesture(minimumDuration: 0.55).onEnded { _ in
@@ -1008,6 +1029,7 @@ struct SpotBrowser: View {
 
     private var pillDrag: some Gesture {
         DragGesture(minimumDistance: 10)
+            .updating($pillDragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 guard mode == .page, config.sideSwipeAction != .off else { return }
                 let dx = value.translation.width
