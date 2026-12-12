@@ -1,0 +1,260 @@
+import SwiftUI
+import UIKit
+
+/// The Spotlight design's building blocks, measured from the approved
+/// mockup: glass buttons, dark glass panels, grouped rows, switches,
+/// segmented pickers and page headers.
+enum Spot {
+    /// The full-page screens' background (Settings, Library).
+    static let pageBackground = Color(red: 0.047, green: 0.047, blue: 0.055)
+    /// Dark glass panels (menus, sheets, suggestions).
+    static let darkGlass = Color(red: 0.11, green: 0.11, blue: 0.125).opacity(0.72)
+    static let groupFill = Color.white.opacity(0.07)
+    static let secondary = Color.white.opacity(0.5)
+    static let label = Color.white.opacity(0.55)
+    static let accent = Color(red: 0.353, green: 0.784, blue: 0.98)
+    static let switchOn = Color(red: 0.204, green: 0.78, blue: 0.349)
+    static let segmentOn = Color.white.opacity(0.2)
+    static let motion = Animation.timingCurve(0.2, 0.9, 0.25, 1, duration: 0.48)
+    static let pillMotion = Animation.spring(response: 0.5, dampingFraction: 0.78)
+}
+
+extension View {
+    /// Clear glass, as the mockup's round buttons and pills.
+    func spotGlass<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
+        glassSurface(shape, tint: tint, interactive: false, clear: tint == nil)
+    }
+
+    /// Dark glass, as the mockup's menus and panels.
+    func spotDarkGlass<S: Shape>(_ shape: S) -> some View {
+        glassSurface(shape, tint: Spot.darkGlass, interactive: false, dark: true)
+    }
+
+    /// Places a view at a rectangle in its parent's coordinates.
+    func place(_ rect: CGRect) -> some View {
+        frame(width: max(0, rect.width), height: max(0, rect.height))
+            .position(x: rect.midX, y: rect.midY)
+    }
+}
+
+/// A 44-point round glass button with an icon.
+struct SpotCircleButton: View {
+    let symbol: String
+    let label: String
+    var size: CGFloat = 44
+    var iconSize: CGFloat = 17
+    var weight: Font.Weight = .semibold
+    var tint: Color? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: weight))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .contentShape(Circle())
+        }
+        .buttonStyle(SinkButtonStyle())
+        .spotGlass(Circle(), tint: tint)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The count in a rounded square, Poyolu's tabs icon.
+struct SpotTabCount: View {
+    let count: Int
+    var side: CGFloat = 20
+
+    var body: some View {
+        Text(count > 99 ? "∞" : "\(count)")
+            .font(.system(size: side * 0.55, weight: .heavy))
+            .frame(width: side, height: side)
+            .overlay(RoundedRectangle(cornerRadius: side * 0.3, style: .continuous).stroke(.white, lineWidth: 2.2))
+            .foregroundStyle(.white)
+            .contentTransition(.numericText())
+    }
+}
+
+/// A screen title with a round glass back button.
+struct SpotHeader: View {
+    let title: String
+    var large = true
+    let back: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SpotCircleButton(symbol: "chevron.backward", label: "Back", action: back)
+            Text(title)
+                .font(.system(size: large ? 32 : 24, weight: .heavy))
+                .tracking(large ? -0.6 : 0)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 8)
+    }
+}
+
+/// A small grey section label above a group.
+struct SpotLabel: View {
+    let text: String
+    var top: CGFloat = 22
+
+    init(_ text: String, top: CGFloat = 22) {
+        self.text = text
+        self.top = top
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Spot.label)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.top, top)
+            .padding(.bottom, 8)
+    }
+}
+
+/// Rows on a rounded translucent card, divided by hairlines.
+struct SpotGroup<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Group(subviews: content) { rows in
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    if index > 0 {
+                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.leading, 16)
+                    }
+                    row
+                }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Spot.groupFill))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+}
+
+/// A row: title (and an optional grey line under it) with something on
+/// the right.
+struct SpotRow<Trailing: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    var minHeight: CGFloat = 52
+    @ViewBuilder var trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 16))
+                if let subtitle {
+                    Text(subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: minHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+extension SpotRow where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil, minHeight: CGFloat = 52) {
+        self.init(title: title, subtitle: subtitle, minHeight: minHeight) { EmptyView() }
+    }
+}
+
+/// A row with a switch.
+struct SpotToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let isOn: Bool
+    let set: (Bool) -> Void
+
+    var body: some View {
+        SpotRow(title: title, subtitle: subtitle) {
+            Toggle(title, isOn: Binding(get: { isOn }, set: set))
+                .labelsHidden()
+                .tint(Spot.switchOn)
+        }
+    }
+}
+
+/// A row that opens something: value in grey and a chevron.
+struct SpotLinkRow: View {
+    let title: String
+    var subtitle: String? = nil
+    var value: String = ""
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            SpotRow(title: title, subtitle: subtitle) {
+                if !value.isEmpty {
+                    Text(value).font(.system(size: 15)).foregroundStyle(Spot.secondary).lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.4))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Segmented choices on a translucent card, the chosen one lit.
+struct SpotSegments<Value: Hashable>: View {
+    let options: [(Value, String)]
+    let selection: Value
+    let pick: (Value) -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let on = option.0 == selection
+                Button {
+                    withAnimation(Spot.motion) { pick(option.0) }
+                } label: {
+                    Text(option.1)
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background(Capsule().fill(on ? Spot.segmentOn : .clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Spot.groupFill))
+    }
+}
+
+/// An icon on a small coloured rounded square, as in lists.
+struct SpotIconSquare: View {
+    let symbol: String
+    let color: Color
+    var side: CGFloat = 30
+    var radius: CGFloat = 9
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: side * 0.48, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: side, height: side)
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(color))
+    }
+}
+
+/// The colour that stands for a site: its own page colour if Poyolu has
+/// seen it, else a stable colour from its name.
+@MainActor
+func spotSiteColor(_ url: URL?, live: UIColor? = nil) -> Color {
+    if let live, !live.isNearlyWhiteOrBlack { return Color(uiColor: live) }
+    return SiteMonogram.color(for: url)
+}

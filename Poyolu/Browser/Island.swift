@@ -123,7 +123,8 @@ extension BrowserModel {
         case .newTab: newTab(mode: selectedMode)
         case .desktop: toggleDesktopSite()
         case .find: findInPage()
-        case .share: break // a ShareLink handles sharing
+        case .share: isShowingShare = true
+        case .reload: reloadOrStop()
         }
     }
 
@@ -605,7 +606,7 @@ private struct PillHold<MenuContent: View>: ViewModifier {
     @ViewBuilder var menu: () -> MenuContent
 
     func body(content: Content) -> some View {
-        if action == .menu {
+        if action == .off {
             content.contextMenu { menu() }
         } else {
             content.simultaneousGesture(
@@ -614,8 +615,8 @@ private struct PillHold<MenuContent: View>: ViewModifier {
                     switch action {
                     case .copyLink: model.copySelectedLink()
                     case .reload: model.reloadOrStop()
-                    case .newTab: model.newTab(mode: model.selectedMode)
-                    case .menu: break
+                    case .editAddress: model.focusAddressBar()
+                    case .off: break
                     }
                 })
         }

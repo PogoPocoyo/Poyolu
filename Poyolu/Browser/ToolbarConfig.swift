@@ -14,6 +14,7 @@ enum ToolbarItemKind: String, Codable, CaseIterable, Identifiable {
     case newTab
     case desktop
     case find
+    case reload
 
     var id: String { rawValue }
 
@@ -30,6 +31,7 @@ enum ToolbarItemKind: String, Codable, CaseIterable, Identifiable {
         case .newTab: "New Tab"
         case .desktop: "Desktop Site"
         case .find: "Find in Page"
+        case .reload: "Reload"
         }
     }
 
@@ -46,12 +48,17 @@ enum ToolbarItemKind: String, Codable, CaseIterable, Identifiable {
         case .newTab: "plus"
         case .desktop: "desktopcomputer"
         case .find: "doc.text.magnifyingglass"
+        case .reload: "arrow.clockwise"
         }
     }
 
     /// The pill and the menu can't leave the island: without them there'd be
     /// no way to type an address or reach the rest of the controls.
     var isLocked: Bool { self == .pill || self == .menu }
+
+    /// The buttons the navigation bar can hold, in Customize Navigation Bar.
+    static let barChoices: [ToolbarItemKind] = [.back, .forward, .pill, .tabs, .menu, .share, .reload]
+    var barTitle: String { self == .menu ? "More" : (self == .pill ? "Address" : title) }
 }
 
 enum ToolbarPlacement: String, Codable, CaseIterable, Identifiable {
@@ -122,8 +129,8 @@ enum SideSwipeAction: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .switchTabs: "Switch tabs"
-        case .backForward: "Back and forward"
-        case .off: "Nothing"
+        case .backForward: "Back / forward"
+        case .off: "Off"
         }
     }
 }
@@ -134,24 +141,24 @@ enum UpSwipeAction: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .tabOverview: "Show all tabs"
-        case .pageMenu: "Open page menu"
+        case .tabOverview: "Show tabs"
+        case .pageMenu: "Open menu"
         case .newTab: "New tab"
-        case .off: "Nothing"
+        case .off: "Off"
         }
     }
 }
 
 /// What pressing and holding the address does.
 enum HoldAction: String, Codable, CaseIterable, Identifiable {
-    case menu, copyLink, reload, newTab
+    case copyLink, editAddress, reload, off
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .menu: "Show menu"
         case .copyLink: "Copy link"
+        case .editAddress: "Edit address"
         case .reload: "Reload"
-        case .newTab: "New tab"
+        case .off: "Off"
         }
     }
 }
@@ -175,6 +182,8 @@ struct ToolbarConfig: Codable, Equatable {
     var sideSwipe: SideSwipeAction?
     var upSwipe: UpSwipeAction?
     var hold: HoldAction?
+    /// Tint the bar to the page's own colour.
+    var siteTint: Bool?
 
     var barPosition: BarPosition {
         get { position ?? .bottom }
@@ -189,21 +198,42 @@ struct ToolbarConfig: Codable, Equatable {
         set { upSwipe = newValue }
     }
     var holdAction: HoldAction {
-        get { hold ?? .menu }
+        get { hold ?? .copyLink }
         set { hold = newValue }
+    }
+    var matchesSiteColor: Bool {
+        get { siteTint ?? true }
+        set { siteTint = newValue }
+    }
+    var twoRows: Bool {
+        get { layout == .twoRow }
+        set { layout = newValue ? .twoRow : .floating }
+    }
+    /// Dark "tinted" glass instead of clear glass.
+    var darkGlass: Bool {
+        get { glass == .smoke }
+        set { glass = newValue ? .smoke : .clear }
+    }
+
+    /// The bar's buttons, in order (the address included).
+    var barKinds: [ToolbarItemKind] { kinds(.island).filter { ToolbarItemKind.barChoices.contains($0) } }
+
+    /// Moves a bar choice up one place among the bar choices.
+    mutating func moveUp(_ kind: ToolbarItemKind) {
+        let order = entries.map(\.kind).filter { ToolbarItemKind.barChoices.contains($0) }
+        guard let i = order.firstIndex(of: kind), i > 0,
+              let a = entries.firstIndex(where: { $0.kind == kind }),
+              let b = entries.firstIndex(where: { $0.kind == order[i - 1] }) else { return }
+        entries.swapAt(a, b)
     }
 
     /// Applies a preset's layout and buttons, keeping position and gestures.
     mutating func apply(_ preset: Preset) {
-        let chosen = ToolbarConfig.preset(preset)
-        layout = chosen.layout
-        glass = chosen.glass
-        address = chosen.address
-        entries = chosen.entries
+        entries = ToolbarConfig.preset(preset).entries
     }
 
     enum Preset: String, CaseIterable, Identifiable {
-        case floating, full, compact, minimal
+        case full, compact, minimal
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
     }
@@ -216,27 +246,25 @@ struct ToolbarConfig: Codable, Equatable {
             list += ToolbarItemKind.allCases.filter { !used.contains($0) }.map { Entry(kind: $0, placement: .off) }
             return list
         }
+        // The rest (reader, find, pin, new tab, desktop) live in the page menu.
+        let rest: [ToolbarItemKind] = [.reader, .bookmark, .newTab, .desktop, .find]
+        func config(_ bar: [ToolbarItemKind], _ menu: [ToolbarItemKind]) -> ToolbarConfig {
+            var list = bar.map { Entry(kind: $0, placement: .island) }
+            list += menu.map { Entry(kind: $0, placement: .menu) }
+            list += rest.map { Entry(kind: $0, placement: .off) }
+            return ToolbarConfig(layout: .floating, glass: .clear, address: .domain, entries: list)
+        }
         switch preset {
-        case .floating:
-            return ToolbarConfig(layout: .floating, glass: .smoke, address: .domain,
-                                 entries: entries([.back, .pill, .tabs, .menu],
-                                                  menu: [.share, .bookmark, .reader, .find, .forward, .newTab, .desktop]))
         case .full:
-            return ToolbarConfig(layout: .twoRow, glass: .tinted, address: .domain,
-                                 entries: entries([.pill, .back, .forward, .share, .bookmark, .tabs, .menu],
-                                                  menu: [.reader, .newTab, .desktop, .find]))
+            return config([.back, .forward, .pill, .tabs, .menu], [.share, .reload])
         case .compact:
-            return ToolbarConfig(layout: .oneRow, glass: .tinted, address: .domain,
-                                 entries: entries([.back, .pill, .tabs, .menu],
-                                                  menu: [.forward, .share, .bookmark, .reader, .newTab, .desktop, .find]))
+            return config([.back, .pill, .tabs, .menu], [.forward, .share, .reload])
         case .minimal:
-            return ToolbarConfig(layout: .oneRow, glass: .clear, address: .title,
-                                 entries: entries([.pill, .menu],
-                                                  menu: [.back, .forward, .tabs, .share, .bookmark, .reader, .newTab, .desktop, .find]))
+            return config([.pill, .menu], [.back, .tabs, .forward, .share, .reload])
         }
     }
 
-    static let standard = preset(.floating)
+    static let standard = preset(.compact)
 
     /// The kinds with a placement, in order.
     func kinds(_ placement: ToolbarPlacement) -> [ToolbarItemKind] {
@@ -258,11 +286,7 @@ struct ToolbarConfig: Codable, Equatable {
 
     /// The preset this matches, if any.
     var matchingPreset: Preset? {
-        Preset.allCases.first {
-            let preset = ToolbarConfig.preset($0)
-            return preset.layout == layout && preset.glass == glass && preset.address == address
-                && preset.entries == entries
-        }
+        Preset.allCases.first { ToolbarConfig.preset($0).barKinds == barKinds }
     }
 
     /// Repairs a saved config from an older build: every kind exactly once,
@@ -280,11 +304,11 @@ struct ToolbarConfig: Codable, Equatable {
 
     private static let key = "poyolu.toolbar.v1"
     /// Set once the floating Liquid Glass redesign has been adopted.
-    private static let floatingAdoptedKey = "poyolu.toolbar.floatingAdopted"
+    private static let floatingAdoptedKey = "poyolu.toolbar.spotlightAdopted"
 
     static func load(from defaults: UserDefaults = .standard) -> ToolbarConfig {
-        // The redesign moves everyone to the floating toolbar once, keeping
-        // what their address shows. After that, their choices stand.
+        // The Spotlight redesign moves everyone to its compact bar once,
+        // keeping what their address shows. After that, their choices stand.
         if !defaults.bool(forKey: floatingAdoptedKey) {
             defaults.set(true, forKey: floatingAdoptedKey)
             var adopted = ToolbarConfig.standard

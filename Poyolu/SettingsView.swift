@@ -3,10 +3,11 @@ import PoyoluSync
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct SettingsView: View {
+/// Settings > Advanced: what opens at launch, downloads, backups, the
+/// version and performance timings.
+struct AdvancedSettingsView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
-    @Environment(ZenPasswordsModel.self) private var passwords
+
     @State private var exportFile: BackupFile?
     @State private var isExporting = false
     @State private var isImporting = false
@@ -14,234 +15,70 @@ struct SettingsView: View {
     @State private var message: SettingsMessage?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    profileHeader
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                }
-
-                Section {
-                    NavigationLink {
-                        CustomizeView().environment(model)
-                    } label: {
-                        settingsRow("Customize", symbol: "paintbrush", color: .orange)
-                    }
-                    Button {
-                        model.isShowingToolbarCustomizer = true
-                    } label: {
-                        settingsRow("Navigation Bar", symbol: "rectangle.bottomthird.inset.filled", color: .blue,
-                                    chevron: true)
-                    }
-                    .buttonStyle(.plain)
-                    NavigationLink {
-                        Form {
-                            Picker("Search Engine", selection: searchEngine) {
-                                ForEach(SearchEngine.allCases, id: \.self) { engine in
-                                    Text(engine.displayName).tag(engine)
-                                }
-                            }
-                            .pickerStyle(.inline)
-                            .labelsHidden()
-                        }
-                        .navigationTitle("Search Engine")
-                    } label: {
-                        settingsRow("Search Engine", symbol: "magnifyingglass", color: .gray,
-                                    value: model.settings.searchEngine.displayName)
+        Form {
+            Section {
+                Picker("On Launch", selection: launchBehavior) {
+                    ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
+                        Text(behavior.displayName).tag(behavior)
                     }
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("On Launch")
+            } footer: {
+                Text("Your normal tabs are kept either way. Private tabs are never restored.")
+            }
 
-                Section {
-                    NavigationLink {
-                        Form {
-                            Section("Browsing") {
-                                NavigationLink {
-                                    BlockingSettingsView().environment(model)
-                                } label: {
-                                    LabeledContent("Content Blocking", value: model.settings.contentBlocking ? "On" : "Off")
-                                }
-                                Picker("Links to Other Apps", selection: externalApps) {
-                                    ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
-                                        Text(setting.displayName).tag(setting)
-                                    }
-                                }
-                            }
-
-                            Section {
-                                Toggle("Lock Private Tabs", isOn: lockPrivate)
-                                NavigationLink {
-                                    PrivateSignInsView().environment(model)
-                                } label: {
-                                    LabeledContent("Private Sign-ins", value: "\(model.privateSignIns.sites.count)")
-                                }
-                            } header: {
-                                Text("Private Browsing")
-                            } footer: {
-                                Text("Locking asks for Face ID or your passcode before showing Private tabs after you leave Poyolu. Private tabs never appear in history, backups or restored tabs.")
-                            }
-                        }
-                        .navigationTitle("Privacy & Blocking")
-                    } label: {
-                        settingsRow("Privacy & Blocking", symbol: "hand.raised", color: .green)
-                    }
-                    NavigationLink {
-                        PasswordsSettingsView()
-                            .environment(model)
-                            .environment(sync)
-                            .environment(passwords)
-                    } label: {
-                        settingsRow("Passwords & Passkeys", symbol: "key", color: .gray)
-                    }
-                    NavigationLink {
-                        AccountView {
-                            close()
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(500))
-                                model.isShowingSyncedTabs = true
-                            }
-                        }
-                        .environment(sync)
-                    } label: {
-                        settingsRow("Sync", symbol: "arrow.triangle.2.circlepath", color: .indigo,
-                                    value: sync.isSignedIn ? (sync.email ?? "On") : "Off")
-                    }
-                }
-
-                Section {
-                    NavigationLink {
-                        Form {
-                            Section {
-                                Picker("On Launch", selection: launchBehavior) {
-                                    ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
-                                        Text(behavior.displayName).tag(behavior)
-                                    }
-                                }
-                                .pickerStyle(.inline)
-                                .labelsHidden()
-                            } header: {
-                                Text("On Launch")
-                            } footer: {
-                                Text("Your normal tabs are kept either way. Private tabs are never restored.")
-                            }
-
-                            Section("Browsing") {
-                                NavigationLink("Downloads") {
-                                    DownloadSettingsView().environment(model)
-                                }
-                            }
-
-                            Section {
-                                Button("Export Backup…", action: export)
-                                Button("Import Backup…") { isImporting = true }
-                            } header: {
-                                Text("Backup")
-                            } footer: {
-                                Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
-                            }
-
-                            Section("About") {
-                                LabeledContent("Version", value: Self.versionString)
-                                NavigationLink("Performance") {
-                                    PerformanceView()
-                                }
-                            }
-                        }
-                        .navigationTitle("Advanced")
-                    } label: {
-                        settingsRow("Advanced", symbol: "gearshape.2", color: .gray)
-                    }
+            Section("Browsing") {
+                NavigationLink("Downloads") {
+                    DownloadSettingsView().environment(model)
                 }
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: close) {
-                        Label("Back", systemImage: "chevron.backward")
-                    }
-                }
-            }
-            .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,
-                          defaultFilename: Self.backupFilename()) { result in
-                exportFile = nil
-                switch result {
-                case .success:
-                    message = SettingsMessage(title: "Backup Exported",
-                                              text: "Your Essentials and normal tabs were saved.")
-                case .failure(let error):
-                    if (error as? CocoaError)?.code == .userCancelled { return }
-                    message = SettingsMessage(title: "Couldn't Export Backup", text: error.localizedDescription)
-                }
-            }
-            .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
-                handleImport(result)
-            }
-            .sheet(item: $pendingImport) { pending in
-                ImportPreviewView(pending: pending) {
-                    model.applyImport(pending)
-                    pendingImport = nil
-                    message = SettingsMessage(title: "Backup Restored",
-                                              text: "Your Essentials and normal tabs were replaced.")
-                }
-            }
-            .alert(item: $message) { message in
-                Alert(title: Text(message.title), message: Text(message.text))
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.canvas.ignoresSafeArea())
-        }
-        .preferredColorScheme(.dark)
-    }
 
-    /// Settings is a full page: Back slides it away again.
-    private func close() {
-        withAnimation(.poyoluRecede) { model.isShowingSettings = false }
-    }
-
-    private func settingsRow(_ title: String, symbol: String, color: Color, value: String? = nil,
-                             chevron: Bool = false) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.gradient))
-            Text(title)
-            Spacer(minLength: 8)
-            if let value {
-                Text(value).foregroundStyle(.secondary).lineLimit(1)
+            Section {
+                Button("Export Backup…", action: export)
+                Button("Import Backup…") { isImporting = true }
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
             }
-            if chevron {
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+
+            Section("About") {
+                LabeledContent("Version", value: Self.versionString)
+                NavigationLink("Performance") {
+                    PerformanceView()
+                }
             }
         }
-        .contentShape(Rectangle())
-    }
-
-    /// Big and bold at the top, like a profile: who Poyolu syncs as.
-    private var profileHeader: some View {
-        let initial = sync.isSignedIn ? (sync.email?.first.map { String($0).uppercased() } ?? "P") : "P"
-        return VStack(spacing: 8) {
-            Text(initial)
-                .font(.system(size: 36, weight: .heavy))
-                .foregroundStyle(Theme.canvas)
-                .frame(width: 88, height: 88)
-                .background(Circle().fill(Theme.sand))
-                .overlay(Circle().stroke(Color.white.opacity(0.3), lineWidth: 4).padding(-4))
-                .accessibilityHidden(true)
-            Text(sync.isSignedIn ? (sync.email ?? "Signed In") : "Poyolu")
-                .scaledFont(28, weight: .heavy, relativeTo: .title)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-            Text(sync.isSignedIn ? "Mozilla account · syncing with Zen" : "Not signed in to sync")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        .navigationTitle("Advanced")
+        .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,
+                      defaultFilename: Self.backupFilename()) { result in
+            exportFile = nil
+            switch result {
+            case .success:
+                message = SettingsMessage(title: "Backup Exported",
+                                          text: "Your Essentials and normal tabs were saved.")
+            case .failure(let error):
+                if (error as? CocoaError)?.code == .userCancelled { return }
+                message = SettingsMessage(title: "Couldn't Export Backup", text: error.localizedDescription)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
+            handleImport(result)
+        }
+        .sheet(item: $pendingImport) { pending in
+            ImportPreviewView(pending: pending) {
+                model.applyImport(pending)
+                pendingImport = nil
+                message = SettingsMessage(title: "Backup Restored",
+                                          text: "Your Essentials and normal tabs were replaced.")
+            }
+        }
+        .alert(item: $message) { message in
+            Alert(title: Text(message.title), message: Text(message.text))
+        }
     }
 
     private var launchBehavior: Binding<LaunchBehavior> {

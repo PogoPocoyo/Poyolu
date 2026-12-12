@@ -33,11 +33,11 @@ enum HazePalette: String, CaseIterable, Identifiable {
         }
         switch self {
         case .amber: return (c(0xa5783f), c(0xd6cbbb), c(0x8a7c6c))
-        case .teal: return (c(0x2c8a83), c(0xbfd8d2), c(0x5d7f7a))
-        case .indigo: return (c(0x3046b8), c(0xc4c8e8), c(0x5a5f8c))
-        case .noir: return (c(0x5b5664), c(0xc9c5cf), c(0x3e3a45))
-        case .moss: return (c(0x6c8a3a), c(0xd2d8bf), c(0x5f6b4a))
-        case .faded: return (c(0x8f7076), c(0xdccdcf), c(0x6f5d61))
+        case .teal: return (c(0x2c8a83), c(0xcdb68a), c(0x5d7a74))
+        case .indigo: return (c(0x3046b8), c(0xa3b3da), c(0x4c527a))
+        case .noir: return (c(0x5b5664), c(0xcbc2d4), c(0x45404c))
+        case .moss: return (c(0x6c8a3a), c(0xd4ca8c), c(0x43604c))
+        case .faded: return (c(0x8f7076), c(0xded0d0), c(0x6b5d60))
         }
     }
 }
@@ -68,9 +68,11 @@ struct StartBackdrop: View {
             if background == StartBackground.spotlight.rawValue {
                 SpotlightBackdrop()
             } else {
-                HazeBackdrop(colors: hazeColors, grain: grain, drift: drift)
+                HazeBackdrop(colors: hazeColors, drift: drift)
             }
         }
+        .overlay { if grain { FilmGrain() } }
+        .clipped()
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }
@@ -79,20 +81,29 @@ struct StartBackdrop: View {
     private var hazeColors: (UIColor, UIColor, UIColor) {
         let fixed = (HazePalette(rawValue: palette) ?? .amber).colors
         guard followTab else { return fixed }
-        for tab in model.sectionTabs.reversed() {
+        let selected = model.selectedTab.map { [$0] } ?? []
+        for tab in selected + model.sectionTabs.reversed() {
             if let color = model.webTab(for: tab.id)?.siteColor, !color.isNearlyWhiteOrBlack {
-                return (color, color.mixed(with: .white, amount: 0.62), color.mixed(with: .black, amount: 0.35))
+                return StartBackdrop.colors(from: color)
             }
         }
         return fixed
     }
+
+    /// A palette from one page colour: the colour, a pale light, a dim streak.
+    static func colors(from color: UIColor) -> (UIColor, UIColor, UIColor) {
+        (color, color.mixed(with: UIColor(red: 0.86, green: 0.82, blue: 0.76, alpha: 1), amount: 0.65),
+         color.mixed(with: UIColor(white: 0.35, alpha: 1), amount: 0.45))
+    }
 }
 
-/// White at the top, fading to black, like a spotlight from above.
+/// White at the top, fading to black, like a spotlight from above:
+/// an ellipse 135% of the width by 72% of the height, centred just above
+/// the screen.
 struct SpotlightBackdrop: View {
     var body: some View {
         GeometryReader { proxy in
-            let size = proxy.size
+            let w = proxy.size.width, h = proxy.size.height
             ZStack {
                 Color.black
                 EllipticalGradient(
@@ -104,88 +115,124 @@ struct SpotlightBackdrop: View {
                         .init(color: Color(white: 0.043), location: 0.70),
                         .init(color: .black, location: 1),
                     ],
-                    center: UnitPoint(x: 0.5, y: -0.1),
-                    startRadiusFraction: 0,
-                    endRadiusFraction: 1)
-                    .frame(width: size.width * 1.35, height: size.height * 1.44)
-                    .position(x: size.width / 2, y: size.height * 0.62)
-            }
-        }
-    }
-}
-
-/// Soft blurred warm light drifting slowly, with film grain and dark edges.
-struct HazeBackdrop: View {
-    let colors: (UIColor, UIColor, UIColor)
-    var grain = true
-    var drift = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var moved = false
-
-    var body: some View {
-        GeometryReader { proxy in
-            let w = proxy.size.width
-            let h = proxy.size.height
-            let (main, pale, shadow) = colors
-            ZStack {
-                Color(red: 0.07, green: 0.06, blue: 0.055)
-                blob(Color(uiColor: shadow), width: w * 1.3, height: h * 0.7)
-                    .offset(x: moved ? -w * 0.08 : w * 0.06, y: moved ? h * 0.22 : h * 0.28)
-                blob(Color(uiColor: main), width: w * 1.1, height: h * 0.55)
-                    .offset(x: moved ? w * 0.1 : -w * 0.05, y: moved ? -h * 0.04 : h * 0.04)
-                blob(Color(uiColor: pale), width: w * 0.75, height: h * 0.32)
-                    .offset(x: moved ? -w * 0.12 : w * 0.04, y: moved ? -h * 0.2 : -h * 0.12)
-                    .opacity(0.85)
-                blob(Color(uiColor: main).opacity(0.8), width: w * 0.6, height: h * 0.3)
-                    .offset(x: moved ? w * 0.22 : w * 0.3, y: moved ? h * 0.12 : h * 0.02)
-                if grain {
-                    FilmGrain().blendMode(.overlay).opacity(0.55)
-                }
-                // Dark edges.
-                RadialGradient(colors: [.clear, .black.opacity(0.35), .black.opacity(0.85)],
-                               center: .center, startRadius: min(w, h) * 0.3, endRadius: max(w, h) * 0.75)
+                    center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5)
+                    .frame(width: w * 1.35 * 2, height: h * 0.72 * 2)
+                    .position(x: w / 2, y: -h * 0.1)
             }
             .frame(width: w, height: h)
             .clipped()
-            .animation(.poyoluFade, value: main)
         }
-        .onAppear {
-            guard drift, !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 14).repeatForever(autoreverses: true)) { moved = true }
-        }
-    }
-
-    private func blob(_ color: Color, width: CGFloat, height: CGFloat) -> some View {
-        Ellipse()
-            .fill(color)
-            .frame(width: width, height: height)
-            .blur(radius: 70)
     }
 }
 
-/// A fine tiled noise texture, made once.
+/// Soft blurred light drifting slowly, with dark edges: four blurred
+/// ellipses (the main colour low on the left, the pale light top right, a
+/// diagonal streak, and a dark mass bottom right) under a vignette. Laid
+/// out on the mockup's 390 x 844 screen and scaled to fit.
+struct HazeBackdrop: View {
+    let colors: (UIColor, UIColor, UIColor)
+    var drift = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var t1 = false
+    @State private var t2 = false
+    @State private var t3 = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            let sx = proxy.size.width / 390, sy = proxy.size.height / 844
+            let k = min(sx, sy)
+            let (main, pale, streak) = colors
+            ZStack(alignment: .topLeading) {
+                Color(red: 0.071, green: 0.063, blue: 0.055)
+                blob(Color(uiColor: main), x: -150, y: 250, w: 450, h: 560, blur: 72, opacity: 0.85, sx: sx, sy: sy, k: k,
+                     scale: CGSize(width: t1 ? 1.12 : 1, height: t1 ? 1.12 : 1),
+                     shift: CGSize(width: t1 ? 46 : 0, height: t1 ? -38 : 0))
+                blob(Color(uiColor: pale), x: 120, y: -90, w: 380, h: 400, blur: 70, opacity: 0.78, sx: sx, sy: sy, k: k,
+                     scale: CGSize(width: t2 ? 0.9 : 1, height: t2 ? 0.9 : 1),
+                     shift: CGSize(width: t2 ? -52 : 0, height: t2 ? 40 : 0))
+                blob(Color(uiColor: streak), x: 120, y: -160, w: 150, h: 760, blur: 46, opacity: 0.42, sx: sx, sy: sy, k: k,
+                     scale: CGSize(width: t3 ? 1.3 : 1, height: 1),
+                     shift: CGSize(width: t3 ? 30 : 0, height: t3 ? 60 : 0), angle: 35)
+                blob(Color(white: 0.02), x: 90, y: 484, w: 470, h: 560, blur: 60, opacity: 0.82, sx: sx, sy: sy, k: k,
+                     scale: CGSize(width: t2 ? 0.9 : 1, height: t2 ? 0.9 : 1),
+                     shift: CGSize(width: t2 ? -52 : 0, height: t2 ? 40 : 0))
+                // Dark edges: clear in the middle, 78% black at the rim.
+                EllipticalGradient(stops: [.init(color: .clear, location: 0),
+                                           .init(color: .clear, location: 0.42),
+                                           .init(color: .black.opacity(0.78), location: 1)],
+                                   center: .center, startRadiusFraction: 0, endRadiusFraction: 0.5)
+                    .frame(width: proxy.size.width * 2.4, height: proxy.size.height * 1.8)
+                    .position(x: proxy.size.width * 0.42, y: proxy.size.height * 0.4)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+            .animation(.easeInOut(duration: 1.1), value: main)
+            .animation(.easeInOut(duration: 1.1), value: pale)
+        }
+        .onAppear(perform: startDrift)
+        .onChange(of: drift) { _, _ in startDrift() }
+    }
+
+    private func startDrift() {
+        guard drift, !reduceMotion else {
+            withAnimation(.easeInOut(duration: 0.6)) { t1 = false; t2 = false; t3 = false }
+            return
+        }
+        withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { t1 = true }
+        withAnimation(.easeInOut(duration: 21).repeatForever(autoreverses: true)) { t2 = true }
+        withAnimation(.easeInOut(duration: 18).repeatForever(autoreverses: true)) { t3 = true }
+    }
+
+    private func blob(_ color: Color, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, blur: CGFloat,
+                      opacity: Double, sx: CGFloat, sy: CGFloat, k: CGFloat,
+                      scale: CGSize, shift: CGSize, angle: Double = 0) -> some View {
+        Ellipse()
+            .fill(color)
+            .frame(width: w * sx, height: h * sy)
+            .scaleEffect(scale)
+            .offset(x: shift.width * sx, y: shift.height * sy)
+            .rotationEffect(.degrees(angle))
+            .blur(radius: blur * k)
+            .opacity(opacity)
+            .position(x: (x + w / 2) * sx, y: (y + h / 2) * sy)
+    }
+}
+
+/// Fine, flickering film grain: a grey noise tile laid over the colours
+/// (overlay blend), jumping to a new place ten times a second.
 struct FilmGrain: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let tile: UIImage = {
-        let side = 160
+        let side = 192
         var pixels = [UInt8](repeating: 0, count: side * side)
         var seed: UInt32 = 0x9E37_79B9
         for index in pixels.indices {
             seed ^= seed << 13
             seed ^= seed >> 17
             seed ^= seed << 5
-            pixels[index] = UInt8(truncatingIfNeeded: 40 + Int(seed % 176))
+            pixels[index] = UInt8(truncatingIfNeeded: 30 + Int(seed % 196))
         }
         let provider = CGDataProvider(data: Data(pixels) as CFData)!
         let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: side,
                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
                             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-        return UIImage(cgImage: image, scale: 2, orientation: .up)
+        return UIImage(cgImage: image, scale: 3, orientation: .up)
     }()
+    private static let jumps: [CGSize] = [.zero, CGSize(width: -37, height: 22), CGSize(width: 19, height: -41),
+                                          CGSize(width: -11, height: 47), CGSize(width: 43, height: 9)]
 
     var body: some View {
-        Rectangle()
-            .fill(ImagePaint(image: Image(uiImage: Self.tile)))
-            .allowsHitTesting(false)
+        TimelineView(.periodic(from: .now, by: 0.1)) { context in
+            let step = reduceMotion ? 0 : Int(context.date.timeIntervalSinceReferenceDate * 10) % Self.jumps.count
+            Rectangle()
+                .fill(ImagePaint(image: Image(uiImage: Self.tile)))
+                .padding(-60)
+                .offset(Self.jumps[step])
+        }
+        .blendMode(.overlay)
+        .opacity(0.55)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

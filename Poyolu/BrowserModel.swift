@@ -62,8 +62,22 @@ final class BrowserModel {
         didSet { isEditingAddress = isShowingSearch }
     }
     var isShowingPageMenu = false
-    var isShowingToolbarCustomizer = false
+    /// Opens Settings straight on the navigation bar's settings.
+    var isShowingToolbarCustomizer: Bool {
+        get { false }
+        set {
+            guard newValue else { return }
+            settingsStart = .toolbar
+            isShowingSettings = true
+        }
+    }
     var isShowingSettings = false
+    /// The share sheet for the current page.
+    var isShowingShare = false
+    /// The Settings screen to open on (the root, or straight to the
+    /// navigation bar's settings).
+    var settingsStart: SettingsPane = .root
+
     /// The Library: history, bookmarks (Essentials) and downloads, as one
     /// full page.
     var isShowingLibrary = false
