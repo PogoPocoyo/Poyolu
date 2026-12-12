@@ -12,6 +12,9 @@ final class SpaceStore {
         var name: String
         /// Hue in degrees (0–360) for the space's colour.
         var hue: Double
+        /// Set once the person picks a colour for the group: the Haze
+        /// background then takes the group's colour.
+        var tinted: Bool? = nil
     }
 
     private struct Saved: Codable {
@@ -109,6 +112,14 @@ final class SpaceStore {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
         spaces[index].name = trimmed
+        save()
+    }
+
+    /// Gives a space a chosen colour (a hue in degrees), or nil for none.
+    func setHue(_ id: UUID, _ hue: Double?) {
+        guard let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        if let hue { spaces[index].hue = hue }
+        spaces[index].tinted = hue != nil
         save()
     }
 

@@ -107,6 +107,10 @@ struct DriftBackground: UIViewRepresentable {
     var isActive = true
     /// A slow camera push-in, drawn by the shader (no SwiftUI animation).
     var pushIn = false
+    /// Holds the picture still (the drift switched off).
+    var still = false
+    /// How strongly the picture warps.
+    var warp: Float = 1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -139,7 +143,8 @@ struct DriftBackground: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {
         let source = image ?? DriftPalette.defaultImage
         if let mtk = view as? MTKView, let renderer = context.coordinator.renderer {
-            renderer.speed = reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed
+            renderer.speed = still ? 0 : (reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed)
+            renderer.warpScale = warp
             renderer.pushIn = pushIn && !reduceMotion
             renderer.setImage(source)
             let paused = !isActive || scenePhase == .background
@@ -211,6 +216,8 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     private var time: Double = Double.random(in: 0...200)
     var speed: Double = DriftSettings.speed
     var pushIn = false
+    /// How strongly the picture warps (1 = Spicy Lyrics' setting).
+    var warpScale: Float = 1
 
     init?(gpu: DriftGPU) {
         let device = gpu.device
@@ -348,12 +355,14 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
         }
 
         var warpTime = Float(time.truncatingRemainder(dividingBy: 10_000))
-        var intensity = DriftSettings.warpIntensity
+        var intensity = DriftSettings.warpIntensity * warpScale
+        var aspect = Float(width) / Float(max(height, 1))
         pass(buffer, target: warpTexture) { encoder in
             encoder.setRenderPipelineState(warp)
             encoder.setFragmentTexture(album, index: 0)
             encoder.setFragmentBytes(&warpTime, length: MemoryLayout<Float>.stride, index: 0)
             encoder.setFragmentBytes(&intensity, length: MemoryLayout<Float>.stride, index: 1)
+            encoder.setFragmentBytes(&aspect, length: MemoryLayout<Float>.stride, index: 2)
         }
 
         // The push-in eases between 1.02 and 1.14 over the period.
@@ -453,8 +462,13 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
 
     fragment float4 drift_warp(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],
                                constant float &time [[buffer(0)]],
-                               constant float &intensity [[buffer(1)]]) {
-        float2 uv = in.uv;
+                               constant float &intensity [[buffer(1)]],
+                               constant float &aspect [[buffer(2)]]) {
+        // Poyolu: the noise runs in square (aspect-corrected) space and the
+        // displacement is mapped back per axis, so on a tall screen the drift
+        // moves the same in every direction instead of stretching sideways.
+        float2 s = aspect < 1.0 ? float2(aspect, 1.0) : float2(1.0, 1.0 / aspect);
+        float2 uv = (in.uv - 0.5) * s + 0.5;
         float t = time * 0.05;
         float2 center = uv - 0.5;
         float centerWeight = 1.0 - smoothstep(0.0, 0.7, length(center));
@@ -463,7 +477,7 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
         float n3 = snoise(uv * 0.9 + float2(t * 1.2, -t) + float2(100.0, 0.0));
         float n4 = snoise(uv * 0.9 + float2(-t, t * 1.1) + float2(0.0, 100.0));
         float2 warp = float2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight;
-        float2 warped = clamp(uv + warp * intensity, 0.0, 1.0);
+        float2 warped = clamp(in.uv + warp * intensity / s, 0.0, 1.0);
         return tex.sample(linearSampler, warped);
     }
 

@@ -1,8 +1,8 @@
 import PoyoluCore
 import SwiftUI
 
-/// Quick Peek: a linked page on a floating glass card over the page's own
-/// drifting colours. The original tab stays where it was. Open in New Tab
+/// Quick Peek: a linked page on a floating card over the blurred page,
+/// with the same Liquid Glass controls as the rest of Poyolu. The original tab stays where it was. Open in New Tab
 /// moves the page into a new tab of the same mode.
 struct PeekView: View {
     @Environment(BrowserModel.self) private var model
@@ -16,18 +16,20 @@ struct PeekView: View {
                     Image(systemName: webTab.mode == .private ? "eyeglasses" : "eye")
                     Text(webTab.mode == .private ? "Private Peek" : "Quick Peek")
                 }
-                .scaledFont(13, weight: .semibold, relativeTo: .footnote)
+                .font(.system(size: 13, weight: .semibold))
                 .padding(.horizontal, 14)
-                .frame(height: 34)
-                .glassSurface(Capsule(), interactive: false)
+                .frame(height: 36)
+                .spotGlass(Capsule())
                 Text(titleText)
-                    .scaledFont(15, relativeTo: .subheadline)
+                    .font(.system(size: 15, weight: .medium))
                     .lineLimit(1)
-                    .foregroundStyle(Theme.inkSecondary)
+                    .foregroundStyle(.white.opacity(0.7))
                 Spacer(minLength: 4)
-                glassIconButton("xmark", "Close", size: 40) { model.closePeek() }
+                SpotCircleButton(symbol: "xmark", label: "Close", size: 40, iconSize: 14, weight: .bold) {
+                    model.closePeek()
+                }
             }
-            .foregroundStyle(Theme.ink)
+            .foregroundStyle(.white)
             .padding(.horizontal, 16)
             .padding(.top, 16)
 
@@ -36,7 +38,7 @@ struct PeekView: View {
                 .overlay {
                     RoundedRectangle(cornerRadius: 28, style: .continuous)
                         .trim(from: 0, to: webTab.isLoading ? max(0.02, webTab.progress) : 1)
-                        .stroke(Theme.sand.opacity(webTab.isLoading ? 0.9 : 0), lineWidth: 2)
+                        .stroke(Color.white.opacity(webTab.isLoading ? 0.9 : 0), lineWidth: 2)
                         .animation(.easeOut(duration: 0.3), value: webTab.progress)
                         .allowsHitTesting(false)
                 }
@@ -49,21 +51,24 @@ struct PeekView: View {
                 Button {
                     model.openPeekInTab()
                 } label: {
-                    Text("Open in New Tab")
-                        .scaledFont(16, weight: .semibold, relativeTo: .callout)
-                        .padding(.horizontal, 26)
+                    Label("Open in New Tab", systemImage: "plus.square.on.square")
+                        .font(.system(size: 16, weight: .semibold))
+                        .padding(.horizontal, 24)
                         .frame(height: 50)
-                        .foregroundStyle(Theme.sandInk)
-                        .background(Capsule().fill(Theme.sand))
+                        .foregroundStyle(.white)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(SinkButtonStyle())
+                .spotGlass(Capsule())
                 if let url = webTab.url {
                     ShareLink(item: url) {
                         Image(systemName: "square.and.arrow.up")
-                            .scaledFont(17, weight: .medium, relativeTo: .body)
-                            .foregroundStyle(Theme.ink)
-                            .glassCircle(50)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 50, height: 50)
+                            .contentShape(Circle())
                     }
+                    .spotGlass(Circle())
                     .accessibilityLabel("Share")
                 }
             }
@@ -74,8 +79,9 @@ struct PeekView: View {
         .presentationCornerRadius(40)
         .presentationBackground {
             PageBackdrop(webTab: webTab, fallback: model.anyPageSnapshot())
-                .overlay(Color.black.opacity(0.25))
+                .overlay(Color.black.opacity(0.4))
         }
+        .preferredColorScheme(.dark)
         .onAppear {
             withAnimation(.poyoluLand.delay(0.08)) { appeared = true }
         }

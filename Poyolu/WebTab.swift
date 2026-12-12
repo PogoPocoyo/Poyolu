@@ -67,6 +67,11 @@ final class WebTab: NSObject, Identifiable {
     /// The colour the page asks browsers to use (its theme colour, or the
     /// colour behind its content), for tinting the island.
     private(set) var siteColor: UIColor?
+    /// How far a pinch-in has shrunk the page (1 = not pinching), so the
+    /// page follows the fingers toward the tab grid, as in Safari.
+    private(set) var pinchScale: CGFloat = 1
+    /// True while fingers are on the glass for that pinch.
+    private(set) var isPinching = false
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastScrollOffset: CGFloat = 0
@@ -77,6 +82,7 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var pageShotTask: Task<Void, Never>?
     @ObservationIgnored private var pinchArmed = false
+    @ObservationIgnored private var pageZoomPaused = false
     private let refreshControl = UIRefreshControl()
     /// Whether the content rule lists are installed, and which set.
     @ObservationIgnored private var installedRuleLists: [WKContentRuleList] = []
@@ -124,6 +130,7 @@ final class WebTab: NSObject, Identifiable {
         pinch.delegate = self
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesEnded = false
+        pinch.delaysTouchesBegan = false
         webView.addGestureRecognizer(pinch)
         refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
@@ -171,14 +178,39 @@ final class WebTab: NSObject, Identifiable {
         switch gesture.state {
         case .began:
             pinchArmed = scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+            if pinchArmed { captureSnapshot(force: true) }
         case .changed:
-            if pinchArmed, gesture.scale < 0.72 {
-                pinchArmed = false
-                captureSnapshot(force: true)
-                host?.webTabWantsTabOverview(self)
+            guard pinchArmed else { return }
+            let scale = min(1, max(0.35, gesture.scale))
+            if scale < 0.99, !isPinching {
+                isPinching = true
+                // The whole window shrinks now, so the page must not also
+                // zoom out inside it (WebKit's rubber-band zoom): stop the
+                // page's own pinch for this gesture and settle its zoom.
+                if let zoom = scrollView.pinchGestureRecognizer, zoom.isEnabled {
+                    zoom.isEnabled = false
+                    pageZoomPaused = true
+                }
+                scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
             }
+            if isPinching { pinchScale = scale }
         default:
+            let wasPinching = isPinching && pinchArmed
+            let wantsOverview = wasPinching && pinchScale < 0.82
             pinchArmed = false
+            // Changing the screen while UIKit is still delivering this touch
+            // can crash inside its gesture handling (seen on iOS 27), so the
+            // hand-over waits for the next turn of the run loop.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.pageZoomPaused {
+                    self.pageZoomPaused = false
+                    self.webView.scrollView.pinchGestureRecognizer?.isEnabled = true
+                }
+                if wantsOverview { self.host?.webTabWantsTabOverview(self) }
+                self.isPinching = false
+                self.pinchScale = 1
+            }
         }
     }
 
@@ -432,6 +464,9 @@ extension WebTab: WKNavigationDelegate {
         prepareScripts(for: destination)
         let desktop = host?.sitePreferences(for: destination).desktopSite ?? false
         preferences.preferredContentMode = desktop ? .desktop : .mobile
+        // JavaScript can be turned off per site from the page menu (Poyolu's
+        // own page helpers, like dark mode, pause there too).
+        preferences.allowsContentJavaScript = host?.sitePreferences(for: destination).javaScript ?? true
         return (.allow, preferences)
     }
 

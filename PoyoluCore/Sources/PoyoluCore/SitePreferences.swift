@@ -6,16 +6,20 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     public var desktopSite: Bool?
     public var zoom: Double?
     public var blockingEnabled: Bool?
+    /// False turns JavaScript off for the site.
+    public var javaScript: Bool?
 
-    public init(darkMode: Bool? = nil, desktopSite: Bool? = nil, zoom: Double? = nil, blockingEnabled: Bool? = nil) {
+    public init(darkMode: Bool? = nil, desktopSite: Bool? = nil, zoom: Double? = nil, blockingEnabled: Bool? = nil,
+                javaScript: Bool? = nil) {
         self.darkMode = darkMode
         self.desktopSite = desktopSite
         self.zoom = zoom
         self.blockingEnabled = blockingEnabled
+        self.javaScript = javaScript
     }
 
     public var isEmpty: Bool {
-        darkMode == nil && desktopSite == nil && zoom == nil && blockingEnabled == nil
+        darkMode == nil && desktopSite == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
     }
 }
 
@@ -38,6 +42,7 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
     public func desktopSite(for url: URL?) -> Bool { preferences(for: url).desktopSite ?? false }
     public func zoom(for url: URL?) -> Double { preferences(for: url).zoom ?? 1.0 }
     public func blockingEnabled(for url: URL?) -> Bool { preferences(for: url).blockingEnabled ?? true }
+    public func javaScriptEnabled(for url: URL?) -> Bool { preferences(for: url).javaScript ?? true }
 
     /// Sites where the user turned blocking off.
     public var blockingDisabledSites: [String] {
@@ -55,6 +60,7 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
         if prefs.darkMode == false { prefs.darkMode = nil }
         if prefs.desktopSite == false { prefs.desktopSite = nil }
         if prefs.blockingEnabled == true { prefs.blockingEnabled = nil }
+        if prefs.javaScript == true { prefs.javaScript = nil }
         sites[site] = prefs.isEmpty ? nil : prefs
     }
 

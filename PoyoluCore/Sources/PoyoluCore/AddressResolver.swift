@@ -3,10 +3,12 @@ import Foundation
 /// Search engines Poyolu can send address-bar queries to.
 public enum SearchEngine: String, Codable, CaseIterable, Sendable {
     case duckDuckGo
+    case startpage
+    case brave
+    case ecosia
+    case kagi
     case google
     case bing
-    case startpage
-    case ecosia
 
     public var displayName: String {
         switch self {
@@ -15,6 +17,8 @@ public enum SearchEngine: String, Codable, CaseIterable, Sendable {
         case .bing: return "Bing"
         case .startpage: return "Startpage"
         case .ecosia: return "Ecosia"
+        case .brave: return "Brave Search"
+        case .kagi: return "Kagi"
         }
     }
 
@@ -25,6 +29,8 @@ public enum SearchEngine: String, Codable, CaseIterable, Sendable {
         case .bing: return "https://www.bing.com/search"
         case .startpage: return "https://www.startpage.com/do/search"
         case .ecosia: return "https://www.ecosia.org/search"
+        case .brave: return "https://search.brave.com/search"
+        case .kagi: return "https://kagi.com/search"
         }
     }
 

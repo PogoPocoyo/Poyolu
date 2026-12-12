@@ -27,6 +27,26 @@ final class BrowserModel {
         didSet { if toolbar != oldValue { toolbar.save() } }
     }
 
+    /// Bar settings for single sites (colour, shrinking), by site name.
+    var siteBars: [String: SiteBar] = SiteBar.load() {
+        didSet { if siteBars != oldValue { SiteBar.save(siteBars) } }
+    }
+
+    /// The selected page's site name, used as its key for per-site settings.
+    var selectedSiteKey: String? {
+        guard let url = selectedWebTab?.url ?? selectedTab?.url, url.host != nil else { return nil }
+        return AddressResolver.displayHost(for: url)
+    }
+
+    var selectedSiteBar: SiteBar { selectedSiteKey.flatMap { siteBars[$0] } ?? SiteBar() }
+
+    func updateSelectedSiteBar(_ change: (inout SiteBar) -> Void) {
+        guard let key = selectedSiteKey else { return }
+        var bar = siteBars[key] ?? SiteBar()
+        change(&bar)
+        siteBars[key] = bar.isEmpty ? nil : bar
+    }
+
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
     var isShowingTabSwitcher = false {
@@ -42,10 +62,48 @@ final class BrowserModel {
         didSet { isEditingAddress = isShowingSearch }
     }
     var isShowingPageMenu = false
-    var isShowingToolbarCustomizer = false
+    /// Opens Settings straight on the navigation bar's settings.
+    var isShowingToolbarCustomizer: Bool {
+        get { false }
+        set {
+            guard newValue else { return }
+            settingsStart = .toolbar
+            isShowingSettings = true
+        }
+    }
     var isShowingSettings = false
-    var isShowingHistory = false
-    var isShowingDownloads = false
+    /// The share sheet for the current page.
+    var isShowingShare = false
+    /// The Settings screen to open on (the root, or straight to the
+    /// navigation bar's settings).
+    var settingsStart: SettingsPane = .root
+
+    /// The Library: history, bookmarks (Essentials) and downloads, as one
+    /// full page.
+    var isShowingLibrary = false
+    var librarySection: LibrarySection = .history
+    var isShowingHistory: Bool {
+        get { isShowingLibrary && librarySection == .history }
+        set { setLibrary(.history, shown: newValue) }
+    }
+    var isShowingDownloads: Bool {
+        get { isShowingLibrary && librarySection == .downloads }
+        set { setLibrary(.downloads, shown: newValue) }
+    }
+
+    func showLibrary(_ section: LibrarySection) {
+        librarySection = section
+        isShowingPageMenu = false
+        isShowingLibrary = true
+    }
+
+    private func setLibrary(_ section: LibrarySection, shown: Bool) {
+        if shown {
+            showLibrary(section)
+        } else if librarySection == section {
+            isShowingLibrary = false
+        }
+    }
     var isShowingSyncedTabs = false
     /// A page whose passkey sign-in failed because this build can't use passkeys.
     var passkeyFallbackURL: URL?
@@ -283,11 +341,12 @@ final class BrowserModel {
 
     // MARK: - Tabs
 
-    func newTab(mode: BrowsingMode) {
+    /// Opens a new tab on the start page; `focus` also opens search at once.
+    func newTab(mode: BrowsingMode, focus: Bool = true) {
         tabs.open(mode: mode)
         syncSpaces()
         isShowingTabSwitcher = false
-        focusAddressBar()
+        if focus { focusAddressBar() }
         scheduleSave()
     }
 
@@ -308,6 +367,12 @@ final class BrowserModel {
         let wasSelected = id == tabs.selectedID
         let closed = tabs.tab(id)
         let space = spaces.spaceID(for: id)
+        // Normal tabs with a page can be reopened (hold + in the tab grid).
+        if let closed, closed.mode == .normal, let url = closed.url {
+            recentlyClosed.insert(ClosedTab(url: url, title: closed.title, spaceID: space), at: 0)
+            if recentlyClosed.count > 20 { recentlyClosed.removeLast(recentlyClosed.count - 20) }
+        }
+        if pinnedTabIDs.contains(id) { pinnedTabIDs.removeAll { $0 == id } }
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
@@ -361,6 +426,57 @@ final class BrowserModel {
         } else {
             newTab(inSpace: spaceID)
         }
+    }
+
+    // MARK: Recently closed, pinned and reordered tabs
+
+    /// A closed normal tab that can be opened again.
+    struct ClosedTab: Identifiable, Equatable {
+        let id = UUID()
+        let url: URL
+        let title: String
+        let spaceID: UUID
+    }
+
+    /// Recently closed normal tabs, newest first (this session only).
+    private(set) var recentlyClosed: [ClosedTab] = []
+
+    /// Opens a closed tab again, in its own tab group.
+    func reopen(_ closed: ClosedTab) {
+        recentlyClosed.removeAll { $0.id == closed.id }
+        if spaces.space(closed.spaceID) != nil { spaces.setCurrent(closed.spaceID) }
+        newTab(mode: .normal, focus: false)
+        load(closed.url)
+    }
+
+    /// Tabs pinned above the tab grid, shown in every tab group.
+    var pinnedTabIDs: [UUID] = (UserDefaults.standard.stringArray(forKey: "poyolu.pinnedTabs.v1") ?? [])
+        .compactMap(UUID.init(uuidString:)) {
+        didSet {
+            UserDefaults.standard.set(pinnedTabIDs.map(\.uuidString), forKey: "poyolu.pinnedTabs.v1")
+        }
+    }
+
+    /// The pinned tabs that still exist, in pinned order.
+    var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) } }
+
+    func togglePinned(_ id: UUID) {
+        if pinnedTabIDs.contains(id) {
+            pinnedTabIDs.removeAll { $0 == id }
+        } else if tabs.tab(id)?.mode == .normal {
+            pinnedTabIDs.append(id)
+        }
+    }
+
+    /// Moves a tab to just before another one (a card dragged in the grid),
+    /// into that tab's group.
+    func moveTab(_ id: UUID, before targetID: UUID?) {
+        guard id != targetID else { return }
+        if let targetID, tabs.tab(targetID)?.mode == .normal, tabs.tab(id)?.mode == .normal {
+            spaces.move(tabID: id, to: spaces.spaceID(for: targetID))
+        }
+        tabs.move(id, before: targetID)
+        scheduleSave()
     }
 
     func moveTab(_ tabID: UUID, toSpace spaceID: UUID) {
@@ -525,6 +641,14 @@ final class BrowserModel {
         let next = direction == 0 ? 1.0 : SitePreferenceStore.step(current, by: direction)
         updateSitePreference { $0.zoom = next }
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+    }
+
+    var isJavaScriptOnForSelectedSite: Bool { sitePreferences.javaScriptEnabled(for: selectedTab?.url) }
+
+    func toggleJavaScriptForSelectedSite() {
+        let enabled = isJavaScriptOnForSelectedSite
+        updateSitePreference { $0.javaScript = !enabled }
+        selectedWebTab?.webView.reload()
     }
 
     func toggleBlockingForSelectedSite() {
