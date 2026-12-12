@@ -191,7 +191,11 @@ public struct FxASignInAttempt: Sendable, Identifiable {
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "keys_jwk", value: Base64URL.encode(jwkData)),
-            URLQueryItem(name: "redirect_uri", value: FxAConfig.webChannelRedirect),
+            // No redirect_uri: accounts.firefox.com now only accepts a URL
+            // (or the pairing URN) there and answered the WebChannel URN
+            // with "Bad Request: Invalid Query Parameters". Left out, it
+            // falls back to the client's registered redirect, which for
+            // this client is the WebChannel one.
             URLQueryItem(name: "context", value: "oauth_webchannel_v1"),
             URLQueryItem(name: "service", value: "sync"),
             URLQueryItem(name: "action", value: "email"),

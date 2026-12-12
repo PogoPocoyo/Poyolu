@@ -114,22 +114,44 @@ enum PageScripts {
     """#
 
     /// Website dark mode: inverts the page and re-inverts media, so most
-    /// light sites read as dark. Sites already in dark mode can be left off.
-    static func setDarkMode(_ enabled: Bool) -> String {
+    /// light sites read as dark. `auto` (Dark Pages for every site) takes
+    /// it off again once the page turns out to have a dark look of its own.
+    static func setDarkMode(_ enabled: Bool, auto: Bool = false) -> String {
         """
         (() => {
           const id = 'poyolu-dark-mode';
           let style = document.getElementById(id);
           if (!\(enabled ? "true" : "false")) { if (style) { style.remove(); } return 0; }
-          if (style) { return 1; }
-          style = document.createElement('style');
-          style.id = id;
-          style.textContent = `
-            html { filter: invert(1) hue-rotate(180deg) !important; background: #fff !important; }
-            img, video, picture, canvas, svg image, iframe, embed, object,
-            [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
-          `;
-          (document.head || document.documentElement).appendChild(style);
+          if (!style) {
+            style = document.createElement('style');
+            style.id = id;
+            style.textContent = `
+              html { filter: invert(1) hue-rotate(180deg) !important; background: #fff !important; }
+              img, video, picture, canvas, svg image, iframe, embed, object,
+              [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
+            `;
+            (document.head || document.documentElement).appendChild(style);
+          }
+          if (\(auto ? "true" : "false")) {
+            const check = () => {
+              const s = document.getElementById(id);
+              if (!s) { return; }
+              s.disabled = true;
+              const pick = (el) => {
+                if (!el) { return null; }
+                const c = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g);
+                if (!c || (c.length > 3 && parseFloat(c[3]) === 0)) { return null; }
+                return c.slice(0, 3).map(Number);
+              };
+              const rgb = pick(document.body) || pick(document.documentElement) || [255, 255, 255];
+              s.disabled = false;
+              const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+              if (lum < 0.45) { s.remove(); }
+            };
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', check, { once: true });
+            } else { check(); }
+          }
           return 1;
         })()
         """

@@ -22,6 +22,7 @@ final class BrowserModel {
     let downloads: DownloadManager
     /// Arc-style spaces for normal tabs.
     let spaces: SpaceStore
+    let bookmarks: BookmarkStore
     /// How the floating island is laid out.
     var toolbar: ToolbarConfig = ToolbarConfig.load() {
         didSet { if toolbar != oldValue { toolbar.save() } }
@@ -155,6 +156,7 @@ final class BrowserModel {
         sitePreferences = stateStore.load(SitePreferenceStore.self, from: "site-preferences.json") ?? SitePreferenceStore()
         privateSignIns = stateStore.load(PrivateSignInExceptions.self, from: "private-signins.json") ?? PrivateSignInExceptions()
         tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior)
+        bookmarks = BookmarkStore(store: stateStore)
         blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
         downloads = DownloadManager(stateStore: stateStore)
 
@@ -179,6 +181,7 @@ final class BrowserModel {
         }
         // The restored page's web view is NOT made here: see windowDidAppear.
         syncSpaces()
+        bookmarks.adopt(essentials.pins, spaceID: spaces.currentID)
         PerformanceLog.shared.mark(.modelReady)
         Task { await self.startBlocking() }
         Task { await self.loadHistory() }
@@ -271,6 +274,145 @@ final class BrowserModel {
         guard !windowReady else { return }
         windowReady = true
         materializeSelectedTab()
+        loadArchiveIfNeeded()
+        archiveStaleTabs()
+    }
+
+    // MARK: - Tab archive
+
+    /// Settings › Tabs: after how long an untouched tab moves to its
+    /// Space's archive.
+    enum ArchiveAfter: String, CaseIterable, Identifiable {
+        case never, day, week, month
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .never: "Never"
+            case .day: "After One Day"
+            case .week: "After One Week"
+            case .month: "After One Month"
+            }
+        }
+        var interval: TimeInterval? {
+            switch self {
+            case .never: nil
+            case .day: 86_400
+            case .week: 7 * 86_400
+            case .month: 30 * 86_400
+            }
+        }
+        static let key = "poyolu.archiveAfter"
+    }
+
+    /// A tab moved out of the grid after going untouched, kept per Space.
+    struct ArchivedTab: Codable, Identifiable, Equatable {
+        var id = UUID()
+        var url: URL
+        var title: String
+        var spaceID: UUID
+        var archivedAt: Date
+    }
+
+    var archiveAfter: ArchiveAfter = ArchiveAfter(rawValue: UserDefaults.standard.string(forKey: ArchiveAfter.key) ?? "")
+        ?? .never {
+        didSet {
+            UserDefaults.standard.set(archiveAfter.rawValue, forKey: ArchiveAfter.key)
+            archiveStaleTabs()
+        }
+    }
+
+    /// Archived tabs, newest first.
+    private(set) var archivedTabs: [ArchivedTab] = []
+    @ObservationIgnored private var archiveLoaded = false
+    /// When each normal tab was last looked at.
+    @ObservationIgnored private var tabLastUsed: [UUID: Date] = {
+        let raw = UserDefaults.standard.dictionary(forKey: "poyolu.tabLastUsed.v1") as? [String: Double] ?? [:]
+        var map: [UUID: Date] = [:]
+        for (key, value) in raw { if let id = UUID(uuidString: key) { map[id] = Date(timeIntervalSince1970: value) } }
+        return map
+    }()
+
+    private func markUsed(_ id: UUID) {
+        let now = Date()
+        // Only a write a minute at most per tab.
+        if let last = tabLastUsed[id], now.timeIntervalSince(last) < 60 { return }
+        tabLastUsed[id] = now
+        saveTabLastUsed()
+    }
+
+    private func saveTabLastUsed() {
+        let live = Set(tabs.tabs.map(\.id))
+        tabLastUsed = tabLastUsed.filter { live.contains($0.key) }
+        var raw: [String: Double] = [:]
+        for (id, date) in tabLastUsed { raw[id.uuidString] = date.timeIntervalSince1970 }
+        UserDefaults.standard.set(raw, forKey: "poyolu.tabLastUsed.v1")
+    }
+
+    private func loadArchiveIfNeeded() {
+        guard !archiveLoaded else { return }
+        archiveLoaded = true
+        archivedTabs = stateStore.load([ArchivedTab].self, from: "archived-tabs.json") ?? []
+    }
+
+    private func saveArchive() {
+        try? stateStore.save(archivedTabs, to: "archived-tabs.json")
+    }
+
+    /// The archive of one Space.
+    func archivedTabs(in spaceID: UUID) -> [ArchivedTab] {
+        archivedTabs.filter { $0.spaceID == spaceID }
+    }
+
+    /// Moves normal tabs nobody has looked at for the chosen time into
+    /// their Space's archive. Never the current tab or a pinned one, and
+    /// never Private tabs. A tab with no record yet starts counting now.
+    func archiveStaleTabs() {
+        guard windowReady, let interval = archiveAfter.interval else { return }
+        let now = Date()
+        let pinned = Set(pinnedTabIDs)
+        var moved: [ArchivedTab] = []
+        var stamped = false
+        for tab in tabs.tabs(in: .normal) where tab.id != tabs.selectedID && !pinned.contains(tab.id) {
+            guard let last = tabLastUsed[tab.id] else {
+                tabLastUsed[tab.id] = now
+                stamped = true
+                continue
+            }
+            guard now.timeIntervalSince(last) > interval else { continue }
+            if let url = tab.url {
+                moved.append(ArchivedTab(url: url, title: tab.title, spaceID: spaces.spaceID(for: tab.id), archivedAt: now))
+            }
+            webTabs.removeValue(forKey: tab.id)?.tearDown()
+            tabs.close(tab.id)
+        }
+        if stamped || !moved.isEmpty { saveTabLastUsed() }
+        guard !moved.isEmpty else { return }
+        archivedTabs.insert(contentsOf: moved, at: 0)
+        if archivedTabs.count > 300 { archivedTabs.removeLast(archivedTabs.count - 300) }
+        saveArchive()
+        syncSpaces()
+        webViewRevision += 1
+        scheduleSave()
+        showToast(moved.count == 1 ? "1 tab archived" : "\(moved.count) tabs archived")
+    }
+
+    /// Opens an archived tab again, in its own Space.
+    func restoreArchived(_ archived: ArchivedTab) {
+        archivedTabs.removeAll { $0.id == archived.id }
+        saveArchive()
+        if spaces.space(archived.spaceID) != nil { spaces.setCurrent(archived.spaceID) }
+        newTab(mode: .normal, focus: false)
+        load(archived.url)
+    }
+
+    func deleteArchived(_ archived: ArchivedTab) {
+        archivedTabs.removeAll { $0.id == archived.id }
+        saveArchive()
+    }
+
+    func clearArchive(in spaceID: UUID? = nil) {
+        if let spaceID { archivedTabs.removeAll { $0.spaceID == spaceID } } else { archivedTabs.removeAll() }
+        saveArchive()
     }
 
     /// Creates the selected tab's web view if it has a page but no live view
@@ -538,6 +680,10 @@ final class BrowserModel {
 
     func removeSpace(_ spaceID: UUID) {
         spaces.remove(spaceID)
+        bookmarks.spaceRemoved(spaceID, fallback: spaces.currentID)
+        for index in archivedTabs.indices where archivedTabs[index].spaceID == spaceID {
+            archivedTabs[index].spaceID = spaces.currentID
+        }
         if let selected = tabs.selected, selected.mode == .normal { spaces.didSelect(tabID: selected.id) }
     }
 
@@ -547,6 +693,7 @@ final class BrowserModel {
         spaces.adopt(normalTabIDs: tabs.tabs(in: .normal).map(\.id))
         if let selected = tabs.selected, selected.mode == .normal {
             spaces.didSelect(tabID: selected.id)
+            markUsed(selected.id)
         }
     }
 
@@ -608,6 +755,21 @@ final class BrowserModel {
     }
 
     // MARK: - Essentials
+
+    var isSelectedPageBookmarked: Bool {
+        bookmarks.bookmark(for: selectedTab?.url) != nil
+    }
+
+    /// The ··· menu's star: bookmarks the page in the current Space (or
+    /// removes its bookmark).
+    func toggleBookmarkForSelectedPage() {
+        guard let tab = selectedTab, let url = tab.url, AddressResolver.isStorableWebURL(url) else { return }
+        if let existing = bookmarks.bookmark(for: url) {
+            bookmarks.remove(existing.id)
+        } else {
+            bookmarks.add(url: url, title: tab.title, spaceID: spaces.spaceID(for: tab.id))
+        }
+    }
 
     var canPinSelectedPage: Bool {
         AddressResolver.isStorableWebURL(selectedTab?.url)
@@ -1017,6 +1179,7 @@ extension BrowserModel: WebTabHost {
 
     func webTabPageChanged(_ webTab: WebTab) {
         guard let id = webTab.tabID else { return }
+        if webTab.mode == .normal { markUsed(id) }
         tabs.update(id, url: webTab.url, title: webTab.title)
         if webTab.mode == .normal {
             if let url = webTab.url { history.updateTitle(webTab.title, for: url, mode: .normal) }

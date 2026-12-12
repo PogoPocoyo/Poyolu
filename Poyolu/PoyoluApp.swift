@@ -55,6 +55,7 @@ struct PoyoluApp: App {
                     case .inactive: model.saveNow()
                     case .active:
                         model.openPendingSharedURLs()
+                        model.archiveStaleTabs()
                         Task { await sync.receiveTabs() }
                     @unknown default: break
                     }

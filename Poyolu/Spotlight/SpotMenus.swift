@@ -135,10 +135,10 @@ struct SpotPageMenu: View {
             tile("Share", symbol: "square.and.arrow.up") {
                 then { withAnimation(Spot.motion) { model.isShowingShare = true } }
             }
-            tile(model.isSelectedPagePinned ? "Bookmarked" : "Bookmark",
-                 symbol: model.isSelectedPagePinned ? "star.fill" : "star") {
-                let pinned = model.isSelectedPagePinned
-                model.togglePinForSelectedPage()
+            tile(model.isSelectedPageBookmarked ? "Bookmarked" : "Bookmark",
+                 symbol: model.isSelectedPageBookmarked ? "star.fill" : "star") {
+                let pinned = model.isSelectedPageBookmarked
+                model.toggleBookmarkForSelectedPage()
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.showToast(pinned ? "Bookmark removed" : "Bookmarked")
             }
@@ -473,10 +473,10 @@ struct SpotShareSheet: View {
                         model.copySelectedLink()
                         close()
                     }
-                    action(model.isSelectedPagePinned ? "Remove bookmark" : "Add bookmark",
-                           symbol: model.isSelectedPagePinned ? "star.fill" : "star") {
-                        let pinned = model.isSelectedPagePinned
-                        model.togglePinForSelectedPage()
+                    action(model.isSelectedPageBookmarked ? "Remove bookmark" : "Add bookmark",
+                           symbol: model.isSelectedPageBookmarked ? "star.fill" : "star") {
+                        let pinned = model.isSelectedPageBookmarked
+                        model.toggleBookmarkForSelectedPage()
                         done(pinned ? "Bookmark removed" : "Bookmarked")
                     }
                     if model.selectedMode == .normal {

@@ -39,6 +39,33 @@ enum ReaderFont: String, CaseIterable, Identifiable {
     }
 }
 
+/// How far apart Reader sets its lines.
+enum ReaderSpacing: String, CaseIterable, Identifiable {
+    case compact, normal, relaxed
+    var id: String { rawValue }
+    var lineHeight: Double {
+        switch self {
+        case .compact: 1.42
+        case .normal: 1.6
+        case .relaxed: 1.85
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .compact: "text.alignleft"
+        case .normal: "text.justify.leading"
+        case .relaxed: "line.3.horizontal"
+        }
+    }
+    var name: String {
+        switch self {
+        case .compact: "Compact"
+        case .normal: "Normal"
+        case .relaxed: "Relaxed"
+        }
+    }
+}
+
 /// Reader: the extracted article in a clean, script-free page laid over the
 /// start page's own background (Haze or Spotlight), with Liquid Glass
 /// controls: Done, the site, text options (font and size) and Apple's
@@ -49,17 +76,25 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("readerTextScale") private var textScale = 1.0
     @AppStorage("readerFont") private var fontName = ReaderFont.serif.rawValue
+    @AppStorage("readerSpacing") private var spacingName = ReaderSpacing.normal.rawValue
     @State private var isTranslating = false
     @State private var showsText = false
 
     private var font: ReaderFont { ReaderFont(rawValue: fontName) ?? .serif }
+    private var spacing: ReaderSpacing { ReaderSpacing(rawValue: spacingName) ?? .normal }
+
+    /// About 230 words a minute.
+    private var minutes: Int {
+        let words = article.text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        return max(1, Int((Double(words) / 230).rounded()))
+    }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
                 StartBackdrop()
                 Color.black.opacity(0.42).ignoresSafeArea()
-                ReaderWebView(html: html, isPrivate: isPrivate, topInset: proxy.safeAreaInsets.top + 64)
+                ReaderWebView(html: html, css: css, isPrivate: isPrivate, topInset: proxy.safeAreaInsets.top + 64)
                     .ignoresSafeArea()
                 // A soft fade under the controls, so text slides away beneath them.
                 LinearGradient(colors: [.black.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
@@ -130,6 +165,24 @@ struct ReaderView: View {
             }
             .frame(height: 44)
             .background(Capsule().fill(Color.white.opacity(0.08)))
+            HStack(spacing: 6) {
+                ForEach(ReaderSpacing.allCases) { option in
+                    let on = option == spacing
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { spacingName = option.rawValue }
+                    } label: {
+                        Image(systemName: option.symbol)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 38)
+                            .background(Capsule().fill(Color.white.opacity(on ? 0.2 : 0.06)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(option.name) line spacing")
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
                 ForEach(ReaderFont.allCases) { option in
                     let on = option == font
@@ -172,15 +225,15 @@ struct ReaderView: View {
     }
 
     private var html: String {
-        let byline = article.byline.map { "<p class=\"byline\">\(escape($0))</p>" } ?? ""
+        let details = [article.byline, "\(minutes) min read"].compactMap { $0 }.joined(separator: " · ")
+        let byline = "<p class=\"byline\">\(escape(details))</p>"
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
           :root { color-scheme: dark; }
           html, body { background: transparent; }
-          body { font-family: \(font.css); font-size: \(Int(19 * textScale))px; line-height: 1.6;
-                 max-width: 42em; margin: 0 auto; padding: 12px 22px 80px;
+          body { max-width: 42em; margin: 0 auto; padding: 12px 22px 80px;
                  color: rgba(255,255,255,0.92); -webkit-text-size-adjust: none; }
           h1 { font-size: 1.7em; line-height: 1.2; margin: 0.2em 0 0.25em; color: #fff; }
           h2, h3 { color: #fff; }
@@ -192,11 +245,17 @@ struct ReaderView: View {
           blockquote { border-left: 3px solid rgba(255,255,255,0.35); margin-left: 0; padding-left: 1em;
                        color: rgba(255,255,255,0.7); }
           hr { border: none; border-top: 1px solid rgba(255,255,255,0.15); }
-        </style></head><body>
+        </style><style id="poyolu-reader"></style></head><body>
         <h1>\(escape(article.title))</h1>\(byline)
         \(article.html)
         </body></html>
         """
+    }
+
+    /// Font, size and spacing. Changed in place (no reload), so the
+    /// article keeps its place as they change.
+    private var css: String {
+        "body { font-family: \(font.css); font-size: \(Int(19 * textScale))px; line-height: \(spacing.lineHeight); }"
     }
 
     private func escape(_ text: String) -> String {
@@ -209,6 +268,7 @@ struct ReaderView: View {
 /// A web view with JavaScript turned off, for showing Reader content.
 private struct ReaderWebView: UIViewRepresentable {
     let html: String
+    let css: String
     let isPrivate: Bool
     var topInset: CGFloat = 0
 
@@ -232,7 +292,15 @@ private struct ReaderWebView: UIViewRepresentable {
         }
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
-            webView.loadHTMLString(html, baseURL: nil)
+            context.coordinator.lastCSS = css
+            let styled = html.replacingOccurrences(of: "<style id=\"poyolu-reader\"></style>",
+                                                   with: "<style id=\"poyolu-reader\">\(css)</style>")
+            webView.loadHTMLString(styled, baseURL: nil)
+        } else if context.coordinator.lastCSS != css {
+            // Swap the style in place; the reading position stays put.
+            context.coordinator.lastCSS = css
+            let literal = String(data: (try? JSONEncoder().encode(css)) ?? Data(), encoding: .utf8) ?? "\"\""
+            webView.evaluateJavaScript("document.getElementById('poyolu-reader').textContent = \(literal);")
         }
     }
 
@@ -240,5 +308,6 @@ private struct ReaderWebView: UIViewRepresentable {
 
     final class Coordinator {
         var lastHTML: String?
+        var lastCSS: String?
     }
 }

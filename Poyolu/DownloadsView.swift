@@ -1,3 +1,4 @@
+import LocalAuthentication
 import PoyoluCore
 import QuickLook
 import SwiftUI
@@ -112,22 +113,47 @@ struct DownloadsView: View {
 struct PrivateLockView: View {
     @Environment(BrowserModel.self) private var model
 
+    /// "Face ID", "Touch ID" or "Passcode", for the unlock button.
+    private var method: (name: String, symbol: String) {
+        let context = LAContext()
+        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        switch context.biometryType {
+        case .faceID: return ("Face ID", "faceid")
+        case .touchID: return ("Touch ID", "touchid")
+        case .opticID: return ("Optic ID", "opticid")
+        default: return ("Passcode", "lock.open")
+        }
+    }
+
     var body: some View {
         ZStack {
+            // Private's look: black and white only, the page hidden behind.
             Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
-            VStack(spacing: 16) {
+            Color.black.opacity(0.55).ignoresSafeArea()
+            VStack(spacing: 14) {
                 Image(systemName: "lock.fill")
-                    .scaledFont(44, relativeTo: .largeTitle)
-                    .foregroundStyle(.purple)
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.bottom, 4)
                 Text("Private Tabs Locked")
-                    .font(.title3.weight(.semibold))
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("Unlock to see your Private tabs.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white.opacity(0.6))
                 Button {
                     Task { await model.unlockPrivateTabs() }
                 } label: {
-                    Text("Unlock").frame(minWidth: 160)
+                    Label("Unlock with \(method.name)", systemImage: method.symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 24)
+                        .frame(height: 50)
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.purple)
+                .buttonStyle(SinkButtonStyle())
+                .spotGlass(Capsule())
+                .padding(.top, 10)
                 Button("Switch to Normal Tabs") {
                     if let normal = model.tabs.tabs(in: .normal).last {
                         model.select(normal.id)
@@ -135,9 +161,13 @@ struct PrivateLockView: View {
                         model.newTab(mode: .normal)
                     }
                 }
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white.opacity(0.7))
+                .padding(.top, 4)
             }
             .padding()
         }
+        .preferredColorScheme(.dark)
         .task { await model.unlockPrivateTabs() }
     }
 }

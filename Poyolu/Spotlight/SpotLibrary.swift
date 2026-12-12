@@ -73,7 +73,7 @@ struct LibraryView: View {
     private var head: String {
         switch model.librarySection {
         case .history: "Recent"
-        case .bookmarks: "Favorites"
+        case .bookmarks: "Bookmarks"
         case .downloads: "Downloads"
         }
     }
@@ -101,22 +101,7 @@ struct LibraryView: View {
                 }
             }
         case .bookmarks:
-            if model.essentials.pins.isEmpty {
-                empty("No bookmarks yet", "Tap the star in a page's ··· menu to add one.")
-            } else {
-                SpotGroup {
-                    ForEach(model.essentials.pins) { pin in
-                        row(title: pin.title, subtitle: AddressResolver.displayHost(for: pin.url), meta: "",
-                            symbol: "star.fill", color: spotSiteColor(pin.url)) { openPage(pin.url) }
-                            .contextMenu {
-                                Button { UIPasteboard.general.url = pin.url } label: { Label("Copy Link", systemImage: "link") }
-                                Button(role: .destructive) { model.removePin(pin.id) } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                    }
-                }
-            }
+            BookmarksSection(open: openPage)
         case .downloads:
             let records = model.downloads.list.records
             if records.isEmpty {
@@ -190,5 +175,203 @@ struct LibraryView: View {
         case .cancelled: return "Cancelled"
         case .finished: return ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
         }
+    }
+}
+
+/// Bookmarks for one Space at a time (chips along the top), folders first,
+/// then the bookmarks outside any folder. Hold a row for its options.
+private struct BookmarksSection: View {
+    @Environment(BrowserModel.self) private var model
+    let open: (URL) -> Void
+    @State private var spaceID: UUID?
+    @State private var folderID: UUID?
+    @State private var naming: NameRequest?
+    @State private var name = ""
+
+    private enum NameRequest: Identifiable, Equatable {
+        case newFolder, renameFolder(UUID), renameBookmark(UUID)
+        var id: String {
+            switch self {
+            case .newFolder: "new"
+            case .renameFolder(let id): "f\(id)"
+            case .renameBookmark(let id): "b\(id)"
+            }
+        }
+    }
+
+    private var space: UUID { spaceID ?? model.spaces.currentID }
+    private var store: BookmarkStore { model.bookmarks }
+    private var folder: BookmarkStore.Folder? { folderID.flatMap { id in store.folders.first { $0.id == id } } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            spaceChips
+            if let folder {
+                Button {
+                    withAnimation(Spot.motion) { folderID = nil }
+                } label: {
+                    Label(model.spaces.space(space)?.name ?? "Bookmarks", systemImage: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+                Text(folder.name).font(.system(size: 22, weight: .bold)).padding(.bottom, 8)
+            }
+            let folders = folderID == nil ? store.folders(in: space) : []
+            let items = store.bookmarks(in: space, folder: folderID)
+            if folders.isEmpty && items.isEmpty {
+                VStack(spacing: 6) {
+                    Text(folderID == nil ? "No bookmarks in this Space" : "This folder is empty")
+                        .font(.system(size: 17, weight: .semibold))
+                    Text("Tap the star in a page's ··· menu to bookmark it in the current Space.")
+                        .font(.system(size: 14)).foregroundStyle(Spot.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+            } else {
+                SpotGroup {
+                    ForEach(folders) { folder in
+                        folderRow(folder)
+                    }
+                    ForEach(items) { bookmark in
+                        bookmarkRow(bookmark)
+                    }
+                }
+            }
+            if folderID == nil {
+                Color.clear.frame(height: 14)
+                SpotGroup {
+                    Button {
+                        name = ""
+                        naming = .newFolder
+                    } label: {
+                        Label("New Folder", systemImage: "folder.badge.plus")
+                            .font(.system(size: 16))
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .alert(alertTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("Name", text: $name)
+            Button("Save") { saveName() }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Cancel", role: .cancel) { naming = nil }
+        }
+        .onChange(of: spaceID) { _, _ in folderID = nil }
+    }
+
+    private var spaceChips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(model.spaces.spaces) { item in
+                    let on = item.id == space
+                    Button {
+                        withAnimation(Spot.motion) { spaceID = item.id }
+                    } label: {
+                        Text(item.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(on ? .white : .white.opacity(0.55))
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(Capsule().fill(Color.white.opacity(on ? 0.2 : 0.06)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .padding(.vertical, 10)
+    }
+
+    private func folderRow(_ folder: BookmarkStore.Folder) -> some View {
+        Button {
+            withAnimation(Spot.motion) { folderID = folder.id }
+        } label: {
+            HStack(spacing: 12) {
+                SpotIconSquare(symbol: "folder.fill", color: Color.white.opacity(0.16), side: 34, radius: 10)
+                Text(folder.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(store.count(in: folder))").font(.system(size: 13)).foregroundStyle(Spot.secondary)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 60)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                name = folder.name
+                naming = .renameFolder(folder.id)
+            } label: { Label("Rename", systemImage: "pencil") }
+            Button(role: .destructive) { store.removeFolder(folder.id) } label: {
+                Label("Delete Folder", systemImage: "trash")
+            }
+        }
+    }
+
+    private func bookmarkRow(_ bookmark: BookmarkStore.Bookmark) -> some View {
+        Button {
+            open(bookmark.url)
+        } label: {
+            HStack(spacing: 12) {
+                SpotIconSquare(symbol: "star.fill", color: spotSiteColor(bookmark.url), side: 34, radius: 10)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(bookmark.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                    Text(AddressResolver.displayHost(for: bookmark.url))
+                        .font(.system(size: 13)).foregroundStyle(Spot.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 60)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button { UIPasteboard.general.url = bookmark.url } label: { Label("Copy Link", systemImage: "doc.on.doc") }
+            Button {
+                name = bookmark.title
+                naming = .renameBookmark(bookmark.id)
+            } label: { Label("Rename", systemImage: "pencil") }
+            Menu {
+                Button("Not in a Folder") { store.move(bookmark.id, to: nil, spaceID: bookmark.spaceID) }
+                ForEach(store.folders(in: bookmark.spaceID)) { folder in
+                    Button(folder.name) { store.move(bookmark.id, to: folder.id, spaceID: folder.spaceID) }
+                }
+            } label: { Label("Move to Folder", systemImage: "folder") }
+            Menu {
+                ForEach(model.spaces.spaces) { item in
+                    Button(item.name) { store.move(bookmark.id, to: nil, spaceID: item.id) }
+                }
+            } label: { Label("Move to Space", systemImage: "square.on.square") }
+            Button(role: .destructive) { store.remove(bookmark.id) } label: { Label("Delete", systemImage: "trash") }
+        }
+    }
+
+    private var alertTitle: String {
+        switch naming {
+        case .newFolder: "New Folder"
+        case .renameFolder: "Rename Folder"
+        case .renameBookmark: "Rename Bookmark"
+        case nil: ""
+        }
+    }
+
+    private func saveName() {
+        switch naming {
+        case .newFolder: store.addFolder(named: name, spaceID: space)
+        case .renameFolder(let id): store.renameFolder(id, to: name)
+        case .renameBookmark(let id): store.rename(id, to: name)
+        case nil: break
+        }
+        naming = nil
     }
 }

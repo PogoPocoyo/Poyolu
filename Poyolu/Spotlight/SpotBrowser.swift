@@ -48,6 +48,9 @@ struct SpotBrowser: View {
     @State private var selection: TextSelection?
     @State private var searchFrom: SpotMode = .home
     @State private var pillDX: CGFloat = 0
+    /// How far a swipe on the bar has pushed the page sideways, Safari
+    /// style: the page follows the finger and the next tab slides in.
+    @State private var swipeDX: CGFloat = 0
     /// True while a finger drags the address pill. Resets by itself however
     /// the drag ends, even when it's cancelled without an end event.
     @GestureState private var pillDragging = false
@@ -111,6 +114,7 @@ struct SpotBrowser: View {
                     .opacity(mode == .tabs ? 1 : 0)
                     .allowsHitTesting(mode == .tabs)
                     .accessibilityHidden(mode != .tabs)
+                swipeNeighbor
                 pageLayer
                 searchDim
                 suggestions
@@ -155,7 +159,9 @@ struct SpotBrowser: View {
         .onChange(of: pillDragging) { _, dragging in
             guard !dragging else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                if !pillDragging, pillDX != 0 { withAnimation(Spot.pillMotion) { pillDX = 0 } }
+                if !pillDragging, pillDX != 0 || swipeDX != 0 {
+                    withAnimation(Spot.pillMotion) { pillDX = 0; swipeDX = 0 }
+                }
             }
         }
         .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
@@ -216,7 +222,7 @@ struct SpotBrowser: View {
         // In the tab grid the page's own blurred picture covers it (when
         // the page has one).
         let gridCovers = gridShowsPage && model.selectedWebTab?.snapshot != nil
-        return (mode == .page && !pinching) || (mode == .search && searchFrom == .page) || gridCovers
+        return (mode == .page && !pinching && swipeDX == 0) || (mode == .search && searchFrom == .page) || gridCovers
             || model.isShowingSettings || model.isShowingLibrary
     }
 
@@ -490,6 +496,90 @@ struct SpotBrowser: View {
         }
     }
 
+    /// The tabs a swipe on the bar moves between: this group's pages (and
+    /// the current tab).
+    private var swipeTabs: [TabRecord] {
+        let selected = model.tabs.selectedID
+        return model.sectionTabs.filter { $0.url != nil || $0.id == selected }
+    }
+
+    /// The tab a swipe would land on: +1 the next, -1 the previous. Nil
+    /// past the last tab (a new tab, as in Safari) or before the first.
+    private func swipeTarget(_ step: Int) -> TabRecord? {
+        let tabs = swipeTabs
+        guard let index = tabs.firstIndex(where: { $0.id == model.tabs.selectedID }),
+              tabs.indices.contains(index + step) else { return nil }
+        return tabs[index + step]
+    }
+
+    /// Lets go of a swipe: far or fast enough, the page slides away and the
+    /// next tab (or a new one, past the last) takes its place; otherwise it
+    /// springs back.
+    private func finishSwipe(_ dx: CGFloat, predicted: CGFloat) {
+        let step = dx < 0 ? 1 : -1
+        let target = swipeTarget(step)
+        let far = abs(dx) > W * 0.28 || (abs(predicted) > W * 0.55 && predicted * dx > 0)
+        guard far, target != nil || step > 0 else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                swipeDX = 0
+                pillDX = 0
+            }
+            return
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.92), completionCriteria: .logicallyComplete) {
+            swipeDX = step > 0 ? -(W + Self.swipeGap) : W + Self.swipeGap
+            pillDX = 0
+        } completion: {
+            // The next tab's page takes over from its picture where it
+            // already is: no second animation.
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                transition = .fade
+                if let target {
+                    model.select(target.id)
+                } else {
+                    model.newTab(mode: model.selectedMode, focus: false)
+                }
+                swipeDX = 0
+            }
+        }
+    }
+
+    private static let swipeGap: CGFloat = 14
+
+    /// The tab sliding in beside the page during a swipe on the bar: its
+    /// picture, or a new tab's start page past the last tab.
+    @ViewBuilder private var swipeNeighbor: some View {
+        if mode == .page, swipeDX != 0 {
+            let step = swipeDX < 0 ? 1 : -1
+            let target = swipeTarget(step)
+            if target != nil || step > 0 {
+                ZStack {
+                    if let tab = target, tab.url != nil {
+                        let live = model.webTab(for: tab.id)?.snapshot
+                        Color.white
+                        PagePicture(url: live == nil ? tab.url : nil, snapshot: live)
+                    } else {
+                        // A new tab: the start page, over the real background.
+                        VStack(spacing: 14) {
+                            PoyoluLogo().frame(width: 46, height: 46)
+                            Text("New Tab")
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.42))
+                        }
+                    }
+                }
+                .frame(width: W, height: H)
+                .clipShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                .offset(x: (step > 0 ? W + Self.swipeGap : -(W + Self.swipeGap)) + swipeDX)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
     private func switchTab(_ step: Int) {
         let tabs = model.sectionTabs
         guard let index = tabs.firstIndex(where: { $0.id == model.tabs.selectedID }) else { return }
@@ -698,8 +788,9 @@ struct SpotBrowser: View {
         let scale = inTabs ? k : pinch
         let offset = inTabs
             ? CGSize(width: card.minX, height: card.minY)
-            : CGSize(width: (1 - pinch) * W / 2, height: (1 - pinch) * H / 2)
-        let radius: CGFloat = inTabs ? 22 / k : (pinch < 1 ? 40 / max(pinch, 0.1) : 0)
+            : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
+        let radius: CGFloat = inTabs ? 22 / k
+            : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
         return ZStack {
             if let webTab = model.selectedWebTab {
                 WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
@@ -1098,7 +1189,16 @@ struct SpotBrowser: View {
             .onChanged { value in
                 guard mode == .page, config.sideSwipeAction != .off else { return }
                 let dx = value.translation.width
-                if abs(dx) > abs(value.translation.height) { pillDX = max(-140, min(140, dx)) }
+                guard abs(dx) > abs(value.translation.height) || swipeDX != 0 else { return }
+                if config.sideSwipeAction == .switchTabs {
+                    // The page follows the finger; with nothing that way
+                    // (before the first tab) it only gives a little.
+                    let room = swipeTarget(dx < 0 ? 1 : -1) != nil || dx < 0
+                    swipeDX = room ? dx : dx * 0.25
+                    pillDX = max(-60, min(60, dx * 0.3))
+                } else {
+                    pillDX = max(-140, min(140, dx))
+                }
             }
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
@@ -1109,6 +1209,10 @@ struct SpotBrowser: View {
                     return
                 }
                 guard mode == .page else { return }
+                if swipeDX != 0 {
+                    finishSwipe(dx, predicted: value.predictedEndTranslation.width)
+                    return
+                }
                 if abs(dx) > 60, abs(dx) > abs(dy) {
                     switch config.sideSwipeAction {
                     case .switchTabs: switchTab(dx < 0 ? 1 : -1); return
