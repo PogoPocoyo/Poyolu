@@ -43,38 +43,7 @@ struct BrowserView: View {
             new > old ? .success : .impact(weight: .light)
         }
         .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
-        .alert("Passkey Sign-in Isn't Available Here",
-               isPresented: Binding(get: { model.passkeyFallbackURL != nil },
-                                    set: { if !$0 { model.passkeyFallbackURL = nil } }),
-               presenting: model.passkeyFallbackURL) { url in
-            Button("Open in Safari") {
-                model.openInSafari(url)
-                model.passkeyFallbackURL = nil
-            }
-            Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
-        } message: { _ in
-            Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
-        }
-        // HTTPS-only: the site has no working secure version.
-        .alert("Not Secure",
-               isPresented: Binding(get: { model.insecurePrompt != nil },
-                                    set: { if !$0 { model.insecurePrompt = nil } }),
-               presenting: model.insecurePrompt) { prompt in
-            Button("Continue to Site", role: .destructive) { model.continueInsecure(prompt) }
-            Button("Go Back", role: .cancel) { model.insecurePrompt = nil }
-        } message: { prompt in
-            Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
-        }
-        // Two-way Zen sync would delete several items in Zen: ask first.
-        .alert("Remove in Zen Too?",
-               isPresented: Binding(get: { model.zen.pendingDeletion != nil },
-                                    set: { _ in }),
-               presenting: model.zen.pendingDeletion) { _ in
-            Button("Remove in Zen", role: .destructive) { model.zen.confirmDeletion() }
-            Button("Keep in Zen", role: .cancel) { model.zen.keepInZen() }
-        } message: { pending in
-            Text(Self.zenDeletionMessage(pending))
-        }
+        .modifier(BrowserAlerts())
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()
@@ -137,6 +106,49 @@ struct BrowserView: View {
                    file: model.downloads.pendingPrivateExport?.fileURL) { _ in
             model.downloads.finishPrivateExport()
         }
+    }
+
+}
+
+/// The app-wide alerts, kept apart from BrowserView's body so the compiler
+/// can type-check it in reasonable time.
+private struct BrowserAlerts: ViewModifier {
+    @Environment(BrowserModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Passkey Sign-in Isn't Available Here",
+                   isPresented: Binding(get: { model.passkeyFallbackURL != nil },
+                                        set: { if !$0 { model.passkeyFallbackURL = nil } }),
+                   presenting: model.passkeyFallbackURL) { url in
+                Button("Open in Safari") {
+                    model.openInSafari(url)
+                    model.passkeyFallbackURL = nil
+                }
+                Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
+            } message: { _ in
+                Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
+            }
+            // HTTPS-only: the site has no working secure version.
+            .alert("Not Secure",
+                   isPresented: Binding(get: { model.insecurePrompt != nil },
+                                        set: { if !$0 { model.insecurePrompt = nil } }),
+                   presenting: model.insecurePrompt) { prompt in
+                Button("Continue to Site", role: .destructive) { model.continueInsecure(prompt) }
+                Button("Go Back", role: .cancel) { model.insecurePrompt = nil }
+            } message: { prompt in
+                Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
+            }
+            // Two-way Zen sync would delete several items in Zen: ask first.
+            .alert("Remove in Zen Too?",
+                   isPresented: Binding(get: { model.zen.pendingDeletion != nil },
+                                        set: { _ in }),
+                   presenting: model.zen.pendingDeletion) { _ in
+                Button("Remove in Zen", role: .destructive) { model.zen.confirmDeletion() }
+                Button("Keep in Zen", role: .cancel) { model.zen.keepInZen() }
+            } message: { pending in
+                Text(Self.zenDeletionMessage(pending))
+            }
     }
 
     static func zenDeletionMessage(_ pending: ZenSyncStore.PendingDeletion) -> String {
