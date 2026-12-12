@@ -128,6 +128,7 @@ struct SpotOverview: View, Equatable {
                 if let id = renaming { model.spaces.rename(id, to: newName) }
                 renaming = nil
             }
+            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
@@ -374,9 +375,14 @@ struct SpotOverview: View, Equatable {
                 segment(.space(space.id)) {
                     Text(groupName(space)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 }
-                .contextMenu {
-                    Button("Rename", systemImage: "pencil") { startRenaming(space) }
-                }
+                // Hold a group to rename that group. (A context menu here
+                // could keep the first group's action, so it renamed the
+                // wrong one.)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { shown = .space(space.id) }
+                    startRenaming(spaceID: space.id)
+                })
             }
             // A new, empty tab group, at the end of the groups.
             Button(action: addGroup) {
@@ -417,9 +423,11 @@ struct SpotOverview: View, Equatable {
         model.showToast("New tab group")
     }
 
-    private func startRenaming(_ space: SpaceStore.Space) {
+    /// Asks for a new name for one group, found by its id at that moment.
+    private func startRenaming(spaceID: UUID) {
+        guard let space = model.spaces.space(spaceID) else { return }
         newName = space.name
-        renaming = space.id
+        renaming = spaceID
     }
 
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
@@ -463,7 +471,7 @@ struct SpotOverview: View, Equatable {
             groupRow("Done", symbol: "checkmark") { done(shown) }
             if case .space(let id) = shown, let space = model.spaces.space(id) {
                 Divider().overlay(Color.white.opacity(0.1))
-                groupRow("Rename Group", symbol: "pencil") { startRenaming(space) }
+                groupRow("Rename Group", symbol: "pencil") { startRenaming(spaceID: space.id) }
             }
             if !tabs.isEmpty {
                 Divider().overlay(Color.white.opacity(0.1))
