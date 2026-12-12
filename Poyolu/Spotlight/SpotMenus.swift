@@ -75,13 +75,18 @@ struct SpotPageMenu: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: next)
     }
 
+    /// The menu, top to bottom: the page (with bookmark), four everyday
+    /// actions as tiles, this site's settings as one tidy group, places
+    /// to go as a row of icons, and the tab itself at the foot.
     private var content: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             header
-            actionGrid
-            siteChips
+            quickTiles
+            siteGroup
+            placesRow
+            footer
         }
-        .padding(16)
+        .padding(14)
         .foregroundStyle(ink)
     }
 
@@ -89,22 +94,23 @@ struct SpotPageMenu: View {
         HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(spotSiteColor(url, live: webTab?.siteColor))
-                .frame(width: 32, height: 32)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? ""))
+                .frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? "Start Page"))
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                 Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }
             Spacer(minLength: 4)
-            textSize
             roundButton(model.isSelectedPagePinned ? "star.fill" : "star",
-                  label: model.isSelectedPagePinned ? "Remove bookmark" : "Add bookmark") {
+                        label: model.isSelectedPagePinned ? "Remove bookmark" : "Add bookmark") {
                 let pinned = model.isSelectedPagePinned
                 model.togglePinForSelectedPage()
                 model.showToast(pinned ? "Bookmark removed" : "Bookmarked")
             }
+            .disabled(url == nil)
         }
+        .padding(.horizontal, 2)
     }
 
     private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -112,149 +118,209 @@ struct SpotPageMenu: View {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 36, height: 36)
-                .background(Circle().fill(ink.opacity(0.12)))
+                .background(Circle().fill(ink.opacity(0.1)))
                 .contentShape(Circle())
         }
         .buttonStyle(SinkButtonStyle())
         .accessibilityLabel(label)
     }
 
+    // MARK: Tiles
+
+    private var quickTiles: some View {
+        HStack(spacing: 8) {
+            tile("Reload", symbol: webTab?.isLoading == true ? "xmark" : "arrow.clockwise") { then { model.reloadOrStop() } }
+            tile("Share", symbol: "square.and.arrow.up") {
+                then { withAnimation(Spot.motion) { model.isShowingShare = true } }
+            }
+            tile("Reader", symbol: "doc.plaintext") { then { model.showReader() } }
+            tile("Find", symbol: "magnifyingglass") { then { model.findInPage() } }
+        }
+        .disabled(webTab == nil)
+        .opacity(webTab == nil ? 0.45 : 1)
+    }
+
+    private func tile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 18, weight: .medium))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 62)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(SinkButtonStyle())
+    }
+
+    // MARK: This site
+
+    private var siteGroup: some View {
+        let blocking = model.settings.contentBlocking && model.sitePreferences.blockingEnabled(for: url)
+        let bar = model.selectedSiteBar
+        let blocked = webTab?.blockedCount ?? 0
+        let tint = bar.tint ?? model.toolbar.matchesSiteColor
+        let shrink = bar.shrink ?? model.settings.hideToolbarOnScroll
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                rowIcon("textformat.size")
+                Text("Text Size").font(.system(size: 15))
+                Spacer(minLength: 4)
+                textSize
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 50)
+            divider
+            toggleRow("JavaScript", symbol: "curlybraces", on: model.isJavaScriptOnForSelectedSite) {
+                model.toggleJavaScriptForSelectedSite()
+            }
+            divider
+            toggleRow("Block Trackers", detail: blocking && blocked > 0 ? "\(blocked) blocked" : nil,
+                      symbol: "shield.lefthalf.filled", on: blocking) {
+                if model.settings.contentBlocking { model.toggleBlockingForSelectedSite() }
+            }
+            divider
+            toggleRow("Desktop Site", symbol: "desktopcomputer", on: model.selectedSitePreferences.desktopSite ?? false) {
+                model.toggleDesktopSite()
+            }
+            divider
+            toggleRow("Bar Takes Site Color", symbol: "paintpalette", on: tint) {
+                model.updateSelectedSiteBar { $0.tint = !tint }
+            }
+            divider
+            toggleRow("Shrink Bar on Scroll", symbol: "arrow.down.right.and.arrow.up.left", on: shrink) {
+                model.updateSelectedSiteBar { $0.shrink = !shrink }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
+        .disabled(url == nil)
+        .opacity(url == nil ? 0.45 : 1)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(ink.opacity(0.1)).frame(height: 0.5).padding(.leading, 48)
+    }
+
+    private func rowIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .medium))
+            .frame(width: 24)
+    }
+
+    private func toggleRow(_ title: String, detail: String? = nil, symbol: String, on: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(Spot.motion) { action() }
+        } label: {
+            HStack(spacing: 12) {
+                rowIcon(symbol)
+                Text(title).font(.system(size: 15)).lineLimit(1)
+                if let detail {
+                    Text(detail).font(.system(size: 13)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                SpotMiniSwitch(on: on, ink: ink)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(on ? "On" : "Off")
+    }
+
     private var textSize: some View {
         let zoom = model.selectedSitePreferences.zoom ?? 1.0
         return HStack(spacing: 0) {
             Button { model.zoom(by: -1) } label: {
-                Text("A").font(.system(size: 12, weight: .bold)).frame(width: 30, height: 36)
+                Image(systemName: "minus").font(.system(size: 12, weight: .bold)).frame(width: 34, height: 32)
             }
             .accessibilityLabel("Smaller text")
             Button { model.zoom(by: 0) } label: {
                 Text("\(Int((zoom * 100).rounded()))%")
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .frame(width: 38, height: 36)
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .frame(width: 46, height: 32)
                     .contentTransition(.numericText())
             }
             .accessibilityLabel("Reset text size")
             Button { model.zoom(by: 1) } label: {
-                Text("A").font(.system(size: 17, weight: .bold)).frame(width: 30, height: 36)
+                Image(systemName: "plus").font(.system(size: 12, weight: .bold)).frame(width: 34, height: 32)
             }
             .accessibilityLabel("Bigger text")
         }
         .buttonStyle(.plain)
-        .background(Capsule().fill(ink.opacity(0.12)))
+        .background(Capsule().fill(ink.opacity(0.1)))
         .animation(Spot.motion, value: zoom)
     }
 
-    private struct Action: Identifiable {
+    // MARK: Places and the tab
+
+    private struct Place: Identifiable {
         let id: String
         let symbol: String
-        let on: Bool
         let run: () -> Void
     }
 
-    private var actions: [Action] {
-        var list: [Action] = []
+    private var places: [Place] {
+        var list: [Place] = []
         // Bar buttons the person moved into the menu come first.
         for kind in model.toolbar.kinds(.menu) where ([.back, .forward, .tabs] as [ToolbarItemKind]).contains(kind) {
-            list.append(Action(id: kind.barTitle, symbol: kind.symbol, on: false) { then { run(kind) } })
+            list.append(Place(id: kind.barTitle, symbol: kind.symbol) { then { run(kind) } })
         }
         list += [
-            Action(id: "Reader", symbol: "doc.plaintext", on: model.readerArticle != nil) { then { model.showReader() } },
-            Action(id: "Find", symbol: "magnifyingglass", on: false) { then { model.findInPage() } },
-            Action(id: "Share", symbol: "square.and.arrow.up", on: false) {
-                then { withAnimation(Spot.motion) { model.isShowingShare = true } }
-            },
-            Action(id: "Reload", symbol: "arrow.clockwise", on: false) { then { model.reloadOrStop() } },
-            Action(id: "New tab", symbol: "plus", on: false) {
-                then { model.newTab(mode: model.selectedMode, focus: false) }
-            },
-            Action(id: "Private", symbol: "eyeglasses", on: false) { then { model.newTab(mode: .private, focus: false) } },
-            Action(id: "History", symbol: "clock.arrow.circlepath", on: false) { then { open(.history) } },
-            Action(id: "Bookmarks", symbol: "bookmark", on: false) { then { open(.bookmarks) } },
-            Action(id: "Downloads", symbol: "arrow.down.circle", on: false) { then { open(.downloads) } },
-            Action(id: "Edit bar", symbol: "slider.horizontal.3", on: false) { then { openSettings(.toolbar) } },
-            Action(id: "Settings", symbol: "gearshape", on: false) { then { openSettings(.root) } },
-            Action(id: "Close tab", symbol: "xmark", on: false) { then { model.closeSelectedTab() } },
+            Place(id: "History", symbol: "clock.arrow.circlepath") { then { open(.history) } },
+            Place(id: "Bookmarks", symbol: "book") { then { open(.bookmarks) } },
+            Place(id: "Downloads", symbol: "arrow.down.circle") { then { open(.downloads) } },
+            Place(id: "Edit Bar", symbol: "slider.horizontal.3") { then { openSettings(.toolbar) } },
+            Place(id: "Settings", symbol: "gearshape") { then { openSettings(.root) } },
         ]
         return list
     }
 
-    private var actionGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 12) {
-            ForEach(actions) { action in
-                Button(action: action.run) {
-                    VStack(spacing: 6) {
-                        Image(systemName: action.symbol)
-                            .font(.system(size: 18, weight: .medium))
-                            .frame(width: 50, height: 50)
-                            .background(Circle().fill(action.on ? Spot.accent.opacity(0.35) : ink.opacity(0.12)))
-                        Text(action.id)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+    private var placesRow: some View {
+        HStack(spacing: 0) {
+            ForEach(places) { place in
+                Button(action: place.run) {
+                    VStack(spacing: 4) {
+                        Image(systemName: place.symbol).font(.system(size: 17, weight: .medium))
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(ink.opacity(0.08)))
+                        Text(place.id).font(.system(size: 10, weight: .medium)).lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(ink.opacity(0.75))
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SinkButtonStyle())
-                .disabled(webTab == nil && ["Reader", "Find", "Share", "Reload"].contains(action.id))
             }
         }
     }
 
-    private var siteChips: some View {
-        let blocking = model.settings.contentBlocking && model.sitePreferences.blockingEnabled(for: url)
-        let bar = model.selectedSiteBar
-        let blocked = webTab?.blockedCount ?? 0
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(site.isEmpty ? "This site" : site)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink.opacity(0.55))
-                .padding(.leading, 4)
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    chip("JavaScript", symbol: "curlybraces", on: model.isJavaScriptOnForSelectedSite) {
-                        model.toggleJavaScriptForSelectedSite()
-                    }
-                    chip(blocking ? "Blocking \(blocked)" : "Blocking", symbol: "shield.lefthalf.filled", on: blocking) {
-                        if model.settings.contentBlocking { model.toggleBlockingForSelectedSite() }
-                    }
-                    chip("Desktop", symbol: "desktopcomputer", on: model.selectedSitePreferences.desktopSite ?? false) {
-                        model.toggleDesktopSite()
-                    }
-                    chip("Site color", symbol: "paintpalette", on: bar.tint ?? model.toolbar.matchesSiteColor) {
-                        let on = bar.tint ?? model.toolbar.matchesSiteColor
-                        model.updateSelectedSiteBar { $0.tint = !on }
-                    }
-                    chip("Shrink bar", symbol: "arrow.down.right.and.arrow.up.left",
-                         on: bar.shrink ?? model.settings.hideToolbarOnScroll) {
-                        let on = bar.shrink ?? model.settings.hideToolbarOnScroll
-                        model.updateSelectedSiteBar { $0.shrink = !on }
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-            .scrollClipDisabled()
+    private var footer: some View {
+        HStack(spacing: 8) {
+            pill("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
+            pill("Private", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }
+            pill("Close Tab", symbol: "xmark", destructive: true) { then { model.closeSelectedTab() } }
         }
-        .disabled(url == nil)
     }
 
-    private func chip(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(Spot.motion) { action() }
-        } label: {
+    private func pill(_ title: String, symbol: String, destructive: Bool = false,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                Text(title).font(.system(size: 13, weight: .semibold))
+                Image(systemName: symbol).font(.system(size: 13, weight: .bold))
+                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(Capsule().fill(on ? ink.opacity(0.24) : Color.clear))
-            .overlay(Capsule().strokeBorder(ink.opacity(on ? 0 : 0.25), lineWidth: 1))
-            .foregroundStyle(on ? ink : ink.opacity(0.6))
+            .foregroundStyle(destructive ? Color(red: 0.95, green: 0.3, blue: 0.27) : ink)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .background(Capsule().fill(ink.opacity(0.08)))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityValue(on ? "On" : "Off")
+        .buttonStyle(SinkButtonStyle())
     }
 
     private func run(_ kind: ToolbarItemKind) {
@@ -417,5 +483,24 @@ struct SpotShareSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A small switch drawn in the menu's ink, so it reads on light glass and
+/// dark glass alike.
+struct SpotMiniSwitch: View {
+    let on: Bool
+    let ink: Color
+
+    var body: some View {
+        Capsule()
+            .fill(on ? Spot.switchOn : ink.opacity(0.16))
+            .frame(width: 40, height: 24)
+            .overlay(alignment: on ? .trailing : .leading) {
+                Circle().fill(.white)
+                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                    .padding(2)
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
     }
 }
