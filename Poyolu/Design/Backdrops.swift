@@ -1,3 +1,4 @@
+import MetalKit
 import SwiftUI
 import UIKit
 
@@ -125,37 +126,20 @@ struct SpotlightBackdrop: View {
     }
 }
 
-/// Soft blurred light drifting slowly, with dark edges: four blurred
-/// ellipses (the main colour low on the left, the pale light top right, a
-/// diagonal streak, and a dark mass bottom right) under a vignette. Laid
-/// out on the mockup's 390 x 844 screen and scaled to fit.
+/// Haze: soft warm light drifting slowly, with dark edges. The mockup's
+/// shapes are drawn once into a small picture, which Spicy Lyrics' cover
+/// drift (Kawarp) blurs and warps edge to edge, the warp kept the same in
+/// every direction so nothing looks stretched on a tall screen.
 struct HazeBackdrop: View {
     let colors: (UIColor, UIColor, UIColor)
     var drift = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var t1 = false
-    @State private var t2 = false
-    @State private var t3 = false
 
     var body: some View {
         GeometryReader { proxy in
-            let sx = proxy.size.width / 390, sy = proxy.size.height / 844
-            let k = min(sx, sy)
-            let (main, pale, streak) = colors
-            ZStack(alignment: .topLeading) {
-                Color(red: 0.071, green: 0.063, blue: 0.055)
-                blob(Color(uiColor: main), x: -150, y: 250, w: 450, h: 560, blur: 72, opacity: 0.85, sx: sx, sy: sy, k: k,
-                     scale: CGSize(width: t1 ? 1.12 : 1, height: t1 ? 1.12 : 1),
-                     shift: CGSize(width: t1 ? 46 : 0, height: t1 ? -38 : 0))
-                blob(Color(uiColor: pale), x: 120, y: -90, w: 380, h: 400, blur: 70, opacity: 0.78, sx: sx, sy: sy, k: k,
-                     scale: CGSize(width: t2 ? 0.9 : 1, height: t2 ? 0.9 : 1),
-                     shift: CGSize(width: t2 ? -52 : 0, height: t2 ? 40 : 0))
-                blob(Color(uiColor: streak), x: 120, y: -160, w: 150, h: 760, blur: 46, opacity: 0.42, sx: sx, sy: sy, k: k,
-                     scale: CGSize(width: t3 ? 1.3 : 1, height: 1),
-                     shift: CGSize(width: t3 ? 30 : 0, height: t3 ? 60 : 0), angle: 35)
-                blob(Color(white: 0.02), x: 90, y: 484, w: 470, h: 560, blur: 60, opacity: 0.82, sx: sx, sy: sy, k: k,
-                     scale: CGSize(width: t2 ? 0.9 : 1, height: t2 ? 0.9 : 1),
-                     shift: CGSize(width: t2 ? -52 : 0, height: t2 ? 40 : 0))
+            ZStack {
+                // Spicy Lyrics' dynamic cover drift (our MIT Kawarp port),
+                // fed with the Haze picture instead of an album cover.
+                DriftBackground(image: HazeArt.image(colors), still: !drift, warp: 0.7)
                 // Dark edges: clear in the middle, 78% black at the rim.
                 EllipticalGradient(stops: [.init(color: .clear, location: 0),
                                            .init(color: .clear, location: 0.42),
@@ -166,74 +150,170 @@ struct HazeBackdrop: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()
-            .animation(.easeInOut(duration: 1.1), value: main)
-            .animation(.easeInOut(duration: 1.1), value: pale)
         }
-        .onAppear(perform: startDrift)
-        .onChange(of: drift) { _, _ in startDrift() }
-    }
-
-    private func startDrift() {
-        guard drift, !reduceMotion else {
-            withAnimation(.easeInOut(duration: 0.6)) { t1 = false; t2 = false; t3 = false }
-            return
-        }
-        withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) { t1 = true }
-        withAnimation(.easeInOut(duration: 21).repeatForever(autoreverses: true)) { t2 = true }
-        withAnimation(.easeInOut(duration: 18).repeatForever(autoreverses: true)) { t3 = true }
-    }
-
-    private func blob(_ color: Color, x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, blur: CGFloat,
-                      opacity: Double, sx: CGFloat, sy: CGFloat, k: CGFloat,
-                      scale: CGSize, shift: CGSize, angle: Double = 0) -> some View {
-        Ellipse()
-            .fill(color)
-            .frame(width: w * sx, height: h * sy)
-            .scaleEffect(scale)
-            .offset(x: shift.width * sx, y: shift.height * sy)
-            .rotationEffect(.degrees(angle))
-            .blur(radius: blur * k)
-            .opacity(opacity)
-            .position(x: (x + w / 2) * sx, y: (y + h / 2) * sy)
     }
 }
 
-/// Fine, flickering film grain: a grey noise tile laid over the colours
-/// (overlay blend), jumping to a new place ten times a second.
-struct FilmGrain: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let tile: UIImage = {
-        let side = 192
-        var pixels = [UInt8](repeating: 0, count: side * side)
-        var seed: UInt32 = 0x9E37_79B9
-        for index in pixels.indices {
-            seed ^= seed << 13
-            seed ^= seed >> 17
-            seed ^= seed << 5
-            pixels[index] = UInt8(truncatingIfNeeded: 30 + Int(seed % 196))
-        }
-        let provider = CGDataProvider(data: Data(pixels) as CFData)!
-        let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: side,
-                            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
-                            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
-        return UIImage(cgImage: image, scale: 3, orientation: .up)
-    }()
-    private static let jumps: [CGSize] = [.zero, CGSize(width: -37, height: 22), CGSize(width: 19, height: -41),
-                                          CGSize(width: -11, height: 47), CGSize(width: 43, height: 9)]
+/// The Haze picture the drift starts from: the mockup's four soft shapes on
+/// a 390 x 844 screen (drawn at half size; the drift blurs them).
+@MainActor
+enum HazeArt {
+    private static var cache: [String: UIImage] = [:]
 
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.1)) { context in
-            let step = reduceMotion ? 0 : Int(context.date.timeIntervalSinceReferenceDate * 10) % Self.jumps.count
-            Rectangle()
-                .fill(ImagePaint(image: Image(uiImage: Self.tile)))
-                .padding(-60)
-                .offset(Self.jumps[step])
+    static func image(_ colors: (UIColor, UIColor, UIColor)) -> UIImage {
+        let key = [colors.0, colors.1, colors.2].map(\.description).joined(separator: "|")
+        if let cached = cache[key] { return cached }
+        let size = CGSize(width: 195, height: 422)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            let cg = context.cgContext
+            UIColor(red: 0.071, green: 0.063, blue: 0.055, alpha: 1).setFill()
+            cg.fill(CGRect(origin: .zero, size: size))
+            func blob(_ color: UIColor, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+                      _ alpha: CGFloat, angle: CGFloat = 0) {
+                let rect = CGRect(x: x / 2, y: y / 2, width: w / 2, height: h / 2)
+                cg.saveGState()
+                cg.translateBy(x: rect.midX, y: rect.midY)
+                cg.rotate(by: angle * .pi / 180)
+                color.withAlphaComponent(alpha).setFill()
+                cg.fillEllipse(in: CGRect(x: -rect.width / 2, y: -rect.height / 2, width: rect.width, height: rect.height))
+                cg.restoreGState()
+            }
+            blob(colors.0, -150, 250, 450, 560, 0.85)
+            blob(colors.1, 120, -90, 380, 400, 0.78)
+            blob(colors.2, 120, -160, 150, 760, 0.42, angle: 35)
+            blob(UIColor(white: 0.02, alpha: 1), 90, 484, 470, 560, 0.82)
         }
-        .blendMode(.overlay)
-        .opacity(0.55)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        if cache.count > 24 { cache.removeAll() }
+        cache[key] = image
+        return image
     }
+}
+
+/// Film grain that never repeats: every pixel gets a fresh random value
+/// every frame (a PCG hash of its position and a new random seed), drawn
+/// by the GPU as light and dark specks over whatever is below.
+struct FilmGrain: View {
+    var body: some View {
+        GrainView()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct GrainView: UIViewRepresentable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeCoordinator() -> GrainRenderer? { GrainRenderer.make() }
+
+    func makeUIView(context: Context) -> UIView {
+        guard let renderer = context.coordinator else { return UIView() }
+        let view = MTKView(frame: .zero, device: renderer.device)
+        view.colorPixelFormat = .bgra8Unorm
+        view.framebufferOnly = true
+        view.isOpaque = false
+        view.layer.isOpaque = false
+        view.backgroundColor = .clear
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        // Each speck is about two device pixels, like fine film grain.
+        view.contentScaleFactor = 1.5
+        view.preferredFramesPerSecond = 24
+        view.isUserInteractionEnabled = false
+        view.delegate = renderer
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        (view as? MTKView)?.preferredFramesPerSecond = reduceMotion ? 6 : 24
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: GrainRenderer?) {
+        (view as? MTKView)?.isPaused = true
+    }
+}
+
+final class GrainRenderer: NSObject, MTKViewDelegate {
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+    /// How strong the specks are.
+    private static let strength: Float = 0.2
+
+    nonisolated(unsafe) private static var shared: (MTLDevice, MTLCommandQueue, MTLRenderPipelineState)?
+
+    static func make() -> GrainRenderer? {
+        if shared == nil {
+            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+                  let library = try? device.makeLibrary(source: shaderSource, options: nil) else { return nil }
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "grain_vertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "grain_fragment")
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
+            shared = (device, queue, pipeline)
+        }
+        guard let (device, queue, pipeline) = shared else { return nil }
+        return GrainRenderer(device: device, queue: queue, pipeline: pipeline)
+    }
+
+    private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLRenderPipelineState) {
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+              let buffer = queue.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        var uniforms = SIMD2<UInt32>(UInt32.random(in: 0...UInt32.max), 0)
+        var strength = Self.strength
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 0)
+        encoder.setFragmentBytes(&strength, length: MemoryLayout<Float>.stride, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        buffer.present(drawable)
+        buffer.commit()
+    }
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VOut { float4 position [[position]]; };
+
+    vertex VOut grain_vertex(uint vid [[vertex_id]]) {
+        float2 p = float2(float((vid << 1) & 2), float(vid & 2));
+        VOut out;
+        out.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+        return out;
+    }
+
+    // PCG 3D hash (Jarzynski and Olano, 2020): no visible structure.
+    uint3 pcg3d(uint3 v) {
+        v = v * 1664525u + 1013904223u;
+        v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+        v ^= v >> 16u;
+        v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+        return v;
+    }
+
+    fragment float4 grain_fragment(VOut in [[stage_in]], constant uint2 &seed [[buffer(0)]],
+                                   constant float &strength [[buffer(1)]]) {
+        uint3 h = pcg3d(uint3(uint2(in.position.xy), seed.x));
+        float a = float(h.x) * (1.0 / 4294967295.0);
+        float b = float(h.y) * (1.0 / 4294967295.0);
+        float g = a + b - 1.0;            // -1...1, most values near 0
+        float alpha = abs(g) * strength;
+        float3 tone = g > 0.0 ? float3(1.0) : float3(0.0);
+        return float4(tone * alpha, alpha); // premultiplied
+    }
+    """
 }
 
 extension UIColor {

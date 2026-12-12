@@ -67,6 +67,11 @@ final class WebTab: NSObject, Identifiable {
     /// The colour the page asks browsers to use (its theme colour, or the
     /// colour behind its content), for tinting the island.
     private(set) var siteColor: UIColor?
+    /// How far a pinch-in has shrunk the page (1 = not pinching), so the
+    /// page follows the fingers toward the tab grid, as in Safari.
+    private(set) var pinchScale: CGFloat = 1
+    /// True while fingers are on the glass for that pinch.
+    private(set) var isPinching = false
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastScrollOffset: CGFloat = 0
@@ -125,6 +130,9 @@ final class WebTab: NSObject, Identifiable {
         pinch.cancelsTouchesInView = false
         pinch.delaysTouchesEnded = false
         webView.addGestureRecognizer(pinch)
+        // Zooming out past the page's own size would show black around it;
+        // a pinch-in at that size shrinks the page toward the tab grid instead.
+        webView.scrollView.bouncesZoom = false
         refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
         observeWebView()
@@ -171,14 +179,20 @@ final class WebTab: NSObject, Identifiable {
         switch gesture.state {
         case .began:
             pinchArmed = scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+            if pinchArmed { captureSnapshot(force: true) }
         case .changed:
-            if pinchArmed, gesture.scale < 0.72 {
-                pinchArmed = false
-                captureSnapshot(force: true)
+            guard pinchArmed else { return }
+            let scale = min(1, max(0.35, gesture.scale))
+            if scale < 0.99 { isPinching = true }
+            if isPinching { pinchScale = scale }
+        default:
+            let wasPinching = isPinching && pinchArmed
+            pinchArmed = false
+            isPinching = false
+            if wasPinching, pinchScale < 0.82 {
                 host?.webTabWantsTabOverview(self)
             }
-        default:
-            pinchArmed = false
+            pinchScale = 1
         }
     }
 

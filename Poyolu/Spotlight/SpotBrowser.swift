@@ -72,6 +72,7 @@ struct SpotBrowser: View {
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
+                pageBackdrop
                 homeLayer
                 SpotOverview(size: size, insets: insets, cardFrames: $cardFrames,
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
@@ -82,12 +83,13 @@ struct SpotBrowser: View {
                 pageLayer
                 searchDim
                 suggestions
+                SpotPageMenu(size: size, insets: insets, barFrame: barFrame,
+                             menuButtonX: buttonRect(.menu)?.midX ?? W - 40, onTop: onTop)
                 barButtons
                 cancelButton
                 pill
                 historyPopover
                 toastView
-                SpotPageMenu(size: size, insets: insets)
                 SpotShareSheet(size: size)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -187,6 +189,21 @@ struct SpotBrowser: View {
             return CGRect(x: 16, y: y, width: layout.pillWidth, height: 44)
         }
         return CGRect(x: 16 + layout.x(.pill), y: rowY, width: layout.pillWidth, height: 48)
+    }
+
+    /// The whole navigation bar (both rows when it has two), for the ···
+    /// menu to sit on.
+    private var barFrame: CGRect {
+        let top: CGFloat
+        let bottom: CGFloat
+        if onTop {
+            top = topRow
+            bottom = config.twoRows ? topRow + 52 + 48 : topRow + 48
+        } else {
+            top = config.twoRows ? rowY - 54 : rowY
+            bottom = rowY + 48
+        }
+        return CGRect(x: 16, y: top, width: W - 32, height: bottom - top)
     }
 
     private func buttonRect(_ kind: ToolbarItemKind) -> CGRect? {
@@ -352,7 +369,7 @@ struct SpotBrowser: View {
         case .back: model.goBack()
         case .forward: model.goForward()
         case .tabs: showTabs()
-        case .menu: withAnimation(Spot.motion) { model.isShowingPageMenu = true }
+        case .menu: withAnimation(Spot.motion) { model.isShowingPageMenu.toggle() }
         case .share: withAnimation(Spot.motion) { model.isShowingShare = true }
         case .reload: model.reloadOrStop()
         default: model.perform(kind)
@@ -474,6 +491,7 @@ struct SpotBrowser: View {
         let card = selectedID.flatMap { cardFrames[$0] } ?? defaultCardRect
         let k = card.width / max(W, 1)
         let anchor = zoomAnchor(for: card, scale: k)
+        let pinch = mode == .page ? (model.selectedWebTab?.pinchScale ?? 1) : 1
         return ZStack {
             if let webTab = model.selectedWebTab {
                 WebViewHost(webView: webTab.webView, bottomInset: pageInset)
@@ -483,11 +501,34 @@ struct SpotBrowser: View {
             }
         }
         .frame(width: W, height: H)
-        .clipShape(RoundedRectangle(cornerRadius: mode == .tabs ? 22 / max(k, 0.1) : 0, style: .continuous))
-        .scaleEffect(mode == .tabs ? k : 1, anchor: anchor)
+        .clipShape(RoundedRectangle(cornerRadius: mode == .tabs ? 22 / max(k, 0.1) : (pinch < 1 ? 44 : 0),
+                                    style: .continuous))
+        .shadow(color: .black.opacity(pinch < 1 ? 0.45 : 0), radius: 30, y: 16)
+        .scaleEffect(mode == .tabs ? k : pinch, anchor: mode == .tabs ? anchor : .center)
         .opacity(mode == .tabs ? 0 : 1)
+        .animation(model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion,
+                   value: pinch)
         .allowsHitTesting(mode == .page)
         .accessibilityHidden(mode == .tabs || mode == .home)
+    }
+
+    /// Behind a pinched page and the tab grid: the page itself, blurred
+    /// and darkened, as Safari does.
+    @ViewBuilder private var pageBackdrop: some View {
+        let pinching = (model.selectedWebTab?.pinchScale ?? 1) < 1
+        let on = model.selectedWebTab != nil && (mode == .tabs || (mode == .page && pinching))
+        if let shot = model.selectedWebTab?.snapshot {
+            Image(uiImage: shot)
+                .resizable()
+                .scaledToFill()
+                .frame(width: W, height: H)
+                .blur(radius: 34, opaque: true)
+                .overlay(Color.black.opacity(0.32))
+                .clipped()
+                .opacity(on ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private var pageInset: CGFloat {
@@ -595,11 +636,11 @@ struct SpotBrowser: View {
         .padding(.vertical, 6)
         .frame(width: W - 32, alignment: .leading)
         .spotDarkGlass(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: W, height: H, alignment: onTop ? .top : .bottom)
-        .padding(.top, onTop ? searchRect.maxY + 14 : 0)
-        .padding(.bottom, onTop ? 0 : H - searchRect.minY + 14)
-        .frame(width: W, height: H)
+        // Sits just above the search bar (below it when the bar is on top),
+        // never under the bar or the keyboard.
+        .frame(width: W, height: max(0, onTop ? H - searchRect.maxY - 12 : searchRect.minY - 12 - insets.top),
+               alignment: onTop ? .top : .bottom)
+        .position(x: W / 2, y: onTop ? (H + searchRect.maxY + 12) / 2 : (searchRect.minY - 12 + insets.top) / 2)
         .opacity(shown ? 1 : 0)
         .offset(y: shown ? 0 : 24)
         .allowsHitTesting(shown)
@@ -659,8 +700,10 @@ struct SpotBrowser: View {
                 if kind == .tabs {
                     SpotTabCount(count: model.sectionTabs.count)
                 } else {
-                    Image(systemName: kind == .menu ? "ellipsis" : kind.symbol)
-                        .font(.system(size: kind == .menu ? 20 : 19, weight: kind == .menu ? .heavy : .semibold))
+                    let open = kind == .menu && model.isShowingPageMenu
+                    Image(systemName: kind == .menu ? (open ? "xmark" : "ellipsis") : kind.symbol)
+                        .font(.system(size: kind == .menu && !open ? 20 : 19, weight: kind == .menu ? .heavy : .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                 }
             }
             .foregroundStyle(barInk)
@@ -833,11 +876,9 @@ struct SpotBrowser: View {
                 .padding(.vertical, 6)
                 .frame(width: 260)
                 .spotDarkGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: W, height: H, alignment: onTop ? .topLeading : .bottomLeading)
-                .padding(.leading, 16)
-                .padding(.top, onTop ? topRow + 58 : 0)
-                .padding(.bottom, onTop ? 0 : H - rowY + 8)
+                .frame(width: W - 32, height: max(0, onTop ? H - topRow - 70 : rowY - 8 - insets.top),
+                       alignment: onTop ? .topLeading : .bottomLeading)
+                .position(x: W / 2, y: onTop ? (H + topRow + 58) / 2 : (rowY - 8 + insets.top) / 2)
             }
             .frame(width: W, height: H)
             .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: onTop ? .topLeading : .bottomLeading)))

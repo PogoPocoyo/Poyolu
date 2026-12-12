@@ -126,7 +126,7 @@ struct SpotOverview: View {
                 .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
                 .overlay(alignment: .topTrailing) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.26)) { model.close(tab.id) }
+                        closeTab(tab.id)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .heavy))
@@ -171,7 +171,23 @@ struct SpotOverview: View {
         if let url = tab.url {
             Button { UIPasteboard.general.url = url } label: { Label("Copy Link", systemImage: "link") }
         }
-        Button(role: .destructive) { model.close(tab.id) } label: { Label("Close Tab", systemImage: "xmark") }
+        Button(role: .destructive) { closeTab(tab.id) } label: { Label("Close Tab", systemImage: "xmark") }
+    }
+
+    /// Closes a tab. Once only start pages are left, the grid gives way to
+    /// the start page itself, as closing every tab in Safari does.
+    private func closeTab(_ id: UUID) {
+        withAnimation(.easeOut(duration: 0.26)) { model.close(id) }
+        guard tabs.allSatisfy({ $0.url == nil }) else { return }
+        if isPrivate, tabs.isEmpty {
+            // No private tabs left: back to the normal start page.
+            if model.selectedMode == .private, let first = model.sectionTabs.first { model.select(first.id) }
+        } else if let blank = tabs.first, blank.id != model.tabs.selectedID {
+            model.select(blank.id)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            withAnimation(Spot.motion) { model.isShowingTabSwitcher = false }
+        }
     }
 
     private var emptyState: some View {
@@ -267,12 +283,11 @@ struct SpotOverview: View {
             }
         }
         .padding(.vertical, 6)
-        .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .frame(width: W - 120)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(width: W, height: H, alignment: .bottom)
-        .padding(.bottom, H - rowY + 12)
-        .frame(width: W, height: H)
+        .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        // Rises from the group button and stays clear of the bar.
+        .frame(width: W, height: max(0, rowY - 12 - insets.top), alignment: .bottom)
+        .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
     }
 

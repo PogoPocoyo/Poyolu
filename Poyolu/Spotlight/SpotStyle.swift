@@ -8,7 +8,7 @@ enum Spot {
     /// The full-page screens' background (Settings, Library).
     static let pageBackground = Color(red: 0.047, green: 0.047, blue: 0.055)
     /// Dark glass panels (menus, sheets, suggestions).
-    static let darkGlass = Color(red: 0.11, green: 0.11, blue: 0.125).opacity(0.72)
+    static let darkGlass = Color.black.opacity(0.28)
     static let groupFill = Color.white.opacity(0.07)
     static let secondary = Color.white.opacity(0.5)
     static let label = Color.white.opacity(0.55)
@@ -20,14 +20,16 @@ enum Spot {
 }
 
 extension View {
-    /// Clear glass, as the mockup's round buttons and pills.
+    /// Liquid Glass for every control: Apple's regular glass, reacting to
+    /// touch. One recipe everywhere, so bars, buttons and menus match.
     func spotGlass<S: Shape>(_ shape: S, tint: Color? = nil) -> some View {
-        glassSurface(shape, tint: tint, interactive: false, clear: tint == nil)
+        glassSurface(shape, tint: tint, interactive: true)
     }
 
-    /// Dark glass, as the mockup's menus and panels.
+    /// The same Liquid Glass for panels (menus, suggestions, sheets), only a
+    /// little deeper so their text reads over any page.
     func spotDarkGlass<S: Shape>(_ shape: S) -> some View {
-        glassSurface(shape, tint: Spot.darkGlass, interactive: false, dark: true)
+        glassSurface(shape, interactive: false, dark: true)
     }
 
     /// Places a view at a rectangle in its parent's coordinates.
