@@ -27,6 +27,10 @@ struct TabSwitcherView: View {
     @State private var renaming: SpaceStore.Space?
     @State private var nameText = ""
     @State private var isAddingSpace = false
+    /// How far the screen has been dragged back from the left edge.
+    @State private var backDrag: CGFloat = 0
+    @State private var screenWidth: CGFloat = 390
+    @AppStorage(StartLayout.columnsKey) private var columnSetting = StartLayout.defaultColumns
     @Namespace private var chipPill
 
     init(initial: TabSection) {
@@ -41,8 +45,6 @@ struct TabSwitcherView: View {
         if case .space(let id) = shown { return model.spaces.space(id) }
         return nil
     }
-
-    private var hueColor: Color { shownSpace?.color ?? Theme.privateTint }
 
     private var shownTabs: [TabRecord] {
         switch shown {
@@ -67,6 +69,9 @@ struct TabSwitcherView: View {
             footer
         }
         .overlay(alignment: .top) { topButtons }
+        .overlay(alignment: .leading) { backEdge }
+        .offset(x: backDrag)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = max($0, 1) }
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .onAppear { appeared = true }
@@ -103,7 +108,31 @@ struct TabSwitcherView: View {
     }
 
     private func dismiss() {
-        model.isShowingTabSwitcher = false
+        withAnimation(.poyoluRecede) { model.isShowingTabSwitcher = false }
+    }
+
+    /// Swipe in from the left edge to go back to the page, as with any
+    /// screen you've gone to.
+    private var backEdge: some View {
+        Color.clear
+            .frame(width: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onChanged { value in backDrag = max(0, value.translation.width) }
+                    .onEnded { value in
+                        let travel = max(value.translation.width, value.predictedEndTranslation.width)
+                        if travel > screenWidth * 0.4 {
+                            withAnimation(.poyoluRecede) {
+                                backDrag = 0
+                                model.isShowingTabSwitcher = false
+                            }
+                        } else {
+                            withAnimation(.poyoluLand) { backDrag = 0 }
+                        }
+                    }
+            )
+            .accessibilityHidden(true)
     }
 
     private func newTab() {
@@ -117,7 +146,7 @@ struct TabSwitcherView: View {
 
     private var topButtons: some View {
         HStack {
-            glassIconButton("chevron.down", "Back to Page", size: 44, action: dismiss)
+            glassIconButton("chevron.backward", "Back", size: 44, action: dismiss)
             Spacer()
             Menu {
                 if let space = shownSpace {
@@ -183,7 +212,7 @@ struct TabSwitcherView: View {
     private func coverTab(_ tabs: [TabRecord]) -> TabRecord? {
         let withPages = tabs.filter { $0.url != nil }
         if let selected = withPages.first(where: { $0.id == model.tabs.selectedID }) { return selected }
-        return withPages.last { LeadImages.shared.hasImage(for: $0.url) } ?? withPages.last
+        return withPages.last { PageShots.shared.hasShot(for: $0.url) } ?? withPages.last
     }
 
     /// A photo from the Space's pages over the top of the screen, fading
@@ -192,11 +221,9 @@ struct TabSwitcherView: View {
         let tab = isLocked ? nil : coverTab(tabs)
         return ZStack {
             if let tab {
-                PagePicture(url: tab.url, title: tab.displayTitle,
-                            snapshot: model.webTab(for: tab.id)?.snapshot, letterSize: 180)
+                PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
                     .overlay {
-                        PagePicture(url: tab.url, title: tab.displayTitle,
-                                    snapshot: model.webTab(for: tab.id)?.snapshot, letterSize: 180)
+                        PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
                             .blur(radius: 28)
                             .mask {
                                 LinearGradient(stops: [.init(color: .clear, location: 0.4),
@@ -205,7 +232,7 @@ struct TabSwitcherView: View {
                             }
                     }
             } else {
-                LinearGradient(colors: [hueColor, hueColor.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                Color(white: 0.16)
             }
             LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0),
                                    .init(color: .clear, location: 0.22),
@@ -326,20 +353,28 @@ struct TabSwitcherView: View {
     // MARK: Grid
 
     private func grid(_ tabs: [TabRecord]) -> some View {
-        let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-        return LazyVGrid(columns: columns, spacing: 20) {
+        let count = StartLayout.clamped(columnSetting)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: count)
+        return LazyVGrid(columns: columns, spacing: 10) {
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-                GridTabCard(tab: tab, webTab: model.webTab(for: tab.id),
-                            isSelected: tab.id == model.tabs.selectedID,
-                            select: { model.select(tab.id) },
-                            close: { withAnimation(.poyoluLand) { model.close(tab.id) } })
-                    .cascade(index + 4, visible: appeared)
+                PageCard(url: tab.url, title: tab.url == nil ? "Start Page" : tab.displayTitle,
+                         site: tab.url == nil ? "Poyolu" : AddressResolver.displayHost(for: tab.url),
+                         snapshot: model.webTab(for: tab.id)?.snapshot,
+                         columns: count,
+                         isSelected: tab.id == model.tabs.selectedID,
+                         close: { withAnimation(.poyoluLand) { model.close(tab.id) } })
+                    .onTapGesture { model.select(tab.id) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { model.select(tab.id) }
+                    .modifier(FlingToClose { model.close(tab.id) })
+                    .cascade(min(index + 4, 12), visible: appeared)
                     .transition(.condense)
                     .contextMenu { cardMenu(tab) }
             }
         }
         .padding(.horizontal, 12)
         .animation(.poyoluLand, value: tabs.map(\.id))
+        .animation(.poyoluMorph, value: count)
     }
 
     @ViewBuilder private func cardMenu(_ tab: TabRecord) -> some View {
@@ -492,114 +527,37 @@ struct TabSwitcherView: View {
     }
 }
 
-/// One tab in the grid: the page's picture with a round glass close button,
-/// and its title underneath. Tap to open it; fling it sideways to close it.
-private struct GridTabCard: View {
-    let tab: TabRecord
-    let webTab: WebTab?
-    let isSelected: Bool
-    let select: () -> Void
+/// Fling a card sideways to close it: it follows your finger, tips, fades,
+/// and flies off.
+struct FlingToClose: ViewModifier {
     let close: () -> Void
     @State private var dragX: CGFloat = 0
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 26, style: .continuous) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            CardPicture(tab: tab, webTab: webTab)
-                .frame(height: 200)
-                .clipShape(shape)
-                .overlay {
-                    if isSelected {
-                        shape.stroke(Color.white, lineWidth: 3)
-                            .padding(-1.5)
-                            .transition(.opacity)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    Button(action: close) {
-                        Image(systemName: "xmark")
-                            .scaledFont(11, weight: .bold, relativeTo: .caption2)
-                            .foregroundStyle(.white)
-                            .glassCircle(30)
-                            .padding(7)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SinkButtonStyle())
-                    .accessibilityLabel("Close \(tab.displayTitle)")
-                }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tab.url == nil ? "Start Page" : tab.displayTitle)
-                    .scaledFont(14, weight: .semibold, relativeTo: .subheadline)
-                    .lineLimit(1)
-                Text(tab.url == nil ? "Poyolu" : AddressResolver.displayHost(for: tab.url))
-                    .scaledFont(12, relativeTo: .caption)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .offset(x: dragX)
-        .rotationEffect(.degrees(Double(dragX / 18)), anchor: .bottom)
-        .opacity(1 - Double(min(abs(dragX) / 320, 0.7)))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 22)
-                .onChanged { value in
-                    if abs(value.translation.width) > abs(value.translation.height) * 1.3 {
-                        dragX = value.translation.width
-                    }
-                }
-                .onEnded { value in
-                    let fling = value.predictedEndTranslation.width
-                    if abs(dragX) > 20, abs(fling) > 150 {
-                        withAnimation(.poyoluFling) {
-                            dragX = fling < 0 ? -520 : 520
-                        } completion: {
-                            close()
+    func body(content: Content) -> some View {
+        content
+            .offset(x: dragX)
+            .rotationEffect(.degrees(Double(dragX / 18)), anchor: .bottom)
+            .opacity(1 - Double(min(abs(dragX) / 320, 0.7)))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 22)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) * 1.3 {
+                            dragX = value.translation.width
                         }
-                    } else {
-                        withAnimation(.poyoluLand) { dragX = 0 }
                     }
-                }
-        )
-        .animation(.poyoluMorph, value: isSelected)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(tab.displayTitle), \(AddressResolver.displayHost(for: tab.url))")
-        .accessibilityAddTraits(isSelected ? AccessibilityTraits([.isButton, .isSelected]) : AccessibilityTraits.isButton)
-        .accessibilityAction { select() }
-    }
-}
-
-/// A tab's picture: the page's own photo, else its live snapshot, else its
-/// colour. The start page shows Poyolu's dark canvas.
-private struct CardPicture: View {
-    let tab: TabRecord
-    let webTab: WebTab?
-
-    var body: some View {
-        if tab.url == nil {
-            ZStack {
-                Theme.canvas
-                Image(systemName: "sparkles")
-                    .font(.system(size: 34, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-        } else if let webTab {
-            Live(webTab: webTab, tab: tab)
-        } else {
-            PagePicture(url: tab.url, title: tab.displayTitle, letterSize: 80)
-        }
-    }
-
-    private struct Live: View {
-        let webTab: WebTab
-        let tab: TabRecord
-
-        var body: some View {
-            PagePicture(url: tab.url, title: tab.displayTitle, snapshot: webTab.snapshot, letterSize: 80)
-        }
+                    .onEnded { value in
+                        let fling = value.predictedEndTranslation.width
+                        if abs(dragX) > 20, abs(fling) > 150 {
+                            withAnimation(.poyoluFling) {
+                                dragX = fling < 0 ? -520 : 520
+                            } completion: {
+                                withAnimation(.poyoluLand) { close() }
+                            }
+                        } else {
+                            withAnimation(.poyoluLand) { dragX = 0 }
+                        }
+                    }
+            )
     }
 }
 

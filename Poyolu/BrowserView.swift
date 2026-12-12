@@ -70,8 +70,10 @@ struct BrowserView: View {
                     .zIndex(4)
             }
             if overview {
-                TabSwitcherView(initial: model.selectedMode == .private ? .privateTabs : .space(model.spaces.currentID))
-                    .transition(.condense)
+                TabSwitcherView(initial: model.overviewSection
+                                ?? (model.selectedMode == .private ? .privateTabs : .space(model.spaces.currentID)))
+                    // It arrives like a new screen, pushed in from the side.
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(2)
             }
         }
@@ -237,15 +239,20 @@ struct BrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background { SiteColorBackdrop(tinted: model.toolbar.glass == .tinted) }
-        .clipShape(RoundedRectangle(cornerRadius: overview || swipeOffset != 0 ? 44 : 0, style: .continuous))
-        .scaleEffect(overview ? 0.84 : 1 - abs(progress) * 0.1)
-        .offset(x: swipeOffset)
+        .clipShape(RoundedRectangle(cornerRadius: swipeOffset != 0 ? 44 : 0, style: .continuous))
+        .scaleEffect(1 - abs(progress) * 0.1)
+        // While the tab overview is pushed in over it, the page slides a
+        // little the other way and dims, as screens do in a navigation stack.
+        .offset(x: swipeOffset + (overview && !reduceMotion ? -pageWidth * 0.28 : 0))
         .rotation3DEffect(.degrees(reduceMotion ? 0 : Double(progress) * -28), axis: (x: 0, y: 1, z: 0),
                           anchor: progress < 0 ? .trailing : .leading, perspective: 0.55)
-        .blur(radius: overview && !pageCoveredByOverview ? 18 : 0)
-        .opacity(pageCoveredByOverview ? 0 : (overview ? 0.35 : 1))
-        // The start page runs full-bleed under the status bar.
         .ignoresSafeArea(.container, edges: fullBleedEdges)
+        .overlay {
+            Color.black.opacity(overview ? 0.45 : 0)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+        .opacity(pageCoveredByOverview ? 0 : 1)
         .allowsHitTesting(!overview)
     }
 
@@ -258,9 +265,10 @@ struct BrowserView: View {
     }
 
     private var fullBleedEdges: Edge.Set {
-        let startPage = model.selectedWebTab == nil
+        // The start page draws its own background under the status bar and
+        // keeps its content below it.
         if barOnTop { return [] }
-        return startPage ? .all : .bottom
+        return .bottom
     }
 
     /// Room under the page for the island, so the end of a page scrolls clear.

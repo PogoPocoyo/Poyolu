@@ -206,13 +206,15 @@ private struct IslandBody: View {
     // MARK: Layouts
 
     /// Each control is its own piece of Liquid Glass floating over the page:
-    /// round buttons either side of the address pill. They sit in one glass
-    /// container, so while scrolling down they melt together into the small
-    /// site pill, and pull apart again when it's tapped.
+    /// round buttons either side of the address pill, with clear space
+    /// between them. They share one glass container, so while scrolling down
+    /// they morph into the small site pill, and pull apart again when it's
+    /// tapped; the container's blending distance is smaller than the gaps,
+    /// so at rest they never touch.
     private var floating: some View {
         let kinds = config.kinds(.island)
-        return GlassGroup(spacing: 18) {
-            HStack(spacing: 8) {
+        return GlassGroup(spacing: 2) {
+            HStack(spacing: 12) {
                 if collapsed {
                     floatingMini
                         .glassID(ToolbarItemKind.pill.rawValue, in: glassSpace)

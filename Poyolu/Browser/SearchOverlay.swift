@@ -57,7 +57,7 @@ struct SearchOverlay: View {
         ZStack {
             Theme.canvas
             if let tab = model.selectedTab, tab.url != nil {
-                PagePicture(url: tab.url, title: tab.displayTitle, snapshot: model.selectedWebTab?.snapshot)
+                PagePicture(url: tab.url, snapshot: model.selectedWebTab?.snapshot)
                     .blur(radius: 44)
                     .scaleEffect(1.2)
                     .opacity(0.6)

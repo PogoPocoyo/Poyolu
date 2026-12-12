@@ -75,6 +75,7 @@ final class WebTab: NSObject, Identifiable {
     private let messageProxy = ScriptMessageProxy()
     @ObservationIgnored private var lastSnapshot: CFTimeInterval = 0
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var pageShotTask: Task<Void, Never>?
     @ObservationIgnored private var pinchArmed = false
     private let refreshControl = UIRefreshControl()
     /// Whether the content rule lists are installed, and which set.
@@ -138,11 +139,11 @@ final class WebTab: NSObject, Identifiable {
               force || now - lastSnapshot > 1.2 else { return }
         lastSnapshot = now
         let configuration = WKSnapshotConfiguration()
-        configuration.snapshotWidth = NSNumber(value: 220)
+        configuration.snapshotWidth = NSNumber(value: 400)
         configuration.afterScreenUpdates = false
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
             guard let image else { return }
-            let target = CGSize(width: 220, height: max(1, (220 * image.size.height / max(image.size.width, 1)).rounded()))
+            let target = CGSize(width: 400, height: max(1, (400 * image.size.height / max(image.size.width, 1)).rounded()))
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             format.opaque = true
@@ -321,6 +322,7 @@ final class WebTab: NSObject, Identifiable {
     func tearDown() {
         observations.removeAll()
         snapshotTask?.cancel()
+        pageShotTask?.cancel()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
@@ -484,20 +486,34 @@ extension WebTab: WKNavigationDelegate {
         updateSiteColor()
         host?.webTabDidFinishLoad(self)
         scheduleSnapshot(after: 0.6)
-        findLeadImage()
+        schedulePageShot()
     }
 
-    /// Asks the page for the picture it offers for sharing, and saves it for
-    /// the start page and tab cards. Never in Private tabs.
-    private func findLeadImage() {
-        guard mode == .normal, tabID != nil, let page = webView.url,
-              let scheme = page.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              LeadImages.shared.isEnabled, !LeadImages.shared.hasImage(for: page) else { return }
-        webView.evaluateJavaScript(LeadImages.findScript, in: nil, in: .defaultClient) { result in
-            guard case .success(let value) = result, let string = value as? String,
-                  let imageURL = URL(string: string.trimmingCharacters(in: .whitespacesAndNewlines), relativeTo: page)?
-                    .absoluteURL else { return }
-            Task { @MainActor in LeadImages.shared.fetch(imageURL, for: page) }
+    /// Saves a picture of how the page looks, from the top, for the start
+    /// page and the tab cards. Waits a moment for the page to settle, and
+    /// skips it if you've already scrolled down. Never in Private tabs.
+    private func schedulePageShot() {
+        guard mode == .normal, tabID != nil, PageShots.shared.isEnabled else { return }
+        pageShotTask?.cancel()
+        pageShotTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            self?.capturePageShot()
+        }
+    }
+
+    private func capturePageShot() {
+        guard let page = webView.url, let scheme = page.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              webView.window != nil, webView.bounds.width > 1, !isLoading else { return }
+        let scrollView = webView.scrollView
+        guard scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 60 else { return }
+        let configuration = WKSnapshotConfiguration()
+        configuration.rect = webView.bounds
+        configuration.snapshotWidth = NSNumber(value: 600)
+        configuration.afterScreenUpdates = true
+        webView.takeSnapshot(with: configuration) { image, _ in
+            guard let image else { return }
+            Task { @MainActor in PageShots.shared.save(image, for: page) }
         }
     }
 

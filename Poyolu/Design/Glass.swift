@@ -258,3 +258,15 @@ extension Theme {
     /// The badge red.
     static let badge = Color(red: 1, green: 0.23, blue: 0.19)
 }
+
+/// How the start page and the tab overview lay out their cards.
+enum StartLayout {
+    /// Setting: cards side by side (1, 2 or 3).
+    static let columnsKey = "poyolu.cardColumns"
+    static let defaultColumns = 2
+
+    static func clamped(_ columns: Int) -> Int { min(3, max(1, columns)) }
+
+    /// Tall cards, a little taller than wide, like a phone screen cropped.
+    static let cardAspect: CGFloat = 0.68
+}

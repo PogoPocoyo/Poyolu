@@ -15,7 +15,8 @@ struct SettingsView: View {
     @State private var pendingImport: PendingImport?
     @State private var message: SettingsMessage?
     @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
-    @AppStorage(LeadImages.enabledKey) private var pagePictures = true
+    @AppStorage(PageShots.enabledKey) private var pageSnapshots = true
+    @AppStorage(StartLayout.columnsKey) private var columns = StartLayout.defaultColumns
 
     var body: some View {
         NavigationStack {
@@ -46,14 +47,25 @@ struct SettingsView: View {
                             Text(option.title).tag(option.rawValue)
                         }
                     }
-                    Toggle("Page Pictures", isOn: $pagePictures)
-                        .onChange(of: pagePictures) { _, on in
-                            if !on { LeadImages.shared.removeAll() }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Card Columns")
+                        Picker("Card Columns", selection: $columns) {
+                            Text("1").tag(1)
+                            Text("2").tag(2)
+                            Text("3").tag(3)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    .padding(.vertical, 4)
+                    Toggle("Page Snapshots", isOn: $pageSnapshots)
+                        .onChange(of: pageSnapshots) { _, on in
+                            if !on { PageShots.shared.removeAll() }
                         }
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted. Page Pictures saves the photo a page offers for sharing, while you're on it, to show on the start page and your tabs. Private tabs never save one, and clearing history removes them.")
+                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted. Card Columns sets how many cards sit side by side on the start page and in your tabs. Page Snapshots keeps a picture of how each page looks when it loads, for those cards. Private tabs never save one, and clearing history removes them.")
                 }
 
                 Section("Search") {
