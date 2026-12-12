@@ -81,12 +81,31 @@ enum PageScripts {
           report(entry.name, map[entry.initiatorType] || 'raw');
         }
       } catch (e) {}
-      new MutationObserver((mutations) => {
+      // Added elements are scanned in batches, off the mutation callback,
+      // so pages that add content all the time (feeds, infinite scroll)
+      // don't pay a querySelectorAll for every node as it is added. After
+      // a few thousand addresses the page has been counted enough: the
+      // observer stops, so long sessions don't slow the page down.
+      const LIMIT = 3000;
+      let queue = [];
+      let scanTimer = null;
+      let observer = null;
+      const drain = () => {
+        scanTimer = null;
+        const batch = queue.splice(0, 300);
+        for (const node of batch) { scan(node); }
+        if (seen.size >= LIMIT) { queue = []; if (observer) { observer.disconnect(); } return; }
+        if (queue.length) { scanTimer = setTimeout(drain, 250); }
+      };
+      observer = new MutationObserver((mutations) => {
         for (const m of mutations) {
-          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); }
-          for (const node of m.addedNodes) { if (node.nodeType === 1) { scan(node); } }
+          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); continue; }
+          for (const node of m.addedNodes) { if (node.nodeType === 1) { queue.push(node); } }
         }
-      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
+        if (queue.length > 3000) { queue.splice(0, queue.length - 3000); }
+        if (queue.length && !scanTimer) { scanTimer = setTimeout(drain, 250); }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
     })();
     """#
 

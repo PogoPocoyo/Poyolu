@@ -414,7 +414,10 @@ final class WebTab: NSObject, Identifiable {
     }
 
     fileprivate func receivedResources(_ body: Any) {
-        guard let pageURL = url, let entries = body as? [[String: String]] else { return }
+        // A page reports at most a few thousand addresses (see pageObserver);
+        // past that, counting them isn't worth the work.
+        guard let pageURL = url, countedResources.count < 4000,
+              let entries = body as? [[String: String]] else { return }
         var resources: [(URL, FilterResourceType)] = []
         for entry in entries {
             guard let string = entry["u"], countedResources.insert(string).inserted,

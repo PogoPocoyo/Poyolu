@@ -37,7 +37,15 @@ struct SpotOverview: View, Equatable {
     @State private var dragStart: CGPoint?
     @State private var dragSlot: CGRect = .zero
     @State private var dragHover: TabSection?
-    @State private var segmentFrames: [TabSection: CGRect] = [:]
+    /// Where each group sits in the switcher, for dropping a lifted card on
+    /// it. Not observed: only read while dragging.
+    @State private var segmentFrames = SegmentFrames()
+    /// The switcher's natural width, so it hugs its groups until they
+    /// outgrow the bar and then scrolls.
+    @State private var segmentsWidth: CGFloat = 0
+    /// The group being renamed, and the name being typed.
+    @State private var renaming: UUID?
+    @State private var newName = ""
     @State private var menuTab: UUID?
     /// True while a lifted card is held; drops it however the touch ends.
     @GestureState private var holding = false
@@ -113,6 +121,15 @@ struct SpotOverview: View, Equatable {
         }
         .frame(width: W, height: H)
         .onChange(of: holding) { _, held in if !held, dragID != nil { drop() } }
+        .alert("Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+                .textInputAutocapitalization(.words)
+            Button("Rename") {
+                if let id = renaming { model.spaces.rename(id, to: newName) }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
             if showing {
                 shown = model.overviewSection ?? currentSection
@@ -357,21 +374,52 @@ struct SpotOverview: View, Equatable {
                 segment(.space(space.id)) {
                     Text(groupName(space)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 }
+                .contextMenu {
+                    Button("Rename", systemImage: "pencil") { startRenaming(space) }
+                }
             }
+            // A new, empty tab group, at the end of the groups.
+            Button(action: addGroup) {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Tab Group")
         }
         .padding(4)
-        return ViewThatFits(in: .horizontal) {
-            segments
-                .spotGlass(Capsule())
-            ScrollView(.horizontal) {
-                segments
-            }
-            .scrollIndicators(.hidden)
-            .frame(width: W - 144)
-            .spotGlass(Capsule())
-            .clipShape(Capsule())
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - segmentsWidth) > 0.5 { segmentsWidth = width }
         }
-        .frame(maxWidth: W - 144)
+        // One copy of the groups, in a scroll view that only scrolls when
+        // they don't fit. (Two copies, measured against each other, could
+        // keep re-measuring each other and freeze the grid.)
+        return ScrollView(.horizontal) {
+            segments
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(width: max(1, min(segmentsWidth, W - 144)), height: 48)
+        .spotGlass(Capsule())
+        .clipShape(Capsule())
+    }
+
+    private func addGroup() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+            let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
+            shown = .space(space.id)
+            groupsMenu = false
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        model.showToast("New tab group")
+    }
+
+    private func startRenaming(_ space: SpaceStore.Space) {
+        newName = space.name
+        renaming = space.id
     }
 
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
@@ -413,11 +461,9 @@ struct SpotOverview: View, Equatable {
                 Divider().overlay(Color.white.opacity(0.1))
             }
             groupRow("Done", symbol: "checkmark") { done(shown) }
-            Divider().overlay(Color.white.opacity(0.1))
-            groupRow("New Empty Tab Group", symbol: "plus.square.on.square") {
-                let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
-                shown = .space(space.id)
-                model.showToast("New tab group")
+            if case .space(let id) = shown, let space = model.spaces.space(id) {
+                Divider().overlay(Color.white.opacity(0.1))
+                groupRow("Rename Group", symbol: "pencil") { startRenaming(space) }
             }
             if !tabs.isEmpty {
                 Divider().overlay(Color.white.opacity(0.1))
@@ -637,7 +683,7 @@ struct SpotOverview: View, Equatable {
     /// lights a tab group in the pill when it hovers there.
     private func reorder(at point: CGPoint) {
         guard let id = dragID, var order = dragOrder else { return }
-        let hover = segmentFrames.first { $0.value.insetBy(dx: -4, dy: -10).contains(point) }?.key
+        let hover = segmentFrames.section(containing: point)
         if hover != dragHover {
             if hover != nil { UISelectionFeedbackGenerator().selectionChanged() }
             dragHover = hover
@@ -789,5 +835,20 @@ struct IncognitoIcon: View {
             context.stroke(glasses, with: .foreground, lineWidth: 1.9 * k)
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Where each group sits in the switcher (see SpotOverview.segmentFrames).
+@MainActor
+final class SegmentFrames {
+    private var frames: [TabSection: CGRect] = [:]
+
+    subscript(section: TabSection) -> CGRect? {
+        get { frames[section] }
+        set { frames[section] = newValue }
+    }
+
+    func section(containing point: CGPoint) -> TabSection? {
+        frames.first { $0.value.insetBy(dx: -4, dy: -10).contains(point) }?.key
     }
 }

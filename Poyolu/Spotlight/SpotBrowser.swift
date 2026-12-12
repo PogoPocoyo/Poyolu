@@ -178,7 +178,10 @@ struct SpotBrowser: View {
     /// itself, search over the page, Settings or the Library).
     private var backdropHidden: Bool {
         let pinching = model.selectedWebTab?.isPinching == true
-        return (mode == .page && !pinching) || (mode == .search && searchFrom == .page)
+        // In the tab grid the page's own blurred picture covers it (when
+        // the page has one).
+        let gridCovers = mode == .tabs && model.selectedWebTab?.snapshot != nil
+        return (mode == .page && !pinching) || (mode == .search && searchFrom == .page) || gridCovers
             || model.isShowingSettings || model.isShowingLibrary
     }
 

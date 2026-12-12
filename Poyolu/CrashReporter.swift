@@ -21,6 +21,7 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, @unchecked Senda
 
     func start() {
         try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        HangWatchdog.shared.start()
         MXMetricManager.shared.add(self)
         NSSetUncaughtExceptionHandler { exception in
             var text = "\(exception.name.rawValue): \(exception.reason ?? "")\n\n"
@@ -67,9 +68,19 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, @unchecked Senda
     }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
-        for payload in payloads where !(payload.crashDiagnostics ?? []).isEmpty {
+        for payload in payloads {
             let stamp = Int(payload.timeStampEnd.timeIntervalSince1970)
-            let url = Self.folder.appendingPathComponent("crash-\(stamp).json")
+            // Crashes, and hangs (the main thread stuck for a while), each
+            // with the call stacks that show where.
+            let kind: String
+            if !(payload.crashDiagnostics ?? []).isEmpty {
+                kind = "crash"
+            } else if !(payload.hangDiagnostics ?? []).isEmpty {
+                kind = "hang"
+            } else {
+                continue
+            }
+            let url = Self.folder.appendingPathComponent("\(kind)-\(stamp).json")
             try? payload.jsonRepresentation().write(to: url, options: .atomic)
         }
     }
@@ -83,5 +94,87 @@ final class CrashReporter: NSObject, MXMetricManagerSubscriber, @unchecked Senda
             let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return a > b
         }
+    }
+}
+
+/// Notices when the main thread stops answering (the app freezes) and
+/// writes down when, for how long, and how much memory Poyolu was using, so
+/// a freeze can be traced even when iOS sends no hang report. Costs one
+/// tiny check per second on a background thread.
+final class HangWatchdog: @unchecked Sendable {
+    static let shared = HangWatchdog()
+
+    /// A stall at least this long is written down.
+    private static let threshold: Double = 2
+    private let lock = NSLock()
+    private var started = false
+    /// Bumped when the app leaves or returns to the foreground: a check that
+    /// spans that wasn't a freeze, just iOS suspending the app.
+    private var lifecycle = 0
+
+    func start() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                self.lock.lock()
+                self.lifecycle += 1
+                self.lock.unlock()
+            }
+        }
+        let thread = Thread { [weak self] in self?.run() }
+        thread.name = "Poyolu.watchdog"
+        thread.qualityOfService = .utility
+        thread.start()
+    }
+
+    private func currentLifecycle() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return lifecycle
+    }
+
+    private func run() {
+        while true {
+            let answered = DispatchSemaphore(value: 0)
+            let sent = DispatchTime.now().uptimeNanoseconds
+            let phase = currentLifecycle()
+            DispatchQueue.main.async { answered.signal() }
+            if answered.wait(timeout: .now() + Self.threshold) == .timedOut {
+                answered.wait()
+                let seconds = Double(DispatchTime.now().uptimeNanoseconds - sent) / 1_000_000_000
+                if currentLifecycle() == phase { record(seconds: seconds) }
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+    }
+
+    private func record(seconds: Double) {
+        let now = Date()
+        let text = """
+        Poyolu froze: the main thread didn't respond for \(String(format: "%.1f", seconds)) s.
+        When: \(ISO8601DateFormatter().string(from: now))
+        Memory in use: \(Self.memoryFootprintMB().map { "\($0) MB" } ?? "unknown")
+        Thermal state: \(ProcessInfo.processInfo.thermalState.rawValue) (0 nominal, 3 critical)
+        Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        """
+        let url = CrashReporter.folder.appendingPathComponent("freeze-\(Int(now.timeIntervalSince1970)).txt")
+        try? text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// The memory iOS counts against Poyolu (what it uses to decide to end it).
+    static func memoryFootprintMB() -> Int? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Int(info.phys_footprint / 1_048_576)
     }
 }
