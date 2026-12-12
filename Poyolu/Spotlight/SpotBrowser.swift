@@ -67,6 +67,8 @@ struct SpotBrowser: View {
     @State private var cardFrames = CardFrames()
     /// Bumped when the card the page is flying to moves, so it retargets.
     @State private var flyingCardMoves = 0
+    /// Whether the tab grid's group on show has website tabs.
+    @State private var overviewHasTabs = true
     @FocusState private var fieldFocused: Bool
 
     // MARK: State
@@ -98,6 +100,7 @@ struct SpotBrowser: View {
                 SpotOverview(size: size, insets: insets, cardFrames: cardFrames,
                              hiddenCard: pageLanded ? nil : model.tabs.selectedID,
                              hiddenCardMoved: { flyingCardMoves += 1 },
+                             showsTabsChanged: { has in if overviewHasTabs != has { overviewHasTabs = has } },
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
                     .equatable()
                     .opacity(mode == .tabs ? 1 : 0)
@@ -192,7 +195,7 @@ struct SpotBrowser: View {
         let pinching = model.selectedWebTab?.isPinching == true
         // In the tab grid the page's own blurred picture covers it (when
         // the page has one).
-        let gridCovers = mode == .tabs && model.selectedWebTab?.snapshot != nil
+        let gridCovers = mode == .tabs && overviewHasTabs && model.selectedWebTab?.snapshot != nil
         return (mode == .page && !pinching) || (mode == .search && searchFrom == .page) || gridCovers
             || model.isShowingSettings || model.isShowingLibrary
     }
@@ -693,7 +696,9 @@ struct SpotBrowser: View {
     /// and darkened, as Safari does.
     @ViewBuilder private var pageBackdrop: some View {
         let pinching = (model.selectedWebTab?.pinchScale ?? 1) < 1
-        let on = model.selectedWebTab != nil && (mode == .tabs || (mode == .page && pinching))
+        // An empty group in the grid shows the plain background, not
+        // another group's page.
+        let on = model.selectedWebTab != nil && ((mode == .tabs && overviewHasTabs) || (mode == .page && pinching))
         if let shot = model.selectedWebTab?.snapshot {
             Image(uiImage: shot)
                 .resizable()

@@ -15,6 +15,9 @@ struct SpotOverview: View, Equatable {
     let hiddenCard: UUID?
     /// Called when that card moves, so the flying page follows it.
     let hiddenCardMoved: () -> Void
+    /// Tells the main screen whether the group on show has any website
+    /// tabs (an empty group shows the plain background, no page picture).
+    let showsTabsChanged: (Bool) -> Void
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
@@ -141,6 +144,7 @@ struct SpotOverview: View, Equatable {
             }
         }
         .onAppear { shown = currentSection }
+        .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
     }
 
     /// Notes where a card is. Only the card the page is flying to makes
