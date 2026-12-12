@@ -44,8 +44,18 @@ struct PoyoluApp: App {
                     sync.onReceivedTabs = { [model] entries in
                         model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
                     }
-                    sync.onSignOut = { [passwords] in passwords.signedOut() }
+                    sync.onSignOut = { [passwords, model] in
+                        passwords.signedOut()
+                        model.zen.signedOut()
+                    }
+                    sync.afterRefresh = { [model] session in
+                        await model.zen.sync(session: session, browser: model)
+                    }
+                    model.zen.requestSync = { [sync] in
+                        Task { await sync.refresh() }
+                    }
                     await sync.receiveTabs()
+                    await sync.refreshIfStale()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
@@ -56,7 +66,10 @@ struct PoyoluApp: App {
                     case .active:
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()
-                        Task { await sync.receiveTabs() }
+                        Task {
+                            await sync.receiveTabs()
+                            await sync.refreshIfStale()
+                        }
                     @unknown default: break
                     }
                 }

@@ -176,6 +176,25 @@ public struct SyncStorageClient: Sendable {
         return Double(String(decoding: response.body, as: UTF8.self)) ?? 0
     }
 
+    /// Writes several records in one request, only if nothing in the
+    /// collection changed after `ifUnmodifiedSince`. Returns the
+    /// collection's new time. Throws if the server took only some of them.
+    @discardableResult
+    public func postRecords(_ collection: String, _ records: [(id: String, payload: EncryptedPayload)],
+                            ifUnmodifiedSince: Double?) async throws -> Double {
+        let list = records.map { ["id": $0.id, "payload": $0.payload.jsonString()] }
+        let body = try JSONSerialization.data(withJSONObject: list, options: [.sortedKeys])
+        var headers: [String: String] = [:]
+        if let ifUnmodifiedSince { headers["X-If-Unmodified-Since"] = String(format: "%.2f", ifUnmodifiedSince) }
+        let response = try await send("POST", url("storage/\(collection)"), body: body, headers: headers)
+        let object = (try? JSONSerialization.jsonObject(with: response.body) as? [String: Any]) ?? [:]
+        if let failed = object["failed"] as? [String: Any], !failed.isEmpty {
+            throw SyncStorageError.server(status: 400)
+        }
+        if let modified = response.header("X-Last-Modified").flatMap(Double.init) { return modified }
+        return (object["modified"] as? Double) ?? 0
+    }
+
     public func collectionKeys(account: SyncKeyBundle) async throws -> CollectionKeys {
         guard let record = try await fetchRecord("crypto", id: "keys") else { throw SyncStorageError.noCollectionKeys }
         return try CollectionKeys(cleartext: record.payload.decrypt(with: account))

@@ -23,6 +23,8 @@ final class BrowserModel {
     /// Arc-style spaces for normal tabs.
     let spaces: SpaceStore
     let bookmarks: BookmarkStore
+    /// Zen's bookmarks and Essentials, synced both ways.
+    let zen: ZenSyncStore
     /// How the floating island is laid out.
     var toolbar: ToolbarConfig = ToolbarConfig.load() {
         didSet { if toolbar != oldValue { toolbar.save() } }
@@ -157,6 +159,7 @@ final class BrowserModel {
         privateSignIns = stateStore.load(PrivateSignInExceptions.self, from: "private-signins.json") ?? PrivateSignInExceptions()
         tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior)
         bookmarks = BookmarkStore(store: stateStore)
+        zen = ZenSyncStore(store: stateStore)
         blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
         downloads = DownloadManager(stateStore: stateStore)
 
@@ -690,11 +693,30 @@ final class BrowserModel {
         .compactMap(UUID.init(uuidString:)) {
         didSet {
             UserDefaults.standard.set(pinnedTabIDs.map(\.uuidString), forKey: "poyolu.pinnedTabs.v1")
+            // Pinned tabs are Zen's Essentials.
+            if pinnedTabIDs != oldValue { zen.localChanged() }
         }
     }
 
     /// The pinned tabs that still exist, in pinned order.
     var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) } }
+
+    /// An Essential added in Zen: a pinned tab that loads when opened.
+    @discardableResult
+    func addPinnedTab(url: URL, title: String) -> UUID {
+        let tab = tabs.open(url: url, title: title, mode: .normal, select: false)
+        syncSpaces()
+        pinnedTabIDs.append(tab.id)
+        scheduleSave()
+        return tab.id
+    }
+
+    /// An Essential removed in Zen: unpinned and closed here too.
+    func removePinnedTab(_ id: UUID) {
+        guard tabs.tab(id) != nil else { return }
+        pinnedTabIDs.removeAll { $0 == id }
+        close(id)
+    }
 
     func togglePinned(_ id: UUID) {
         if pinnedTabIDs.contains(id) {

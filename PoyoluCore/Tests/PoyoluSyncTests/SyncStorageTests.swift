@@ -46,9 +46,29 @@ final class FakeSyncServer: @unchecked Sendable {
         }
         XCTAssertTrue(request.headers["Authorization"]?.hasPrefix("Hawk id=\"hawk-id\"") == true)
         let parts = path.split(separator: "/").map(String.init) // ["1.5","123","storage",coll,(id)]
+        if parts.count == 4, parts[2] == "info", parts[3] == "collections" {
+            return lock.withLock {
+                json(collections.mapValues { $0.values.map(\.modified).max() ?? 0 })
+            }
+        }
         guard parts.count >= 4, parts[2] == "storage" else { return json([:], status: 404) }
         let collection = parts[3]
         return lock.withLock {
+            if parts.count == 4, request.method == "POST" {
+                let latest = collections[collection]?.values.map(\.modified).max() ?? 0
+                if let since = request.headers["X-If-Unmodified-Since"].flatMap(Double.init), latest > since {
+                    return HTTPResponse(status: 412)
+                }
+                let list = try! JSONSerialization.jsonObject(with: request.body!) as! [[String: Any]]
+                clock += 1
+                for object in list {
+                    let id = object["id"] as! String
+                    collections[collection, default: [:]][id] = SyncRecord(id: id, modified: clock,
+                                                                           payload: try! EncryptedPayload.decode(object["payload"] as! String))
+                }
+                return HTTPResponse(status: 200, headers: ["X-Last-Modified": String(format: "%.2f", clock)],
+                                    body: try! JSONSerialization.data(withJSONObject: ["modified": clock, "success": list.map { $0["id"]! }, "failed": [String: Any]()]))
+            }
             if parts.count == 4 {
                 return json((collections[collection] ?? [:]).values.sorted { $0.id < $1.id }.map(bso))
             }

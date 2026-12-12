@@ -65,6 +65,16 @@ struct BrowserView: View {
         } message: { prompt in
             Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
         }
+        // Two-way Zen sync would delete several items in Zen: ask first.
+        .alert("Remove in Zen Too?",
+               isPresented: Binding(get: { model.zen.pendingDeletion != nil },
+                                    set: { _ in }),
+               presenting: model.zen.pendingDeletion) { _ in
+            Button("Remove in Zen", role: .destructive) { model.zen.confirmDeletion() }
+            Button("Keep in Zen", role: .cancel) { model.zen.keepInZen() }
+        } message: { pending in
+            Text(Self.zenDeletionMessage(pending))
+        }
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()
@@ -127,6 +137,13 @@ struct BrowserView: View {
                    file: model.downloads.pendingPrivateExport?.fileURL) { _ in
             model.downloads.finishPrivateExport()
         }
+    }
+
+    static func zenDeletionMessage(_ pending: ZenSyncStore.PendingDeletion) -> String {
+        var parts: [String] = []
+        if pending.bookmarks > 0 { parts.append(pending.bookmarks == 1 ? "1 bookmark" : "\(pending.bookmarks) bookmarks") }
+        if pending.essentials > 0 { parts.append(pending.essentials == 1 ? "1 Essential" : "\(pending.essentials) Essentials") }
+        return "\(parts.joined(separator: " and ")) removed here would also be removed in Zen. Keep in Zen puts them back here instead."
     }
 }
 
