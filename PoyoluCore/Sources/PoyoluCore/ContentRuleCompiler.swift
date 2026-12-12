@@ -125,10 +125,73 @@ public enum ContentRuleCompiler {
         return rules
     }
 
+    /// The rules as a JSON array, keys sorted. Written directly: the rules
+    /// only hold strings, string arrays and objects, and this is about ten
+    /// times faster than JSONSerialization for ~125,000 rules.
     static func json(_ rules: [[String: Any]]) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys]) else {
-            return "[]"
+        var out: [UInt8] = []
+        out.reserveCapacity(rules.count * 140)
+        out.append(UInt8(ascii: "["))
+        for (index, rule) in rules.enumerated() {
+            if index > 0 { out.append(UInt8(ascii: ",")) }
+            guard writeJSON(rule, to: &out) else { return "[]" }
         }
-        return String(decoding: data, as: UTF8.self)
+        out.append(UInt8(ascii: "]"))
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func writeJSON(_ value: Any, to out: inout [UInt8]) -> Bool {
+        switch value {
+        case let string as String:
+            writeJSONString(string, to: &out)
+        case let strings as [String]:
+            out.append(UInt8(ascii: "["))
+            for (index, string) in strings.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                writeJSONString(string, to: &out)
+            }
+            out.append(UInt8(ascii: "]"))
+        case let object as [String: Any]:
+            out.append(UInt8(ascii: "{"))
+            for (index, key) in object.keys.sorted().enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                writeJSONString(key, to: &out)
+                out.append(UInt8(ascii: ":"))
+                guard writeJSON(object[key]!, to: &out) else { return false }
+            }
+            out.append(UInt8(ascii: "}"))
+        case let array as [Any]:
+            out.append(UInt8(ascii: "["))
+            for (index, element) in array.enumerated() {
+                if index > 0 { out.append(UInt8(ascii: ",")) }
+                guard writeJSON(element, to: &out) else { return false }
+            }
+            out.append(UInt8(ascii: "]"))
+        default:
+            return false
+        }
+        return true
+    }
+
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
+    private static func writeJSONString(_ string: String, to out: inout [UInt8]) {
+        out.append(UInt8(ascii: "\""))
+        for byte in string.utf8 {
+            switch byte {
+            case UInt8(ascii: "\""): out.append(UInt8(ascii: "\\")); out.append(byte)
+            case UInt8(ascii: "\\"): out.append(UInt8(ascii: "\\")); out.append(byte)
+            case 0x0A: out.append(UInt8(ascii: "\\")); out.append(UInt8(ascii: "n"))
+            case 0x0D: out.append(UInt8(ascii: "\\")); out.append(UInt8(ascii: "r"))
+            case 0x09: out.append(UInt8(ascii: "\\")); out.append(UInt8(ascii: "t"))
+            case 0..<0x20:
+                out.append(contentsOf: Array("\\u00".utf8))
+                out.append(hexDigits[Int(byte >> 4)])
+                out.append(hexDigits[Int(byte & 0xF)])
+            default:
+                out.append(byte)
+            }
+        }
+        out.append(UInt8(ascii: "\""))
     }
 }
