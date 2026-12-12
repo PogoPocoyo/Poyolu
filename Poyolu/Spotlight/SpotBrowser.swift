@@ -693,9 +693,9 @@ struct SpotBrowser: View {
         let rect = CGRect(x: W - 64, y: searchRect.minY, width: 52, height: 52)
         return SpotCircleButton(symbol: "xmark", label: "Cancel search", size: 52, iconSize: 17, weight: .bold,
                                 action: cancelSearch)
-            .place(rect)
-            .opacity(on ? 1 : 0)
             .scaleEffect(on ? 1 : 0.6)
+            .opacity(on ? 1 : 0)
+            .place(rect)
             .allowsHitTesting(on)
     }
 
@@ -722,10 +722,15 @@ struct SpotBrowser: View {
             ForEach(kinds) { kind in
                 let rect = buttonRect(kind)
                 let on = mode == .page && !isCompact && rect != nil
+                let home = rect ?? CGRect(x: W / 2 - 24, y: rowY, width: 48, height: 48)
+                // Shrinking, as in Safari: each button slides into the small
+                // address pill and fades, rather than drifting away from it.
+                let merged = CGRect(x: W / 2 + (home.midX - W / 2) * 0.35 - 24, y: pageBarRect.midY - 24,
+                                    width: 48, height: 48)
                 barButton(kind)
-                    .place(rect ?? CGRect(x: W / 2 - 24, y: rowY, width: 48, height: 48))
+                    .scaleEffect(on ? 1 : 0.4)
                     .opacity(on ? 1 : 0)
-                    .scaleEffect(on ? 1 : 0.6)
+                    .place(isCompact && rect != nil ? merged : home)
                     .allowsHitTesting(on)
                     .accessibilityHidden(!on)
             }
