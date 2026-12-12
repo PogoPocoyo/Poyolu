@@ -662,6 +662,7 @@ private struct NavigationBarPane: View {
                 .foregroundStyle(.white)
         case .tabs:
             SpotTabCount(count: model.sectionTabs.count, side: 16)
+                .foregroundStyle(.white)
         case .menu:
             Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
         default:

@@ -72,8 +72,8 @@ struct SpotTabCount: View {
         Text(count > 99 ? "∞" : "\(count)")
             .font(.system(size: side * 0.55, weight: .heavy))
             .frame(width: side, height: side)
-            .overlay(RoundedRectangle(cornerRadius: side * 0.3, style: .continuous).stroke(.white, lineWidth: 2.2))
-            .foregroundStyle(.white)
+            // Drawn in the surrounding ink, like every other bar icon.
+            .overlay(RoundedRectangle(cornerRadius: side * 0.3, style: .continuous).stroke(lineWidth: side * 0.1))
             .contentTransition(.numericText())
     }
 }

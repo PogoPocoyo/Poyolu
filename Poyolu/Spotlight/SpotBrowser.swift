@@ -440,6 +440,7 @@ struct SpotBrowser: View {
             if model.sectionTabs.contains(where: { $0.url != nil }) {
                 Button(action: showTabs) {
                     SpotTabCount(count: model.sectionTabs.count, side: 18)
+                        .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
@@ -710,10 +711,16 @@ struct SpotBrowser: View {
         return config.darkGlass ? Color(red: 0.16, green: 0.16, blue: 0.18).opacity(0.68) : nil
     }
 
+    /// The bar's icon and text colour, the same for every piece: dark on
+    /// light glass, white on dark glass, so nothing fades into the glass.
     private var barInk: Color {
-        guard mode == .page, !isPrivate, siteBar.tint ?? config.matchesSiteColor,
-              let color = model.selectedWebTab?.siteColor, color.prefersDarkInk else { return .white }
-        return Color.black.opacity(0.85)
+        guard mode == .page, !isPrivate else { return .white }
+        let color = model.selectedWebTab?.siteColor
+        let tinted = siteBar.tint ?? config.matchesSiteColor
+        if tinted, let color { return color.prefersDarkInk ? Color.black.opacity(0.85) : .white }
+        if config.darkGlass { return .white }
+        // Clear glass shows the page through it: follow the page's colour.
+        return color?.prefersDarkInk == true ? Color.black.opacity(0.85) : .white
     }
 
     private var barButtons: some View {
