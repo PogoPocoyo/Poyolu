@@ -14,7 +14,8 @@ struct SettingsView: View {
     @State private var isImporting = false
     @State private var pendingImport: PendingImport?
     @State private var message: SettingsMessage?
-    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
+    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.standard.rawValue
+    @AppStorage(PoyoluBackdrop.storageKey) private var backdrop = PoyoluBackdrop.standard.rawValue
 
     var body: some View {
         NavigationStack {
@@ -39,10 +40,15 @@ struct SettingsView: View {
                             Text(option.title).tag(option.rawValue)
                         }
                     }
+                    Picker("Backdrop", selection: $backdrop) {
+                        ForEach(PoyoluBackdrop.allCases) { option in
+                            Text(option.title).tag(option.rawValue)
+                        }
+                    }
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted.")
+                    Text("Glass uses clear Liquid Glass and splits the toolbar into floating bubbles. Backdrop is what shows behind the start page, tabs and search. Liquid Glass needs iOS 26; earlier versions of iOS use frosted glass.")
                 }
 
                 Section("Search") {
