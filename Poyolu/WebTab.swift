@@ -84,6 +84,8 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var pinchArmed = false
     @ObservationIgnored private var pageZoomPaused = false
     private let refreshControl = UIRefreshControl()
+    /// Pinch in on the page to see all tabs (see init).
+    let pagePinch = UIPinchGestureRecognizer()
     /// Whether the content rule lists are installed, and which set.
     @ObservationIgnored private var installedRuleLists: [WKContentRuleList] = []
     /// iOS stopped this page's content process while it wasn't on screen.
@@ -126,12 +128,17 @@ final class WebTab: NSObject, Identifiable {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.scrollView.delegate = self
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
-        pinch.cancelsTouchesInView = false
-        pinch.delaysTouchesEnded = false
-        pinch.delaysTouchesBegan = false
-        webView.addGestureRecognizer(pinch)
+        // The pinch is attached by WebViewHost to the view that holds the
+        // page, not to the WKWebView: recognizers inside the web view are
+        // held back by WebKit's touch-deferring recognizers until the page's
+        // own touch handlers answer. Right after launch, while a restored
+        // page is still loading, that deferral and ours crashed UIKit
+        // (insertObject nil in _delayTouchesForEvent) on the first pinch.
+        pagePinch.addTarget(self, action: #selector(handlePinch(_:)))
+        pagePinch.delegate = self
+        pagePinch.cancelsTouchesInView = false
+        pagePinch.delaysTouchesEnded = false
+        pagePinch.delaysTouchesBegan = false
         refreshControl.addTarget(self, action: #selector(pulledToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
         observeWebView()

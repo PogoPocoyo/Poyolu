@@ -669,7 +669,7 @@ struct SpotBrowser: View {
         let radius: CGFloat = inTabs ? 22 / k : (pinch < 1 ? 40 / max(pinch, 0.1) : 0)
         return ZStack {
             if let webTab = model.selectedWebTab {
-                WebViewHost(webView: webTab.webView, bottomInset: pageInset)
+                WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
                     .background(Color.white)
                     .id(selectedID)
                     .transition(pageTransition)
