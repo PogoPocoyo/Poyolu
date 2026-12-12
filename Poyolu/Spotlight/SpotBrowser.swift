@@ -39,7 +39,7 @@ struct SpotBrowser: View {
     /// A tab opened with + in the tab grid, straight into typing: if search
     /// is cancelled before anything is entered it is thrown away and the
     /// grid comes back, as in Safari. Holds the new tab and the tab before it.
-    @State private var draftTab: (id: UUID, previous: UUID?)?
+    @State private var draftTab: (id: UUID, previous: UUID?, section: TabSection)?
     /// Which way the last swipe between Spaces on the start page went.
     @State private var spaceSwipe: Edge = .trailing
     @State private var compact = false
@@ -362,6 +362,9 @@ struct SpotBrowser: View {
             model.close(draft.id)
             model.select(previous)
         }
+        // Back to the grid on the section + was pressed in (Private stays
+        // Private even when the tab it returns to is a normal one).
+        model.overviewSection = draft.section
         withAnimation(Spot.motion) { model.isShowingTabSwitcher = true }
     }
 
@@ -472,7 +475,7 @@ struct SpotBrowser: View {
             model.isShowingTabSwitcher = false
         }
         if let id = model.tabs.selectedID, id != previous {
-            draftTab = (id, previous)
+            draftTab = (id, previous, section)
         }
         withAnimation(Spot.pillMotion) { model.isShowingSearch = true }
     }
