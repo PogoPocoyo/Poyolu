@@ -36,6 +36,10 @@ struct SpotBrowser: View {
     /// search starts instead of waiting for it.
     @State private var lastKeyboard: CGFloat = 336
     @State private var awaitingKeyboard = false
+    /// A tab opened with + in the tab grid, straight into typing: if search
+    /// is cancelled before anything is entered it is thrown away and the
+    /// grid comes back, as in Safari. Holds the new tab and the tab before it.
+    @State private var draftTab: (id: UUID, previous: UUID?)?
     @State private var compact = false
     @State private var revealed = false
     @State private var query = ""
@@ -263,7 +267,25 @@ struct SpotBrowser: View {
         } else {
             fieldFocused = false
             awaitingKeyboard = false
+            discardDraftTab()
         }
+    }
+
+    /// Search was cancelled on a tab that + opened: close it and go back
+    /// to the grid on the tab that was current.
+    private func discardDraftTab() {
+        guard let draft = draftTab else { return }
+        draftTab = nil
+        guard let previous = draft.previous, model.tabs.tab(previous) != nil,
+              model.tabs.selectedID == draft.id, model.tabs.tab(draft.id)?.url == nil else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            transition = .fade
+            model.close(draft.id)
+            model.select(previous)
+        }
+        withAnimation(Spot.motion) { model.isShowingTabSwitcher = true }
     }
 
     private func startSearch() {
@@ -278,6 +300,7 @@ struct SpotBrowser: View {
     private func submit(_ text: String? = nil) {
         let typed = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return }
+        draftTab = nil
         fieldFocused = false
         let from = searchRect
         if searchFrom == .home {
@@ -290,6 +313,7 @@ struct SpotBrowser: View {
     }
 
     private func go(_ url: URL) {
+        draftTab = nil
         fieldFocused = false
         if searchFrom == .home { transition = .zoom(searchRect) }
         withAnimation(Spot.pillMotion) {
@@ -348,9 +372,12 @@ struct SpotBrowser: View {
         }
     }
 
+    /// + in the tab grid: a new tab, straight into typing an address with
+    /// the keyboard up (no start-page card is left behind if cancelled).
     private func newTabFromOverview(_ section: TabSection) {
         unland()
         transition = .fade
+        let previous = model.tabs.selectedID
         withAnimation(Spot.motion) {
             switch section {
             case .privateTabs: model.newTab(mode: .private, focus: false)
@@ -358,7 +385,12 @@ struct SpotBrowser: View {
                 model.spaces.setCurrent(id)
                 model.newTab(mode: .normal, focus: false)
             }
+            model.isShowingTabSwitcher = false
         }
+        if let id = model.tabs.selectedID, id != previous {
+            draftTab = (id, previous)
+        }
+        withAnimation(Spot.pillMotion) { model.isShowingSearch = true }
     }
 
     /// Opens a fresh tab on the start page; the page shrinks away into it.
@@ -440,7 +472,7 @@ struct SpotBrowser: View {
             Color.clear
             if model.sectionTabs.contains(where: { $0.url != nil }) {
                 Button(action: showTabs) {
-                    SpotTabCount(count: model.sectionTabs.count, side: 18)
+                    SpotTabCount(count: model.sectionTabs.filter { $0.url != nil }.count, side: 18)
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
@@ -752,7 +784,7 @@ struct SpotBrowser: View {
         Button { perform(kind) } label: {
             Group {
                 if kind == .tabs {
-                    SpotTabCount(count: model.sectionTabs.count)
+                    SpotTabCount(count: model.sectionTabs.filter { $0.url != nil }.count)
                 } else {
                     let open = kind == .menu && model.isShowingPageMenu
                     Image(systemName: kind == .menu ? (open ? "xmark" : "ellipsis") : kind.symbol)

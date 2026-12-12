@@ -66,7 +66,13 @@ struct StartBackdrop: View {
 
     var body: some View {
         Group {
-            if background == StartBackground.spotlight.rawValue {
+            if model.selectedMode == .private {
+                // Private: the same drift, drained of colour, dark and dull.
+                HazeBackdrop(colors: (UIColor(white: 0.30, alpha: 1), UIColor(white: 0.40, alpha: 1),
+                                      UIColor(white: 0.14, alpha: 1)), drift: drift)
+                    .saturation(0)
+                    .overlay(Color.black.opacity(0.35))
+            } else if background == StartBackground.spotlight.rawValue {
                 SpotlightBackdrop()
             } else {
                 HazeBackdrop(colors: hazeColors, drift: drift)
