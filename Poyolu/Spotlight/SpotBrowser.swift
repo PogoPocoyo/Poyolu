@@ -93,7 +93,9 @@ struct SpotBrowser: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
-                StartBackdrop(active: !backdropCovered, group: mode == .tabs ? overviewGroup : nil)
+                StartBackdrop(active: !backdropCovered, group: mode == .tabs ? overviewGroup : nil,
+                              // The grid's Private tabs: monochrome, never a group's colour.
+                              forcePrivate: mode == .tabs && overviewGroup == nil)
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
@@ -722,6 +724,8 @@ struct SpotBrowser: View {
     /// that one shows its coloured Haze, as its start page does.
     private var gridShowsPage: Bool {
         guard mode == .tabs, overviewHasTabs else { return false }
+        // Private tabs on show: only a Private page belongs behind them.
+        if overviewGroup == nil, model.selectedMode != .private { return false }
         if let id = overviewGroup, model.spaces.space(id)?.tinted == true { return false }
         // Another group's page doesn't belong behind this group's tabs.
         if let id = overviewGroup, model.selectedMode == .normal,
@@ -742,6 +746,8 @@ struct SpotBrowser: View {
                 .scaledToFill()
                 .frame(width: W, height: H)
                 .blur(radius: 34, opaque: true)
+                // Private browsing is black and white only.
+                .saturation(model.selectedMode == .private ? 0 : 1)
                 .overlay(Color.black.opacity(0.32))
                 .clipped()
                 .opacity(on ? 1 : 0)

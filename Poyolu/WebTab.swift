@@ -17,7 +17,13 @@ protocol WebTabHost: AnyObject {
 
     func webTabPageChanged(_ tab: WebTab)
     func webTabDidFinishLoad(_ tab: WebTab)
-    func webTab(_ tab: WebTab, wantsPeekAt url: URL)
+    /// A long-pressed link's preview: a web view already loading it, shown
+    /// as the system link menu's preview (Quick Peek).
+    func webTab(_ tab: WebTab, previewFor url: URL) -> WebTab
+    /// One of the link menu's actions.
+    func webTab(_ tab: WebTab, linkAction action: LinkAction, url: URL)
+    /// The link menu closed (its preview can go unless it was kept).
+    func webTabLinkMenuEnded(_ tab: WebTab)
     func webTab(_ tab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool)
     func webTab(_ tab: WebTab, wantsNewTabWith request: URLRequest)
     func webTab(_ tab: WebTab, needsStore storeID: UUID?, toLoad url: URL)
@@ -604,13 +610,69 @@ extension WebTab: WKNavigationDelegate {
 // MARK: - UI
 
 extension WebTab: WKUIDelegate {
-    /// Long-pressing a link opens Quick Peek instead of a context menu.
+    /// Long-pressing a link shows ONE menu, the system's, with Quick Peek as
+    /// its preview (the real page, loading live) and Poyolu's own actions
+    /// under it. (Returning nil here would show WebKit's own link menu,
+    /// which used to appear on top of a separate Quick Peek sheet.)
     func webView(_ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
-        if let link = elementInfo.linkURL,
-           let scheme = link.scheme?.lowercased(), ["http", "https"].contains(scheme) {
-            host?.webTab(self, wantsPeekAt: link)
+        guard let raw = elementInfo.linkURL,
+              let scheme = raw.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        // Show where the link really goes, not a search engine's redirect.
+        let link = LinkDestination.resolve(raw)
+        let size = webView.window?.bounds.size ?? webView.bounds.size
+        return UIContextMenuConfiguration(identifier: link as NSURL, previewProvider: { [weak self] in
+            guard let self, let host = self.host else { return nil }
+            let preview = host.webTab(self, previewFor: link)
+            return LinkPreviewController(webView: preview.webView,
+                                         size: CGSize(width: size.width, height: (size.height * 0.68).rounded()))
+        }, actionProvider: { [weak self] _ in
+            guard let self else { return nil }
+            let open = UIAction(title: "Open", image: UIImage(systemName: "safari")) { [weak self] _ in
+                guard let self else { return }
+                self.host?.webTab(self, linkAction: .open, url: link)
+            }
+            let newTab = UIAction(title: self.mode == .private ? "Open in New Private Tab" : "Open in New Tab",
+                                  image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
+                guard let self else { return }
+                self.host?.webTab(self, linkAction: .openInNewTab, url: link)
+            }
+            let copy = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                guard let self else { return }
+                self.host?.webTab(self, linkAction: .copy, url: link)
+            }
+            let share = UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
+                self?.share(link)
+            }
+            return UIMenu(children: [UIMenu(options: .displayInline, children: [open, newTab]),
+                                     UIMenu(options: .displayInline, children: [copy, share])])
+        })
+    }
+
+    /// Tapping the preview opens the link here, as in Safari.
+    func webView(_ webView: WKWebView, contextMenuForElement elementInfo: WKContextMenuElementInfo,
+                 willCommitWithAnimator animator: UIContextMenuInteractionCommitAnimating) {
+        guard let raw = elementInfo.linkURL else { return }
+        let link = LinkDestination.resolve(raw)
+        animator.preferredCommitStyle = .pop
+        animator.addCompletion { [weak self] in
+            guard let self else { return }
+            self.host?.webTab(self, linkAction: .open, url: link)
         }
-        return nil
+    }
+
+    func webView(_ webView: WKWebView, contextMenuDidEndForElement elementInfo: WKContextMenuElementInfo) {
+        host?.webTabLinkMenuEnded(self)
+    }
+
+    /// The system share sheet for a link, from this page.
+    private func share(_ url: URL) {
+        guard var top = webView.window?.rootViewController else { return }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = webView
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY,
+                                                                 width: 1, height: 1)
+        top.present(sheet, animated: true)
     }
 
     /// Only reached for windows the user asked for (a tap on a target=_blank
@@ -699,5 +761,65 @@ func onMain(_ work: @escaping @MainActor () -> Void) {
         MainActor.assumeIsolated { work() }
     } else {
         DispatchQueue.main.async { work() }
+    }
+}
+
+/// What the link menu's actions ask for.
+enum LinkAction {
+    case open, openInNewTab, copy
+}
+
+/// Quick Peek inside the system link menu: the linked page, live.
+final class LinkPreviewController: UIViewController {
+    private let webView: WKWebView
+
+    init(webView: WKWebView, size: CGSize) {
+        self.webView = webView
+        super.init(nibName: nil, bundle: nil)
+        preferredContentSize = size
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func loadView() {
+        let container = UIView()
+        container.backgroundColor = .systemBackground
+        webView.removeFromSuperview()
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(webView)
+        view = container
+    }
+}
+
+/// The real destination of a tracking or redirect link (Google's /url and
+/// /goto, YouTube's /redirect, Facebook's l.php, DuckDuckGo's /l/), so
+/// Quick Peek, Copy Link and Share use the site itself.
+enum LinkDestination {
+    static func resolve(_ url: URL) -> URL {
+        guard let host = url.host?.lowercased(),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return url }
+        let path = url.path
+        let keys: [String]
+        if host.hasPrefix("google.") || host.contains(".google."), path == "/url" || path == "/goto" {
+            keys = ["url", "q"]
+        } else if host.hasSuffix("youtube.com"), path == "/redirect" {
+            keys = ["q"]
+        } else if host == "l.facebook.com" || host == "lm.facebook.com", path == "/l.php" {
+            keys = ["u"]
+        } else if host.hasSuffix("duckduckgo.com"), path == "/l/" || path == "/l" {
+            keys = ["uddg"]
+        } else {
+            return url
+        }
+        for key in keys {
+            if let value = items.first(where: { $0.name == key })?.value,
+               let target = URL(string: value),
+               let scheme = target.scheme?.lowercased(), ["http", "https"].contains(scheme), target.host != nil {
+                return target
+            }
+        }
+        return url
     }
 }

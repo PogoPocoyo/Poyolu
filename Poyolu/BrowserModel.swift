@@ -123,6 +123,8 @@ final class BrowserModel {
     @ObservationIgnored private var webTabs: [UUID: WebTab] = [:]
     @ObservationIgnored private var peekSourceID: UUID?
     @ObservationIgnored private var activePeek: WebTab?
+    /// The page in the link menu's preview, while the menu is open.
+    @ObservationIgnored private var linkPreview: WebTab?
     @ObservationIgnored private var adoptPeekOnDismiss = false
     @ObservationIgnored private let stateStore: StateStore
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -1026,8 +1028,52 @@ extension BrowserModel: WebTabHost {
         recordHistory(webTab)
     }
 
-    func webTab(_ webTab: WebTab, wantsPeekAt url: URL) {
-        startPeek(url, from: webTab)
+    func webTab(_ webTab: WebTab, previewFor url: URL) -> WebTab {
+        if let old = linkPreview { old.tearDown() }
+        let storeID = webTab.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let preview = WebTab(mode: webTab.mode, privateStoreID: storeID, host: self)
+        preview.load(url)
+        linkPreview = preview
+        return preview
+    }
+
+    func webTab(_ webTab: WebTab, linkAction action: LinkAction, url: URL) {
+        switch action {
+        case .open:
+            if webTab === selectedWebTab { load(url) } else { webTab.load(url) }
+        case .openInNewTab:
+            // A new tab next to this one, in the background, as Safari does.
+            // It takes over the preview's page if it has one, so the page
+            // doesn't load again.
+            let sourceID = webTab.tabID ?? tabs.selectedID ?? UUID()
+            if let preview = linkPreview {
+                linkPreview = nil
+                let record = tabs.openLink(preview.url ?? url, title: preview.title, from: sourceID, select: false)
+                    ?? tabs.open(url: url, title: preview.title, mode: webTab.mode, select: false)
+                preview.tabID = record.id
+                webTabs[record.id] = preview
+                webViewRevision += 1
+            } else if tabs.openLink(url, from: sourceID, select: false) == nil {
+                tabs.open(url: url, mode: webTab.mode, select: false)
+            }
+            syncSpaces()
+            scheduleSave()
+            showToast(webTab.mode == .private ? "Opened in new Private tab" : "Opened in new tab")
+        case .copy:
+            UIPasteboard.general.url = url
+            showToast("Link copied")
+        }
+    }
+
+    func webTabLinkMenuEnded(_ webTab: WebTab) {
+        guard let preview = linkPreview else { return }
+        // The menu's action runs just after it closes: keep the preview a
+        // moment longer so Open in New Tab can take it over.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.linkPreview === preview else { return }
+            self.linkPreview = nil
+            preview.tearDown()
+        }
     }
 
     func webTab(_ webTab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool) {

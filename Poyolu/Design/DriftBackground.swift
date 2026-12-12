@@ -111,6 +111,8 @@ struct DriftBackground: UIViewRepresentable {
     var still = false
     /// How strongly the picture warps.
     var warp: Float = 1
+    /// Draws in black and white only (Private browsing).
+    var monochrome = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -145,6 +147,7 @@ struct DriftBackground: UIViewRepresentable {
         if let mtk = view as? MTKView, let renderer = context.coordinator.renderer {
             renderer.speed = still ? 0 : (reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed)
             renderer.warpScale = warp
+            renderer.saturation = monochrome ? 0 : DriftSettings.saturation
             renderer.pushIn = pushIn && !reduceMotion
             renderer.setImage(source)
             let paused = !isActive || scenePhase == .background
@@ -218,6 +221,8 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
     var pushIn = false
     /// How strongly the picture warps (1 = Spicy Lyrics' setting).
     var warpScale: Float = 1
+    /// Colour strength of the output (0 = black and white).
+    var saturation: Float = DriftSettings.saturation
 
     init?(gpu: DriftGPU) {
         let device = gpu.device
@@ -369,7 +374,7 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
         let scale = pushIn
             ? Float(1.08 - 0.06 * cos(2 * .pi * time / DriftSettings.pushInPeriod))
             : 1
-        var uniforms = OutputUniforms(saturation: DriftSettings.saturation, dithering: DriftSettings.dithering,
+        var uniforms = OutputUniforms(saturation: saturation, dithering: DriftSettings.dithering,
                                       time: warpTime, scale: scale,
                                       resolution: SIMD2<Float>(Float(width), Float(height)))
         pass(buffer, target: drawable.texture) { encoder in

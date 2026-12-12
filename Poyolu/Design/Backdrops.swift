@@ -69,13 +69,17 @@ struct StartBackdrop: View {
     /// A tab group to take the colour of (the tab grid's group on show),
     /// instead of the current tab's group.
     var group: UUID? = nil
+    /// Show the Private look even though the current tab is a normal one
+    /// (the tab grid showing its Private tabs).
+    var forcePrivate = false
 
     var body: some View {
         Group {
-            if model.selectedMode == .private {
+            if model.selectedMode == .private || forcePrivate {
                 // Private: the same drift, drained of colour, dark and dull.
                 HazeBackdrop(colors: (UIColor(white: 0.30, alpha: 1), UIColor(white: 0.40, alpha: 1),
-                                      UIColor(white: 0.14, alpha: 1)), drift: drift, active: active)
+                                      UIColor(white: 0.14, alpha: 1)), drift: drift, active: active,
+                             monochrome: true)
                     .saturation(0)
                     .overlay(Color.black.opacity(0.35))
             } else if background == StartBackground.spotlight.rawValue {
@@ -162,13 +166,15 @@ struct HazeBackdrop: View {
     let colors: (UIColor, UIColor, UIColor)
     var drift = true
     var active = true
+    var monochrome = false
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
                 // Spicy Lyrics' dynamic cover drift (our MIT Kawarp port),
                 // fed with the Haze picture instead of an album cover.
-                DriftBackground(image: HazeArt.image(colors), isActive: active, still: !drift, warp: 0.7)
+                DriftBackground(image: HazeArt.image(colors), isActive: active, still: !drift, warp: 0.7,
+                                monochrome: monochrome)
                 // Dark edges: clear in the middle, 78% black at the rim.
                 EllipticalGradient(stops: [.init(color: .clear, location: 0),
                                            .init(color: .clear, location: 0.42),
