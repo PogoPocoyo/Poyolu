@@ -946,8 +946,22 @@ struct SpotBrowser: View {
             }
             .animation(.easeOut(duration: 0.2), value: model.selectedSitePreferences.zoom)
             .foregroundStyle(barInk)
-            .padding(.horizontal, 12)
+            // Room on both sides for the reload button, so the site stays centred.
+            .padding(.horizontal, isCompact ? 12 : 40)
             .opacity(mode == .page || mode == .tabs ? 1 : 0)
+
+            // Reload, inside the bar on the right: a ring fills with the
+            // page's progress around a stop mark while it loads.
+            if let webTab = model.selectedWebTab {
+                let on = mode == .page && !isCompact
+                PillReloadButton(webTab: webTab, ink: barInk) { model.reloadOrStop() }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 4)
+                    .opacity(on ? 1 : 0)
+                    .scaleEffect(on ? 1 : 0.6, anchor: .trailing)
+                    .allowsHitTesting(on)
+                    .accessibilityHidden(!on)
+            }
 
             // Searching: the field.
             HStack(spacing: 10) {
@@ -1306,5 +1320,45 @@ final class CardFrames {
     subscript(id: UUID) -> CGRect? {
         get { frames[id] }
         set { frames[id] = newValue }
+    }
+}
+
+/// The address bar's reload button. While the page loads it becomes a stop
+/// mark inside a ring that fills with the load's progress; when the page
+/// finishes, the arrow comes back with a turn. Reads the page's progress
+/// itself, so only this button redraws as it ticks.
+private struct PillReloadButton: View {
+    let webTab: WebTab
+    let ink: Color
+    let action: () -> Void
+    @State private var finished = 0
+
+    var body: some View {
+        let loading = webTab.isLoading
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .stroke(ink.opacity(0.18), lineWidth: 2)
+                    .opacity(loading ? 1 : 0)
+                Circle()
+                    .trim(from: 0, to: loading ? max(0.05, webTab.progress) : 1)
+                    .stroke(ink.opacity(0.9), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .opacity(loading ? 1 : 0)
+                    .animation(.easeOut(duration: 0.3), value: webTab.progress)
+                Image(systemName: loading ? "xmark" : "arrow.clockwise")
+                    .font(.system(size: loading ? 9 : 14, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.rotate, value: finished)
+            }
+            .frame(width: 22, height: 22)
+            .frame(width: 40, height: 40)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+        .animation(.easeInOut(duration: 0.25), value: loading)
+        .onChange(of: loading) { _, now in if !now { finished += 1 } }
+        .accessibilityLabel(loading ? "Stop loading" : "Reload")
     }
 }

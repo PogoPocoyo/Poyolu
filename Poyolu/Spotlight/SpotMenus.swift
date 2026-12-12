@@ -103,6 +103,15 @@ struct SpotPageMenu: View {
                 Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }
             Spacer(minLength: 4)
+            // Bar buttons moved into the menu sit here, small, by the page
+            // they act on, instead of crowding a row of their own.
+            ForEach(movedBarKinds, id: \.self) { kind in
+                roundButton(kind.symbol, label: kind.barTitle) { then { run(kind) } }
+                    .disabled(kind == .back && webTab?.canGoBack != true
+                              || kind == .forward && webTab?.canGoForward != true)
+                    .opacity(kind == .back && webTab?.canGoBack != true
+                             || kind == .forward && webTab?.canGoForward != true ? 0.4 : 1)
+            }
         }
         .padding(.horizontal, 2)
     }
@@ -294,40 +303,37 @@ struct SpotPageMenu: View {
         let run: () -> Void
     }
 
+    /// Back, Forward and Tabs, when they were moved off the bar.
+    private var movedBarKinds: [ToolbarItemKind] {
+        model.toolbar.kinds(.menu).filter { ([.back, .forward, .tabs] as [ToolbarItemKind]).contains($0) }
+    }
+
+    /// Four places, as quiet icons. (Edit Bar lives in Settings.)
     private var places: [Place] {
-        var list: [Place] = []
-        // Bar buttons the person moved into the menu come first.
-        for kind in model.toolbar.kinds(.menu) where ([.back, .forward, .tabs] as [ToolbarItemKind]).contains(kind) {
-            list.append(Place(id: kind.barTitle, symbol: kind.symbol) { then { run(kind) } })
-        }
-        list += [
+        [
             Place(id: "History", symbol: "clock.arrow.circlepath") { then { open(.history) } },
             Place(id: "Bookmarks", symbol: "book") { then { open(.bookmarks) } },
             Place(id: "Downloads", symbol: "arrow.down.circle") { then { open(.downloads) } },
-            Place(id: "Edit Bar", symbol: "slider.horizontal.3") { then { openSettings(.toolbar) } },
             Place(id: "Settings", symbol: "gearshape") { then { openSettings(.root) } },
         ]
-        return list
     }
 
     private var placesRow: some View {
         HStack(spacing: 0) {
             ForEach(places) { place in
                 Button(action: place.run) {
-                    VStack(spacing: 4) {
-                        Image(systemName: place.symbol).font(.system(size: 17, weight: .medium))
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(ink.opacity(0.08)))
-                        Text(place.id).font(.system(size: 10, weight: .medium)).lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .foregroundStyle(ink.opacity(0.75))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                    Image(systemName: place.symbol).font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(ink.opacity(0.8))
+                        .frame(width: 44, height: 44)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(SinkButtonStyle())
+                .accessibilityLabel(place.id)
             }
         }
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
     }
 
     /// The short list under the site: everyday tab actions.
