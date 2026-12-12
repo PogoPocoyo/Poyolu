@@ -69,6 +69,8 @@ struct SpotBrowser: View {
     @State private var flyingCardMoves = 0
     /// Whether the tab grid's group on show has website tabs.
     @State private var overviewHasTabs = true
+    /// The tab group on show in the grid (nil for Private).
+    @State private var overviewGroup: UUID?
     @FocusState private var fieldFocused: Bool
 
     // MARK: State
@@ -91,7 +93,7 @@ struct SpotBrowser: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
-                StartBackdrop(active: !backdropCovered)
+                StartBackdrop(active: !backdropCovered, group: mode == .tabs ? overviewGroup : nil)
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
@@ -101,6 +103,7 @@ struct SpotBrowser: View {
                              hiddenCard: pageLanded ? nil : model.tabs.selectedID,
                              hiddenCardMoved: { flyingCardMoves += 1 },
                              showsTabsChanged: { has in if overviewHasTabs != has { overviewHasTabs = has } },
+                             shownGroupChanged: { id in if overviewGroup != id { overviewGroup = id } },
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
                     .equatable()
                     .opacity(mode == .tabs ? 1 : 0)

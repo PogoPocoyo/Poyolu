@@ -66,6 +66,9 @@ struct StartBackdrop: View {
     /// False while something opaque (a page) covers the whole background:
     /// the drift and the grain stop drawing then, as nobody can see them.
     var active = true
+    /// A tab group to take the colour of (the tab grid's group on show),
+    /// instead of the current tab's group.
+    var group: UUID? = nil
 
     var body: some View {
         Group {
@@ -91,6 +94,15 @@ struct StartBackdrop: View {
     /// chosen palette.
     private var hazeColors: (UIColor, UIColor, UIColor) {
         let fixed = (HazePalette(rawValue: palette) ?? .amber).colors
+        // The tab grid showing another group: that group's own colour, or
+        // the chosen palette when it has none (not some other page's colours).
+        if let group, !(model.selectedMode == .normal && group == model.spaces.currentID) {
+            if let space = model.spaces.space(group), space.tinted == true {
+                return StartBackdrop.colors(from: UIColor(hue: space.hue / 360, saturation: 0.62,
+                                                          brightness: 0.72, alpha: 1))
+            }
+            return fixed
+        }
         // A tab group with a chosen colour tints the Haze.
         if model.selectedMode == .normal, let space = model.spaces.space(model.spaces.currentID),
            space.tinted == true {

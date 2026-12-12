@@ -18,6 +18,9 @@ struct SpotOverview: View, Equatable {
     /// Tells the main screen whether the group on show has any website
     /// tabs (an empty group shows the plain background, no page picture).
     let showsTabsChanged: (Bool) -> Void
+    /// Tells the main screen which tab group is on show, so the background
+    /// can take that group's colour.
+    let shownGroupChanged: (UUID?) -> Void
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
@@ -145,6 +148,9 @@ struct SpotOverview: View, Equatable {
         }
         .onAppear { shown = currentSection }
         .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
+        .onChange(of: shown, initial: true) { _, section in
+            if case .space(let id) = section { shownGroupChanged(id) } else { shownGroupChanged(nil) }
+        }
     }
 
     /// Notes where a card is. Only the card the page is flying to makes
