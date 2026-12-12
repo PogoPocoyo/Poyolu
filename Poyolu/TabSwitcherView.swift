@@ -12,12 +12,11 @@ enum TabSection: Hashable {
     case privateTabs
 }
 
-/// The tab overview, laid out like a profile page for each Space: a cover
-/// photo from its pages fading into frosted dark, the Space's name in big
-/// bold type, a white New Tab button, three counts, and a two-column grid of
-/// its tabs. Spaces sit in a glass bar along the bottom; the page slides
-/// across when you switch. Opened from the tabs button, by swiping the
-/// toolbar up, or by pinching in on a page.
+/// The tab overview, as in Safari: a grid of the tab group's pages, with
+/// a bar along the bottom holding New Tab, the tab group menu (Private,
+/// your groups, New Empty Tab Group) and Done. Pull down at the top to show
+/// the Settings gear. Opened from the tabs button, by swiping the bar up, or
+/// by pinching in on a page.
 struct TabSwitcherView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,8 +29,9 @@ struct TabSwitcherView: View {
     /// How far the screen has been dragged back from the left edge.
     @State private var backDrag: CGFloat = 0
     @State private var screenWidth: CGFloat = 390
+    /// The Settings gear, shown after scrolling up at the top.
+    @State private var gearShown = false
     @AppStorage(StartLayout.columnsKey) private var columnSetting = StartLayout.defaultColumns
-    @Namespace private var chipPill
 
     init(initial: TabSection) {
         _shown = State(initialValue: initial)
@@ -68,7 +68,7 @@ struct TabSwitcherView: View {
 
             footer
         }
-        .overlay(alignment: .top) { topButtons }
+        .overlay(alignment: .topTrailing) { gear }
         .overlay(alignment: .leading) { backEdge }
         .offset(x: backDrag)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = max($0, 1) }
@@ -76,7 +76,7 @@ struct TabSwitcherView: View {
         .environment(\.colorScheme, .dark)
         .onAppear { appeared = true }
         .sensoryFeedback(.selection, trigger: shown)
-        .alert("Rename Space", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+        .alert("Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $nameText)
             Button("Save") {
                 if let space = renaming { model.spaces.rename(space.id, to: nameText) }
@@ -84,7 +84,7 @@ struct TabSwitcherView: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
-        .alert("New Space", isPresented: $isAddingSpace) {
+        .alert("New Tab Group", isPresented: $isAddingSpace) {
             TextField("Name", text: $nameText)
             Button("Create") {
                 let space = model.spaces.addSpace(named: nameText.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -135,55 +135,50 @@ struct TabSwitcherView: View {
             .accessibilityHidden(true)
     }
 
+    /// A new tab opens on the start page.
     private func newTab() {
         switch shown {
-        case .space(let id): model.newTab(inSpace: id)
-        case .privateTabs: model.newTab(mode: .private)
+        case .space(let id):
+            model.spaces.setCurrent(id)
+            model.newTab(mode: .normal, focus: false)
+        case .privateTabs:
+            model.newTab(mode: .private, focus: false)
         }
     }
 
     // MARK: Top
 
-    private var topButtons: some View {
-        HStack {
-            glassIconButton("chevron.backward", "Back", size: 44, action: dismiss)
-            Spacer()
-            Menu {
-                if let space = shownSpace {
-                    spaceMenu(space)
-                } else {
-                    Button(role: .destructive) {
-                        withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
-                    } label: {
-                        Label("Close All Private Tabs", systemImage: "xmark")
-                    }
-                    .disabled(model.tabs.tabs(in: .private).isEmpty || model.isPrivateLocked)
-                }
-                Divider()
-                Button { model.isShowingSyncedTabs = true } label: {
-                    Label("Tabs on Other Devices", systemImage: "laptopcomputer.and.iphone")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .scaledFont(17, weight: .semibold, relativeTo: .body)
-                    .glassCircle(44)
-            }
-            .accessibilityLabel("Space Options")
+    private var gear: some View {
+        glassIconButton("gearshape", "Settings", size: 44) {
+            withAnimation(.poyoluRecede) { model.isShowingSettings = true }
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .opacity(gearShown ? 1 : 0)
+        .offset(y: gearShown ? 0 : -14)
+        .allowsHitTesting(gearShown)
+        .accessibilityHidden(!gearShown)
     }
 
     // MARK: Page
 
     private func page(_ tabs: [TabRecord]) -> some View {
         ScrollView {
-            VStack(spacing: 0) {
-                cover(tabs)
-                profile(tabs)
-                    .padding(.horizontal, 20)
-                    .padding(.top, -96)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(shownSpace?.name ?? "Private")
+                        .scaledFont(34, weight: .bold, relativeTo: .largeTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(tabs.count == 1 ? "1 tab" : "\(tabs.count) tabs")
+                        .scaledFont(15, relativeTo: .subheadline)
+                        .foregroundStyle(.white.opacity(0.6))
+                        .contentTransition(.numericText())
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 58)
+                .padding(.bottom, 18)
+                .cascade(0, visible: appeared)
                 Group {
                     if isLocked && !tabs.isEmpty {
                         PrivateLockView()
@@ -197,157 +192,23 @@ struct TabSwitcherView: View {
                         grid(tabs)
                     }
                 }
-                .padding(.top, 22)
             }
             .padding(.bottom, 120)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
-        .ignoresSafeArea(edges: .top)
-    }
-
-    /// The page to take the cover photo from: the selected tab if it's here,
-    /// else the newest page that has a picture.
-    private func coverTab(_ tabs: [TabRecord]) -> TabRecord? {
-        let withPages = tabs.filter { $0.url != nil }
-        if let selected = withPages.first(where: { $0.id == model.tabs.selectedID }) { return selected }
-        return withPages.last { PageShots.shared.hasShot(for: $0.url) } ?? withPages.last
-    }
-
-    /// A photo from the Space's pages over the top of the screen, fading
-    /// through a frosted band into the dark below.
-    private func cover(_ tabs: [TabRecord]) -> some View {
-        let tab = isLocked ? nil : coverTab(tabs)
-        return ZStack {
-            if let tab {
-                PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
-                    .overlay {
-                        PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
-                            .blur(radius: 28)
-                            .mask {
-                                LinearGradient(stops: [.init(color: .clear, location: 0.4),
-                                                       .init(color: .black, location: 0.8)],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
-                    }
-            } else {
-                Color(white: 0.16)
-            }
-            LinearGradient(stops: [.init(color: .black.opacity(0.3), location: 0),
-                                   .init(color: .clear, location: 0.22),
-                                   .init(color: Theme.canvas.opacity(0.55), location: 0.62),
-                                   .init(color: Theme.canvas, location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-        }
-        .frame(height: 440)
-        .clipped()
-        .visualEffect { content, proxy in
-            // Drifts slower than the page as it scrolls, and stretches when
-            // pulled down.
-            let y = proxy.frame(in: .scrollView).minY
-            return content
-                .offset(y: y < 0 ? -y * 0.4 : -y)
-                .scaleEffect(y > 0 ? 1 + y / 440 : 1, anchor: .top)
-        }
-        .animation(.poyoluFade, value: tab?.id)
-        .accessibilityHidden(true)
-    }
-
-    private func profile(_ tabs: [TabRecord]) -> some View {
-        VStack(spacing: 18) {
-            Text(shownSpace?.name ?? "Private")
-                .scaledFont(46, weight: .heavy, relativeTo: .largeTitle)
-                .tracking(-1.4)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-                .cascade(0, visible: appeared)
-
-            HStack(spacing: 10) {
-                Button(action: newTab) {
-                    Label(shown == .privateTabs ? "New Private Tab" : "New Tab", systemImage: "plus")
-                        .scaledFont(16, weight: .bold, relativeTo: .callout)
-                        .foregroundStyle(Theme.canvas)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .background(Capsule().fill(.white))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(SinkButtonStyle())
-                if shown == .privateTabs {
-                    glassIconButton("xmark", "Close All Private Tabs", size: 52) {
-                        withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
-                    }
-                    .disabled(tabs.isEmpty || model.isPrivateLocked)
-                    .opacity(tabs.isEmpty || model.isPrivateLocked ? 0.4 : 1)
-                } else {
-                    glassIconButton("eyeglasses", "Private Tabs", size: 52) { show(.privateTabs) }
-                }
-            }
-            .cascade(1, visible: appeared)
-
-            stats(tabs)
-                .cascade(2, visible: appeared)
-
-            if shown != .privateTabs {
-                syncedCard
-                    .cascade(3, visible: appeared)
+        .scrollBounceBehavior(.always)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top
+        } action: { old, new in
+            // Scrolling up at the top brings the gear; scrolling down hides it.
+            if new < -24 || (new < 40 && new < old - 2) {
+                if !gearShown { withAnimation(.poyoluMorph) { gearShown = true } }
+            } else if new > old + 4, gearShown {
+                withAnimation(.poyoluMorph) { gearShown = false }
             }
         }
-    }
-
-    private func stats(_ tabs: [TabRecord]) -> some View {
-        let blocked = tabs.reduce(0) { $0 + (model.webTab(for: $1.id)?.blockedCount ?? 0) }
-        return HStack(spacing: 0) {
-            stat(tabs.count, tabs.count == 1 ? "Open tab" : "Open tabs")
-            stat(blocked, blocked == 1 ? "Tracker blocked" : "Trackers blocked")
-            stat(model.essentials.pins.count, "Essentials")
-        }
-        .animation(.poyoluMorph, value: tabs.count)
-        .animation(.poyoluMorph, value: blocked)
-    }
-
-    private func stat(_ value: Int, _ label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value, format: .number)
-                .scaledFont(30, weight: .heavy, monospacedDigits: true, relativeTo: .title)
-                .contentTransition(.numericText(value: Double(value)))
-            Text(label)
-                .scaledFont(13, relativeTo: .footnote)
-                .foregroundStyle(.white.opacity(0.65))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var syncedCard: some View {
-        Button { model.isShowingSyncedTabs = true } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "laptopcomputer.and.iphone")
-                    .scaledFont(18, weight: .medium, relativeTo: .body)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Tabs on your other devices")
-                        .scaledFont(15, weight: .semibold, relativeTo: .subheadline)
-                    Text("Open what you left in Zen, here.")
-                        .scaledFont(13, relativeTo: .footnote)
-                        .foregroundStyle(.white.opacity(0.65))
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .scaledFont(13, weight: .bold, relativeTo: .footnote)
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
-            .glassSurface(RoundedRectangle(cornerRadius: 22, style: .continuous), dark: true)
-        }
-        .buttonStyle(CardPressStyle())
     }
 
     // MARK: Grid
@@ -388,7 +249,7 @@ struct TabSwitcherView: View {
                     }
                 }
             } label: {
-                Label("Move to Space", systemImage: "rectangle.stack")
+                Label("Move to Tab Group", systemImage: "rectangle.stack")
             }
         }
         if let url = tab.url {
@@ -405,7 +266,7 @@ struct TabSwitcherView: View {
         VStack(spacing: 8) {
             Image(systemName: shown == .privateTabs ? "eyeglasses" : "square.on.square")
                 .scaledFont(28, weight: .regular, relativeTo: .title)
-            Text(shown == .privateTabs ? "No private tabs" : "No tabs in \(shownSpace?.name ?? "this Space")")
+            Text(shown == .privateTabs ? "No private tabs" : "No tabs in \(shownSpace?.name ?? "this group")")
                 .scaledFont(20, weight: .bold, relativeTo: .title3)
             Text(shown == .privateTabs
                  ? "Private tabs keep their cookies and storage in memory and are never restored or backed up."
@@ -422,42 +283,21 @@ struct TabSwitcherView: View {
 
     // MARK: Footer
 
-    /// The Spaces as a glass segmented bar, and a round button for a new
-    /// Space. The white selection slides between them.
+    /// Safari's bar: New Tab, the tab group menu, Done.
     private var footer: some View {
         GlassGroup(spacing: 8) {
-            HStack(spacing: 8) {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 2) {
-                            ForEach(model.spaces.spaces) { space in
-                                chip(.space(space.id), title: space.name)
-                                    .id(TabSection.space(space.id))
-                                    .contextMenu { spaceMenu(space) }
-                            }
-                            chip(.privateTabs, title: "Private", symbol: "eyeglasses")
-                                .id(TabSection.privateTabs)
-                        }
-                        .padding(5)
-                    }
-                    .scrollIndicators(.hidden)
-                    .frame(height: 54)
-                    .glassSurface(Capsule(), interactive: false, dark: true)
-                    .onChange(of: shown) { _, section in
-                        withAnimation(.poyoluMorph) { proxy.scrollTo(section, anchor: .center) }
-                    }
-                }
-
-                Button {
-                    nameText = ""
-                    isAddingSpace = true
-                } label: {
-                    Image(systemName: "plus")
-                        .scaledFont(18, weight: .semibold, relativeTo: .title3)
-                        .glassCircle(54)
+            HStack(spacing: 10) {
+                glassIconButton("plus", shown == .privateTabs ? "New Private Tab" : "New Tab", size: 52, action: newTab)
+                groupMenu
+                Button(action: dismiss) {
+                    Text("Done")
+                        .scaledFont(16, weight: .semibold, relativeTo: .callout)
+                        .padding(.horizontal, 18)
+                        .frame(height: 52)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(SinkButtonStyle())
-                .accessibilityLabel("New Space")
+                .glassSurface(Capsule(), dark: true)
             }
         }
         .padding(.horizontal, 14)
@@ -471,59 +311,74 @@ struct TabSwitcherView: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    private func chip(_ section: TabSection, title: String, symbol: String? = nil) -> some View {
-        let selected = section == shown
-        return Button {
-            show(section)
+    /// The tab group menu in the middle of the bar.
+    private var groupMenu: some View {
+        Menu {
+            Section {
+                Button { show(.privateTabs) } label: {
+                    Label("Private (\(model.tabs.tabs(in: .private).count))",
+                          systemImage: shown == .privateTabs ? "checkmark" : "eyeglasses")
+                }
+                ForEach(model.spaces.spaces) { space in
+                    Button { show(.space(space.id)) } label: {
+                        Label("\(space.name) (\(model.tabsInSpace(space.id).count))",
+                              systemImage: shown == .space(space.id) ? "checkmark" : "square.on.square")
+                    }
+                }
+            }
+            Section {
+                Button {
+                    nameText = ""
+                    isAddingSpace = true
+                } label: {
+                    Label("New Empty Tab Group", systemImage: "plus.square.on.square")
+                }
+                if let space = shownSpace {
+                    Button {
+                        nameText = space.name
+                        renaming = space
+                    } label: {
+                        Label("Rename \(space.name)", systemImage: "pencil")
+                    }
+                    if model.spaces.spaces.count > 1 {
+                        Button(role: .destructive) {
+                            show(.space(model.spaces.spaces.first { $0.id != space.id }?.id ?? space.id))
+                            withAnimation(.poyoluMorph) { model.removeSpace(space.id) }
+                        } label: {
+                            Label("Delete Tab Group (Tabs Move)", systemImage: "trash")
+                        }
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
+                    } label: {
+                        Label("Close All Private Tabs", systemImage: "xmark")
+                    }
+                    .disabled(model.tabs.tabs(in: .private).isEmpty || model.isPrivateLocked)
+                }
+            }
+            Button { model.isShowingSyncedTabs = true } label: {
+                Label("Tabs on Other Devices", systemImage: "laptopcomputer.and.iphone")
+            }
         } label: {
             HStack(spacing: 6) {
-                if let symbol {
-                    Image(systemName: symbol).scaledFont(13, weight: .semibold, relativeTo: .caption)
+                if shown == .privateTabs {
+                    Image(systemName: "eyeglasses")
                 }
-                Text(title)
-                    .scaledFont(15, weight: selected ? .bold : .semibold, relativeTo: .subheadline)
+                Text(shownSpace?.name ?? "Private")
+                    .scaledFont(16, weight: .semibold, relativeTo: .callout)
                     .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .scaledFont(12, weight: .bold, relativeTo: .caption)
+                    .opacity(0.7)
             }
-            .padding(.horizontal, 16)
-            .frame(height: 44)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
             .contentShape(Capsule())
-            .foregroundStyle(selected ? Color.white : Color.white.opacity(0.7))
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(Color.white.opacity(0.22))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.6))
-                        .matchedGeometryEffect(id: "chip", in: chipPill)
-                }
-            }
+            .glassSurface(Capsule(), tint: shown == .privateTabs ? Theme.privateTint.opacity(0.45) : nil, dark: true)
         }
-        .buttonStyle(SinkButtonStyle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder private func spaceMenu(_ space: SpaceStore.Space) -> some View {
-        Button {
-            nameText = space.name
-            renaming = space
-        } label: {
-            Label("Rename", systemImage: "pencil")
-        }
-        Button {
-            nameText = ""
-            isAddingSpace = true
-        } label: {
-            Label("New Space", systemImage: "plus")
-        }
-        if model.spaces.spaces.count > 1 {
-            Button(role: .destructive) {
-                if shown == .space(space.id) {
-                    show(.space(model.spaces.spaces.first { $0.id != space.id }?.id ?? space.id))
-                }
-                withAnimation(.poyoluMorph) { model.removeSpace(space.id) }
-            } label: {
-                Label("Delete Space (Tabs Move)", systemImage: "trash")
-            }
-        }
+        .accessibilityLabel("Tab Groups, \(shownSpace?.name ?? "Private")")
     }
 }
 

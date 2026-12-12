@@ -432,6 +432,9 @@ extension WebTab: WKNavigationDelegate {
         prepareScripts(for: destination)
         let desktop = host?.sitePreferences(for: destination).desktopSite ?? false
         preferences.preferredContentMode = desktop ? .desktop : .mobile
+        // JavaScript can be turned off per site from the page menu (Poyolu's
+        // own page helpers, like dark mode, pause there too).
+        preferences.allowsContentJavaScript = host?.sitePreferences(for: destination).javaScript ?? true
         return (.allow, preferences)
     }
 

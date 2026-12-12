@@ -2,17 +2,15 @@ import PoyoluCore
 import SwiftUI
 import UIKit
 
-/// Full-screen search, opened by tapping the address pill. The field sits
-/// at the bottom like the island it grew out of; above it are favourites
-/// and tabs from other spaces, or, while typing, the best matches from
-/// Essentials, open tabs and history.
+/// Full-screen search, opened by tapping the address pill or the start
+/// page's search bar. The field sits at the bottom like the bar it grew out
+/// of. Nothing is suggested until you type; then the best matches from
+/// Essentials, open tabs and history appear above it.
 struct SearchOverlay: View {
     @Environment(BrowserModel.self) private var model
     @State private var text = ""
     @State private var appeared = false
     @FocusState private var focused: Bool
-
-    private let favouriteColumns = [GridItem(.adaptive(minimum: 70, maximum: 90), spacing: 8)]
 
     private var query: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -25,9 +23,7 @@ struct SearchOverlay: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        if query.isEmpty {
-                            idleContent
-                        } else {
+                        if !query.isEmpty {
                             results
                         }
                     }
@@ -44,7 +40,6 @@ struct SearchOverlay: View {
                 fieldRow
             }
         }
-        .overlay(alignment: .top) { header }
         .environment(\.colorScheme, .dark)
         .onAppear {
             appeared = true
@@ -55,30 +50,20 @@ struct SearchOverlay: View {
     /// The page you came from, deeply blurred and dimmed.
     private var backdrop: some View {
         ZStack {
-            Theme.canvas
             if let tab = model.selectedTab, tab.url != nil {
+                Theme.canvas
                 PagePicture(url: tab.url, snapshot: model.selectedWebTab?.snapshot)
                     .blur(radius: 44)
                     .scaleEffect(1.2)
                     .opacity(0.6)
+                Color.black.opacity(0.35)
+            } else {
+                // On the start page the background stays, softly dimmed.
+                Rectangle().fill(.ultraThinMaterial).opacity(0.5)
+                Color.black.opacity(query.isEmpty ? 0.12 : 0.4)
             }
-            Color.black.opacity(0.35)
         }
-    }
-
-    private var header: some View {
-        HStack {
-            Text("Go to")
-                .scaledFont(30, weight: .heavy, relativeTo: .largeTitle)
-                .tracking(-0.6)
-            Spacer()
-            glassIconButton("xmark", "Cancel", size: 44) { close() }
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 20)
-        .padding(.top, 6)
-        .cascade(0, visible: appeared)
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .animation(.poyoluFade, value: query.isEmpty)
     }
 
     private func close() {
@@ -119,6 +104,7 @@ struct SearchOverlay: View {
             .frame(height: 52)
             .glassSurface(Capsule(), tint: model.selectedMode == .private ? Theme.privateTint.opacity(0.45) : nil,
                           dark: true)
+            glassIconButton("xmark", "Cancel", size: 52) { close() }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -131,98 +117,6 @@ struct SearchOverlay: View {
         guard !query.isEmpty else { return }
         model.submitAddress(query)
         close()
-    }
-
-    // MARK: Idle
-
-    @ViewBuilder private var idleContent: some View {
-        let otherTabs = tabsElsewhere
-        if !otherTabs.isEmpty {
-            section("Open in other spaces", index: 0) {
-                VStack(spacing: 6) {
-                    ForEach(otherTabs.prefix(5), id: \.id) { tab in
-                        Button {
-                            model.select(tab.id)
-                            close()
-                        } label: {
-                            resultRow(symbol: "square.on.square", title: AttributedString(tab.displayTitle),
-                                      detail: spaceLabel(for: tab), url: tab.url)
-                        }
-                        .buttonStyle(SinkButtonStyle())
-                    }
-                }
-            }
-        }
-        if !model.essentials.pins.isEmpty {
-            section("Essentials", index: 1) {
-                LazyVGrid(columns: favouriteColumns, spacing: 14) {
-                    ForEach(Array(model.essentials.pins.enumerated()), id: \.element.id) { index, pin in
-                        Button { go(pin.url) } label: {
-                            VStack(spacing: 7) {
-                                SiteMonogram(title: pin.title, url: pin.url, size: 54)
-                                Text(pin.title)
-                                    .scaledFont(11, relativeTo: .caption2)
-                                    .lineLimit(1)
-                                    .foregroundStyle(Theme.ink.opacity(0.88))
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(SinkButtonStyle())
-                        .cascade(index + 2, visible: appeared)
-                        .accessibilityLabel(pin.title)
-                    }
-                }
-            }
-        }
-        if let url = model.selectedTab?.url {
-            currentPageCard(url)
-                .cascade(0, visible: appeared)
-        }
-    }
-
-    /// The current address, ready to copy or edit.
-    private func currentPageCard(_ url: URL) -> some View {
-        HStack(spacing: 12) {
-            SiteMonogram(title: model.selectedTab?.displayTitle ?? "", url: url, size: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.selectedTab?.displayTitle ?? "")
-                    .scaledFont(15, weight: .medium, relativeTo: .subheadline)
-                    .lineLimit(1)
-                Text(url.absoluteString)
-                    .font(.caption)
-                    .foregroundStyle(Theme.inkSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Button {
-                model.copySelectedLink()
-            } label: {
-                Image(systemName: "doc.on.doc").glassCircle(38)
-            }
-            .buttonStyle(SinkButtonStyle())
-            .accessibilityLabel("Copy Link")
-            Button {
-                text = url.absoluteString
-            } label: {
-                Image(systemName: "arrow.up.left").glassCircle(38)
-            }
-            .buttonStyle(SinkButtonStyle())
-            .accessibilityLabel("Edit Address")
-        }
-        .padding(12)
-        .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: false, dark: true)
-    }
-
-    private var tabsElsewhere: [TabRecord] {
-        let section = Set(model.sectionTabs.map(\.id))
-        let pool = model.selectedMode == .private ? model.tabs.tabs(in: .private) : model.tabs.tabs(in: .normal)
-        return pool.filter { !section.contains($0.id) && $0.url != nil }.reversed()
-    }
-
-    private func spaceLabel(for tab: TabRecord) -> String {
-        let host = AddressResolver.displayHost(for: tab.url)
-        guard tab.mode == .normal, let space = model.spaces.space(model.spaces.spaceID(for: tab.id)) else { return host }
-        return "\(space.name) · \(host)"
     }
 
     // MARK: Results

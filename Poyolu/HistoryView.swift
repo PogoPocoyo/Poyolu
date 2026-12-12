@@ -6,6 +6,8 @@ import UIKit
 struct HistoryView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Set when shown inside the Library, which closes as a whole.
+    var onDone: (() -> Void)? = nil
     @State private var query = ""
     @State private var isConfirmingClear = false
     @State private var siteToForget: String?
@@ -53,7 +55,7 @@ struct HistoryView: View {
                         .disabled(model.history.entries.isEmpty)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    SheetDoneButton { dismiss() }
+                    SheetDoneButton { if let onDone { onDone() } else { dismiss() } }
                 }
             }
             .confirmationDialog("Clear History", isPresented: $isConfirmingClear, titleVisibility: .visible) {

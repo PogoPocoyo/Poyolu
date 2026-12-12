@@ -62,7 +62,7 @@ enum ToolbarPlacement: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .island: "Island"
+        case .island: "Bar"
         case .menu: "Menu"
         case .off: "Off"
         }
@@ -108,6 +108,54 @@ enum AddressDisplay: String, Codable, CaseIterable, Identifiable {
     var title: String { self == .domain ? "Domain" : "Page title" }
 }
 
+/// Where the bar sits on a phone. (On iPad it's always at the top.)
+enum BarPosition: String, Codable, CaseIterable, Identifiable {
+    case bottom, top
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+}
+
+/// What swiping the bar sideways does.
+enum SideSwipeAction: String, Codable, CaseIterable, Identifiable {
+    case switchTabs, backForward, off
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .switchTabs: "Switch tabs"
+        case .backForward: "Back and forward"
+        case .off: "Nothing"
+        }
+    }
+}
+
+/// What swiping the bar up does.
+enum UpSwipeAction: String, Codable, CaseIterable, Identifiable {
+    case tabOverview, pageMenu, newTab, off
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .tabOverview: "Show all tabs"
+        case .pageMenu: "Open page menu"
+        case .newTab: "New tab"
+        case .off: "Nothing"
+        }
+    }
+}
+
+/// What pressing and holding the address does.
+enum HoldAction: String, Codable, CaseIterable, Identifiable {
+    case menu, copyLink, reload, newTab
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .menu: "Show menu"
+        case .copyLink: "Copy link"
+        case .reload: "Reload"
+        case .newTab: "New tab"
+        }
+    }
+}
+
 /// How the floating island is laid out, like Quiche's customisable toolbar.
 /// Saved as JSON in user defaults.
 struct ToolbarConfig: Codable, Equatable {
@@ -122,6 +170,37 @@ struct ToolbarConfig: Codable, Equatable {
     var address: AddressDisplay
     /// Every kind, once, in island order.
     var entries: [Entry]
+    // Added later, so optional: older saves still decode.
+    var position: BarPosition?
+    var sideSwipe: SideSwipeAction?
+    var upSwipe: UpSwipeAction?
+    var hold: HoldAction?
+
+    var barPosition: BarPosition {
+        get { position ?? .bottom }
+        set { position = newValue }
+    }
+    var sideSwipeAction: SideSwipeAction {
+        get { sideSwipe ?? .switchTabs }
+        set { sideSwipe = newValue }
+    }
+    var upSwipeAction: UpSwipeAction {
+        get { upSwipe ?? .tabOverview }
+        set { upSwipe = newValue }
+    }
+    var holdAction: HoldAction {
+        get { hold ?? .menu }
+        set { hold = newValue }
+    }
+
+    /// Applies a preset's layout and buttons, keeping position and gestures.
+    mutating func apply(_ preset: Preset) {
+        let chosen = ToolbarConfig.preset(preset)
+        layout = chosen.layout
+        glass = chosen.glass
+        address = chosen.address
+        entries = chosen.entries
+    }
 
     enum Preset: String, CaseIterable, Identifiable {
         case floating, full, compact, minimal
@@ -179,7 +258,11 @@ struct ToolbarConfig: Codable, Equatable {
 
     /// The preset this matches, if any.
     var matchingPreset: Preset? {
-        Preset.allCases.first { ToolbarConfig.preset($0) == self }
+        Preset.allCases.first {
+            let preset = ToolbarConfig.preset($0)
+            return preset.layout == layout && preset.glass == glass && preset.address == address
+                && preset.entries == entries
+        }
     }
 
     /// Repairs a saved config from an older build: every kind exactly once,
@@ -220,5 +303,27 @@ struct ToolbarConfig: Codable, Equatable {
 
     func save(to defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+}
+
+/// Bar settings for one site, set from its page menu.
+struct SiteBar: Codable, Equatable {
+    /// Take on the site's colour (when the bar is tinted by site).
+    var tint: Bool?
+    /// Shrink while scrolling down.
+    var shrink: Bool?
+
+    var isEmpty: Bool { tint == nil && shrink == nil }
+
+    private static let key = "poyolu.siteBars.v1"
+
+    static func load(from defaults: UserDefaults = .standard) -> [String: SiteBar] {
+        guard let data = defaults.data(forKey: key),
+              let bars = try? JSONDecoder().decode([String: SiteBar].self, from: data) else { return [:] }
+        return bars
+    }
+
+    static func save(_ bars: [String: SiteBar], to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(bars) { defaults.set(data, forKey: key) }
     }
 }

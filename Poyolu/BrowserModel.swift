@@ -27,6 +27,26 @@ final class BrowserModel {
         didSet { if toolbar != oldValue { toolbar.save() } }
     }
 
+    /// Bar settings for single sites (colour, shrinking), by site name.
+    var siteBars: [String: SiteBar] = SiteBar.load() {
+        didSet { if siteBars != oldValue { SiteBar.save(siteBars) } }
+    }
+
+    /// The selected page's site name, used as its key for per-site settings.
+    var selectedSiteKey: String? {
+        guard let url = selectedWebTab?.url ?? selectedTab?.url, url.host != nil else { return nil }
+        return AddressResolver.displayHost(for: url)
+    }
+
+    var selectedSiteBar: SiteBar { selectedSiteKey.flatMap { siteBars[$0] } ?? SiteBar() }
+
+    func updateSelectedSiteBar(_ change: (inout SiteBar) -> Void) {
+        guard let key = selectedSiteKey else { return }
+        var bar = siteBars[key] ?? SiteBar()
+        change(&bar)
+        siteBars[key] = bar.isEmpty ? nil : bar
+    }
+
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
     var isShowingTabSwitcher = false {
@@ -44,8 +64,32 @@ final class BrowserModel {
     var isShowingPageMenu = false
     var isShowingToolbarCustomizer = false
     var isShowingSettings = false
-    var isShowingHistory = false
-    var isShowingDownloads = false
+    /// The Library: history, bookmarks (Essentials) and downloads, as one
+    /// full page.
+    var isShowingLibrary = false
+    var librarySection: LibrarySection = .history
+    var isShowingHistory: Bool {
+        get { isShowingLibrary && librarySection == .history }
+        set { setLibrary(.history, shown: newValue) }
+    }
+    var isShowingDownloads: Bool {
+        get { isShowingLibrary && librarySection == .downloads }
+        set { setLibrary(.downloads, shown: newValue) }
+    }
+
+    func showLibrary(_ section: LibrarySection) {
+        librarySection = section
+        isShowingPageMenu = false
+        isShowingLibrary = true
+    }
+
+    private func setLibrary(_ section: LibrarySection, shown: Bool) {
+        if shown {
+            showLibrary(section)
+        } else if librarySection == section {
+            isShowingLibrary = false
+        }
+    }
     var isShowingSyncedTabs = false
     /// A page whose passkey sign-in failed because this build can't use passkeys.
     var passkeyFallbackURL: URL?
@@ -283,11 +327,12 @@ final class BrowserModel {
 
     // MARK: - Tabs
 
-    func newTab(mode: BrowsingMode) {
+    /// Opens a new tab on the start page; `focus` also opens search at once.
+    func newTab(mode: BrowsingMode, focus: Bool = true) {
         tabs.open(mode: mode)
         syncSpaces()
         isShowingTabSwitcher = false
-        focusAddressBar()
+        if focus { focusAddressBar() }
         scheduleSave()
     }
 
@@ -525,6 +570,14 @@ final class BrowserModel {
         let next = direction == 0 ? 1.0 : SitePreferenceStore.step(current, by: direction)
         updateSitePreference { $0.zoom = next }
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+    }
+
+    var isJavaScriptOnForSelectedSite: Bool { sitePreferences.javaScriptEnabled(for: selectedTab?.url) }
+
+    func toggleJavaScriptForSelectedSite() {
+        let enabled = isJavaScriptOnForSelectedSite
+        updateSitePreference { $0.javaScript = !enabled }
+        selectedWebTab?.webView.reload()
     }
 
     func toggleBlockingForSelectedSite() {

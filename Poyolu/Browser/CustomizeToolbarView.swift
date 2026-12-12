@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Customize Toolbar: presets, rows, glass, what the address shows, and
-/// where each control goes (island, menu or off), with a live preview.
+/// Customize the navigation bar, as in Quiche: presets, one or two rows,
+/// glass, what the address shows, where it sits, gestures, per-site
+/// settings, and where each control goes (bar, menu or off), with a live
+/// preview.
 struct CustomizeToolbarView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -21,7 +23,7 @@ struct CustomizeToolbarView: View {
                         ForEach(ToolbarConfig.Preset.allCases) { preset in
                             let selected = model.toolbar.matchingPreset == preset
                             Button {
-                                withAnimation(.poyoluMorph) { model.toolbar = ToolbarConfig.preset(preset) }
+                                withAnimation(.poyoluMorph) { model.toolbar.apply(preset) }
                             } label: {
                                 Text(preset.title)
                                     .scaledFont(15, weight: .medium, relativeTo: .subheadline)
@@ -48,6 +50,47 @@ struct CustomizeToolbarView: View {
                     Picker("Address bar shows", selection: $model.toolbar.address.animation(.poyoluMorph)) {
                         ForEach(AddressDisplay.allCases) { Text($0.title).tag($0) }
                     }
+                    Picker("Position", selection: $model.toolbar.barPosition.animation(.poyoluMorph)) {
+                        ForEach(BarPosition.allCases) { Text($0.title).tag($0) }
+                    }
+                    Toggle("Shrink While Scrolling", isOn: Binding(
+                        get: { model.settings.hideToolbarOnScroll },
+                        set: { value in model.updateSettings { $0.hideToolbarOnScroll = value } }))
+                }
+
+                Section {
+                    Picker("Swipe Sideways", selection: $model.toolbar.sideSwipeAction) {
+                        ForEach(SideSwipeAction.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Swipe Up", selection: $model.toolbar.upSwipeAction) {
+                        ForEach(UpSwipeAction.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Press and Hold Address", selection: $model.toolbar.holdAction) {
+                        ForEach(HoldAction.allCases) { Text($0.title).tag($0) }
+                    }
+                } header: {
+                    Text("Gestures")
+                } footer: {
+                    Text("Gestures on the bar. Press and hold Back for your history on that tab.")
+                }
+
+                if !model.siteBars.isEmpty {
+                    Section {
+                        ForEach(model.siteBars.keys.sorted(), id: \.self) { site in
+                            let bar = model.siteBars[site] ?? SiteBar()
+                            LabeledContent(site) {
+                                Text(siteSummary(bar))
+                            }
+                        }
+                        .onDelete { offsets in
+                            let keys = model.siteBars.keys.sorted()
+                            for index in offsets { model.siteBars[keys[index]] = nil }
+                        }
+                    } header: {
+                        Text("Per-Site Settings")
+                    } footer: {
+                        Text("Set from a page's menu. Swipe left to go back to your usual settings for a site.")
+                    }
                 }
 
                 Section {
@@ -72,7 +115,7 @@ struct CustomizeToolbarView: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
-            .navigationTitle("Customize Toolbar")
+            .navigationTitle("Navigation Bar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -98,6 +141,13 @@ struct CustomizeToolbarView: View {
         .accessibilityLabel("Toolbar preview")
     }
 
+    private func siteSummary(_ bar: SiteBar) -> String {
+        var parts: [String] = []
+        if let tint = bar.tint { parts.append(tint ? "Site color" : "No site color") }
+        if let shrink = bar.shrink { parts.append(shrink ? "Shrinks" : "Stays full size") }
+        return parts.joined(separator: ", ")
+    }
+
     private func row(_ entry: ToolbarConfig.Entry) -> some View {
         HStack(spacing: 12) {
             Image(systemName: entry.kind.symbol)
@@ -108,7 +158,7 @@ struct CustomizeToolbarView: View {
             Text(entry.kind.title)
             Spacer()
             if entry.kind.isLocked {
-                Text("Island")
+                Text("Bar")
                     .foregroundStyle(.secondary)
                 Image(systemName: "lock.fill")
                     .font(.caption)
