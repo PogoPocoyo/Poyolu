@@ -798,7 +798,18 @@ struct SpotBrowser: View {
                 Text(address)
                     .font(.system(size: isCompact ? 12 : 15, weight: .semibold))
                     .lineLimit(1)
+                // The site's remembered zoom, when it isn't 100%.
+                if !isCompact, let zoom = model.selectedSitePreferences.zoom, abs(zoom - 1) > 0.01 {
+                    Text("\(Int((zoom * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .frame(height: 18)
+                        .background(Capsule().fill(barInk.opacity(0.16)))
+                        .transition(.scale.combined(with: .opacity))
+                        .accessibilityLabel("Zoom \(Int((zoom * 100).rounded())) percent")
+                }
             }
+            .animation(.easeOut(duration: 0.2), value: model.selectedSitePreferences.zoom)
             .foregroundStyle(barInk)
             .padding(.horizontal, 12)
             .opacity(mode == .page || mode == .tabs ? 1 : 0)

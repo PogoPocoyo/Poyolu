@@ -72,8 +72,9 @@ struct BrowserView: View {
             SignInView(attempt: attempt)
                 .environment(sync)
         }
-        .sheet(item: $model.readerArticle) { article in
+        .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
+                .environment(model)
         }
         .confirmationDialog(
             "Open in Another App?",

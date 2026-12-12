@@ -18,6 +18,19 @@ final class TabStoreTests: XCTestCase {
         XCTAssertEqual(store.tab(first.id)?.displayTitle, "C")
     }
 
+    func testMoveBeforeAnotherTabAndToEnd() {
+        var store = TabStore()
+        let first = store.open(url: a, mode: .normal)
+        let second = store.open(url: b, mode: .normal)
+        let third = store.open(url: c, mode: .normal)
+        store.move(third.id, before: first.id)
+        XCTAssertEqual(store.tabs.map(\.id), [third.id, first.id, second.id])
+        store.move(third.id, before: nil)
+        XCTAssertEqual(store.tabs.map(\.id), [first.id, second.id, third.id])
+        store.move(first.id, before: first.id)
+        XCTAssertEqual(store.tabs.map(\.id), [first.id, second.id, third.id])
+    }
+
     func testLinksInheritModeAndOpenNextToSource() {
         var store = TabStore()
         let normal = store.open(url: a, mode: .normal)

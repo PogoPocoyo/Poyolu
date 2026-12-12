@@ -78,9 +78,16 @@ struct StartBackdrop: View {
         .accessibilityHidden(true)
     }
 
-    /// The most recent page's colour, or the chosen palette.
+    /// The tab group's chosen colour, the most recent page's colour, or the
+    /// chosen palette.
     private var hazeColors: (UIColor, UIColor, UIColor) {
         let fixed = (HazePalette(rawValue: palette) ?? .amber).colors
+        // A tab group with a chosen colour tints the Haze.
+        if model.selectedMode == .normal, let space = model.spaces.space(model.spaces.currentID),
+           space.tinted == true {
+            return StartBackdrop.colors(from: UIColor(hue: space.hue / 360, saturation: 0.62,
+                                                      brightness: 0.72, alpha: 1))
+        }
         guard followTab else { return fixed }
         let selected = model.selectedTab.map { [$0] } ?? []
         for tab in selected + model.sectionTabs.reversed() {

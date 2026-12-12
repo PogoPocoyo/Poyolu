@@ -125,6 +125,18 @@ public struct TabStore: Equatable, Sendable {
         }
     }
 
+    /// Moves a tab to just before another tab (or to the end of the list
+    /// when `targetID` is nil), as when a card is dragged in the tab grid.
+    public mutating func move(_ id: UUID, before targetID: UUID?) {
+        guard id != targetID, let from = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = tabs.remove(at: from)
+        if let targetID, let to = tabs.firstIndex(where: { $0.id == targetID }) {
+            tabs.insert(tab, at: to)
+        } else {
+            tabs.append(tab)
+        }
+    }
+
     /// Closes every tab in `mode`, e.g. all Private tabs.
     public mutating func closeAll(in mode: BrowsingMode) {
         for tab in tabs(in: mode) { close(tab.id) }

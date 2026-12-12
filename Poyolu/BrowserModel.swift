@@ -367,6 +367,12 @@ final class BrowserModel {
         let wasSelected = id == tabs.selectedID
         let closed = tabs.tab(id)
         let space = spaces.spaceID(for: id)
+        // Normal tabs with a page can be reopened (hold + in the tab grid).
+        if let closed, closed.mode == .normal, let url = closed.url {
+            recentlyClosed.insert(ClosedTab(url: url, title: closed.title, spaceID: space), at: 0)
+            if recentlyClosed.count > 20 { recentlyClosed.removeLast(recentlyClosed.count - 20) }
+        }
+        if pinnedTabIDs.contains(id) { pinnedTabIDs.removeAll { $0 == id } }
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
@@ -420,6 +426,57 @@ final class BrowserModel {
         } else {
             newTab(inSpace: spaceID)
         }
+    }
+
+    // MARK: Recently closed, pinned and reordered tabs
+
+    /// A closed normal tab that can be opened again.
+    struct ClosedTab: Identifiable, Equatable {
+        let id = UUID()
+        let url: URL
+        let title: String
+        let spaceID: UUID
+    }
+
+    /// Recently closed normal tabs, newest first (this session only).
+    private(set) var recentlyClosed: [ClosedTab] = []
+
+    /// Opens a closed tab again, in its own tab group.
+    func reopen(_ closed: ClosedTab) {
+        recentlyClosed.removeAll { $0.id == closed.id }
+        if spaces.space(closed.spaceID) != nil { spaces.setCurrent(closed.spaceID) }
+        newTab(mode: .normal, focus: false)
+        load(closed.url)
+    }
+
+    /// Tabs pinned above the tab grid, shown in every tab group.
+    var pinnedTabIDs: [UUID] = (UserDefaults.standard.stringArray(forKey: "poyolu.pinnedTabs.v1") ?? [])
+        .compactMap(UUID.init(uuidString:)) {
+        didSet {
+            UserDefaults.standard.set(pinnedTabIDs.map(\.uuidString), forKey: "poyolu.pinnedTabs.v1")
+        }
+    }
+
+    /// The pinned tabs that still exist, in pinned order.
+    var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) } }
+
+    func togglePinned(_ id: UUID) {
+        if pinnedTabIDs.contains(id) {
+            pinnedTabIDs.removeAll { $0 == id }
+        } else if tabs.tab(id)?.mode == .normal {
+            pinnedTabIDs.append(id)
+        }
+    }
+
+    /// Moves a tab to just before another one (a card dragged in the grid),
+    /// into that tab's group.
+    func moveTab(_ id: UUID, before targetID: UUID?) {
+        guard id != targetID else { return }
+        if let targetID, tabs.tab(targetID)?.mode == .normal, tabs.tab(id)?.mode == .normal {
+            spaces.move(tabID: id, to: spaces.spaceID(for: targetID))
+        }
+        tabs.move(id, before: targetID)
+        scheduleSave()
     }
 
     func moveTab(_ tabID: UUID, toSpace spaceID: UUID) {

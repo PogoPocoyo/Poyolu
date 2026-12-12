@@ -21,6 +21,11 @@ struct SpotOverview: View {
     @State private var groupsMenu = false
     @Namespace private var groupSpace
     @State private var gearShown = false
+    /// Pull down at the top of the grid for a search field that filters
+    /// the tabs by title or address.
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @State private var dropTarget: UUID?
 
     private var W: CGFloat { size.width }
     private var H: CGFloat { size.height }
@@ -34,6 +39,28 @@ struct SpotOverview: View {
         }
     }
 
+    /// The cards in the grid: the group's tabs less the pinned ones, or
+    /// every tab that matches the search.
+    private var gridTabs: [TabRecord] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        if !needle.isEmpty {
+            let pool = isPrivate ? model.tabs.tabs(in: .private) : model.tabs.tabs(in: .normal)
+            return pool.filter {
+                $0.displayTitle.localizedCaseInsensitiveContains(needle)
+                    || ($0.url?.absoluteString.localizedCaseInsensitiveContains(needle) ?? false)
+            }
+        }
+        if isPrivate { return tabs }
+        let pinned = Set(model.pinnedTabIDs)
+        return tabs.filter { !pinned.contains($0.id) }
+    }
+
+    private var showsPinned: Bool {
+        !isPrivate && query.isEmpty && !model.pinnedTabs.isEmpty
+    }
+
+    private var searchShown: Bool { gearShown || searching || !query.isEmpty }
+
     private var currentSection: TabSection {
         model.selectedMode == .private ? .privateTabs : .space(model.spaces.currentID)
     }
@@ -44,6 +71,7 @@ struct SpotOverview: View {
                 .frame(width: W, height: H)
                 .onTapGesture { if groupsMenu { withAnimation(Spot.motion) { groupsMenu = false } } }
             grid
+            searchField
             gear
             if groupsMenu { groupsPanel }
             bottomBar
@@ -54,6 +82,8 @@ struct SpotOverview: View {
                 shown = model.overviewSection ?? currentSection
                 groupsMenu = false
                 gearShown = false
+                query = ""
+                searching = false
             }
         }
         .onAppear { shown = currentSection }
@@ -62,15 +92,22 @@ struct SpotOverview: View {
     // MARK: Grid
 
     private var grid: some View {
-        let list = tabs
+        let list = gridTabs
         let cardWidth = (W - 46) / 2
         return ScrollView {
+            if showsPinned { pinnedRow }
             if model.isPrivateLocked && isPrivate && !list.isEmpty {
                 PrivateLockView()
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
                     .padding(.top, 120)
-            } else if list.isEmpty {
+            } else if list.isEmpty && !query.isEmpty {
+                Text("No tabs match “\(query)”")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.top, 160)
+                    .frame(width: W - 32)
+            } else if list.isEmpty && !showsPinned {
                 emptyState
             } else {
                 LazyVGrid(columns: [GridItem(.fixed(cardWidth), spacing: 14), GridItem(.fixed(cardWidth))], spacing: 16) {
@@ -82,7 +119,8 @@ struct SpotOverview: View {
                 .animation(.easeOut(duration: 0.26), value: list.map(\.id))
             }
         }
-        .contentMargins(.top, insets.top + 17, for: .scrollContent)
+        .contentMargins(.top, insets.top + (searchShown ? 68 : 17), for: .scrollContent)
+        .scrollDismissesKeyboard(.immediately)
         .contentMargins(.bottom, 130, for: .scrollContent)
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .scrollIndicators(.hidden)
@@ -158,10 +196,31 @@ struct SpotOverview: View {
             .frame(height: 28, alignment: .bottom)
         }
         .contextMenu { cardMenu(tab) }
+        .draggable(tab.id.uuidString) {
+            PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
+                .frame(width: width * 0.6, height: width * 0.82)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let moved = items.first.flatMap(UUID.init(uuidString:)), moved != tab.id else { return false }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { model.moveTab(moved, before: tab.id) }
+            return true
+        } isTargeted: { over in
+            withAnimation(.easeOut(duration: 0.18)) {
+                if over { dropTarget = tab.id } else if dropTarget == tab.id { dropTarget = nil }
+            }
+        }
+        .scaleEffect(dropTarget == tab.id ? 0.94 : 1)
         .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder private func cardMenu(_ tab: TabRecord) -> some View {
+        if tab.mode == .normal {
+            let pinned = model.pinnedTabIDs.contains(tab.id)
+            Button { withAnimation(Spot.motion) { model.togglePinned(tab.id) } } label: {
+                Label(pinned ? "Unpin Tab" : "Pin Tab", systemImage: pinned ? "pin.slash" : "pin")
+            }
+        }
         if tab.mode == .normal && model.spaces.spaces.count > 1 {
             Menu {
                 ForEach(model.spaces.spaces) { space in
@@ -236,17 +295,11 @@ struct SpotOverview: View {
         return "\(count) Tab\(count == 1 ? "" : "s")"
     }
 
-    private var shownName: String {
-        switch shown {
-        case .privateTabs: "Private"
-        case .space(let id): model.spaces.space(id).map(groupName) ?? "Tabs"
-        }
-    }
-
     private var bottomBar: some View {
         ZStack(alignment: .topLeading) {
             SpotCircleButton(symbol: "plus", label: isPrivate ? "New private tab" : "New tab", size: 48, iconSize: 19,
                              weight: .bold) { newTab(shown) }
+                .contextMenu { recentlyClosedMenu }
                 .place(CGRect(x: 16, y: rowY, width: 48, height: 48))
             groupPicker
                 .frame(width: W, height: 48)
@@ -316,12 +369,27 @@ struct SpotOverview: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .dropDestination(for: String.self) { items, _ in
+            guard case .space(let spaceID) = section,
+                  let moved = items.first.flatMap(UUID.init(uuidString:)),
+                  model.tabs.tab(moved)?.mode == .normal else { return false }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                model.moveTab(moved, toSpace: spaceID)
+                shown = section
+            }
+            model.showToast("Moved to \(model.spaces.space(spaceID).map(groupName) ?? "group")")
+            return true
+        }
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     /// The ··· menu, rising from its button above the bar.
     private var groupsPanel: some View {
         VStack(spacing: 0) {
+            if case .space(let id) = shown, let space = model.spaces.space(id) {
+                groupColors(space)
+                Divider().overlay(Color.white.opacity(0.1))
+            }
             groupRow("Done", symbol: "checkmark") { done(shown) }
             Divider().overlay(Color.white.opacity(0.1))
             groupRow("New Empty Tab Group", symbol: "plus.square.on.square") {
@@ -344,6 +412,149 @@ struct SpotOverview: View {
         .frame(width: W - 32, height: max(0, rowY - 12 - insets.top), alignment: .bottomTrailing)
         .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
         .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
+    }
+
+    /// The group's colour, which the Haze background takes on: none, or
+    /// one of six hues.
+    private func groupColors(_ space: SpaceStore.Space) -> some View {
+        let hues: [Double] = [12, 40, 100, 168, 212, 280]
+        return HStack(spacing: 10) {
+            colorDot(nil, on: space.tinted != true, space: space)
+            ForEach(hues, id: \.self) { hue in
+                colorDot(hue, on: space.tinted == true && space.hue == hue, space: space)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 52)
+    }
+
+    private func colorDot(_ hue: Double?, on: Bool, space: SpaceStore.Space) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.6)) { model.spaces.setHue(space.id, hue) }
+        } label: {
+            Circle()
+                .fill(hue.map { Color(hue: $0 / 360, saturation: 0.62, brightness: 0.72) } ?? Color.white.opacity(0.12))
+                .overlay {
+                    if hue == nil {
+                        Image(systemName: "circle.slash").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+                .overlay(Circle().strokeBorder(Color.white.opacity(on ? 0.95 : 0.15), lineWidth: on ? 2.5 : 0.6))
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hue == nil ? "No group colour" : "Group colour")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// Hold + for the tabs closed lately, as in Safari.
+    @ViewBuilder private var recentlyClosedMenu: some View {
+        if model.recentlyClosed.isEmpty {
+            Text("No Recently Closed Tabs")
+        } else {
+            Section("Recently Closed Tabs") {
+                ForEach(model.recentlyClosed.prefix(12)) { closed in
+                    Button {
+                        model.reopen(closed)
+                        withAnimation(Spot.motion) { model.isShowingTabSwitcher = false }
+                    } label: {
+                        Label(closed.title.isEmpty ? (closed.url.host() ?? closed.url.absoluteString) : closed.title,
+                              systemImage: "arrow.uturn.backward")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Pinned and search
+
+    /// Pinned tabs: small tiles above the grid, in every tab group.
+    private var pinnedRow: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        return LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(model.pinnedTabs, id: \.id) { tab in
+                pinnedTile(tab)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+        }
+        .padding(.bottom, 18)
+        .animation(.easeOut(duration: 0.26), value: model.pinnedTabIDs)
+    }
+
+    private func pinnedTile(_ tab: TabRecord) -> some View {
+        let selected = tab.id == model.tabs.selectedID
+        let color = spotSiteColor(tab.url, live: model.webTab(for: tab.id)?.siteColor)
+        return GeometryReader { proxy in
+            VStack(spacing: 4) {
+                Text(String((tab.url?.host() ?? tab.displayTitle).replacingOccurrences(of: "www.", with: "").prefix(1)).uppercased())
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(color))
+                Text(tab.displayTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .spotGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.9), lineWidth: 2.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .onTapGesture { open(tab.id, proxy.frame(in: .named("spot"))) }
+            .onAppear { cardFrames[tab.id] = proxy.frame(in: .named("spot")) }
+            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
+            .opacity(hiddenCard == tab.id ? 0 : 1)
+        }
+        .frame(height: 74)
+        .contextMenu {
+            Button { withAnimation(Spot.motion) { model.togglePinned(tab.id) } } label: {
+                Label("Unpin Tab", systemImage: "pin.slash")
+            }
+            Button(role: .destructive) { closeTab(tab.id) } label: { Label("Close Tab", systemImage: "xmark") }
+        }
+        .accessibilityLabel("Pinned: \(tab.displayTitle)")
+    }
+
+    /// The search field that a pull at the top of the grid brings down.
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.7))
+            TextField("", text: $query, prompt: Text(isPrivate ? "Search Private Tabs" : "Search Tabs")
+                .foregroundStyle(.white.opacity(0.55)))
+                .focused($searching)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .font(.system(size: 17))
+                .foregroundStyle(.white)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 17))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(width: W - 96, height: 44)
+        .spotGlass(Capsule())
+        .place(CGRect(x: 16, y: insets.top + 7, width: W - 96, height: 44))
+        .opacity(searchShown ? 1 : 0)
+        .offset(y: searchShown ? 0 : -70)
+        .allowsHitTesting(searchShown)
+        .accessibilityHidden(!searchShown)
+        .animation(Spot.motion, value: searchShown)
     }
 
     private func closeAll() {
