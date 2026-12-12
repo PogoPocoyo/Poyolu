@@ -359,6 +359,7 @@ struct SpotOverview: View {
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
         let on = shown == section
         return Button {
+            if shown != section { UISelectionFeedbackGenerator().selectionChanged() }
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
                 shown = section
                 groupsMenu = false

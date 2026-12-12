@@ -128,6 +128,8 @@ struct SpotBrowser: View {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { keyboard = 0 }
         }
         .onChange(of: model.isShowingSearch) { _, showing in searchChanged(showing) }
+        // A tick as the ··· menu opens and closes.
+        .onChange(of: model.isShowingPageMenu) { _, _ in UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         .onChange(of: model.tabs.selectedID) { _, _ in
             compact = false
             histPop = false
@@ -143,6 +145,7 @@ struct SpotBrowser: View {
                     var instant = Transaction()
                     instant.disablesAnimations = true
                     withTransaction(instant) { pageLanded = true }
+                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                 }
             } else if pageLanded {
                 unland()
@@ -973,8 +976,14 @@ struct SpotBrowser: View {
                 if abs(dx) > abs(value.translation.height) { pillDX = max(-140, min(140, dx)) }
             }
             .onEnded { value in
-                guard mode == .page else { return }
                 let dx = value.translation.width, dy = value.translation.height
+                // Swipe down on the bar to put the ··· menu away.
+                if model.isShowingPageMenu, dy > 30, dy > abs(dx) {
+                    withAnimation(Spot.motion) { model.isShowingPageMenu = false }
+                    withAnimation(Spot.pillMotion) { pillDX = 0 }
+                    return
+                }
+                guard mode == .page else { return }
                 if abs(dx) > 60, abs(dx) > abs(dy) {
                     switch config.sideSwipeAction {
                     case .switchTabs: switchTab(dx < 0 ? 1 : -1); return
