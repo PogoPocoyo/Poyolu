@@ -71,6 +71,13 @@ extension Animation {
     static let poyoluLand = Animation.spring(response: 0.55, dampingFraction: 0.72)
     /// Screens receding and returning.
     static let poyoluRecede = Animation.spring(response: 0.5, dampingFraction: 0.86)
+    /// Pictures and colours changing in place (a photo arriving, a Space's
+    /// colour), where nothing moves.
+    static let poyoluFade = Animation.easeInOut(duration: 0.4)
+    /// Buttons and cards giving under a finger.
+    static let poyoluPress = Animation.spring(response: 0.25, dampingFraction: 0.6)
+    /// Something flung away (a closed card, a turned page) leaving fast.
+    static let poyoluFling = Animation.easeIn(duration: 0.18)
 }
 
 /// A surface in the chosen material. Liquid Glass needs iOS 26; older
@@ -163,7 +170,7 @@ struct SinkButtonStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.9 : 1)
             .brightness(configuration.isPressed ? -0.04 : 0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+            .animation(.poyoluPress, value: configuration.isPressed)
     }
 }
 
@@ -224,4 +231,42 @@ struct SheetDoneButton: View {
                 .fontWeight(.semibold)
         }
     }
+}
+
+// MARK: - Liquid Glass morphing
+
+extension View {
+    /// Names a glass shape inside a `GlassGroup`, so Liquid Glass can morph
+    /// it into the shape with the same name when one replaces the other (for
+    /// example the toolbar's pieces melting into the small site pill). Does
+    /// nothing before iOS 26.
+    @ViewBuilder
+    func glassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 26.0, *) {
+            glassEffectID(id, in: namespace)
+        } else {
+            self
+        }
+    }
+}
+
+extension Theme {
+    /// The near-black behind Poyolu's own screens.
+    static let canvas = Color(red: 0.047, green: 0.047, blue: 0.059)
+    /// The green of "trackers blocked".
+    static let shieldGreen = Color(red: 0.62, green: 0.89, blue: 0.71)
+    /// The badge red.
+    static let badge = Color(red: 1, green: 0.23, blue: 0.19)
+}
+
+/// How the start page and the tab overview lay out their cards.
+enum StartLayout {
+    /// Setting: cards side by side (1, 2 or 3).
+    static let columnsKey = "poyolu.cardColumns"
+    static let defaultColumns = 2
+
+    static func clamped(_ columns: Int) -> Int { min(3, max(1, columns)) }
+
+    /// Tall cards, a little taller than wide, like a phone screen cropped.
+    static let cardAspect: CGFloat = 0.68
 }

@@ -29,7 +29,11 @@ final class BrowserModel {
 
     /// The Quick Peek sheet's web view, if one is open.
     var peek: WebTab?
-    var isShowingTabSwitcher = false
+    var isShowingTabSwitcher = false {
+        didSet { if !isShowingTabSwitcher { overviewSection = nil } }
+    }
+    /// Which Space (or Private) the tab overview opens on; nil = the current one.
+    var overviewSection: TabSection?
     /// True while the address field is being edited (the bar's other
     /// buttons step aside).
     var isEditingAddress = false
@@ -457,6 +461,19 @@ final class BrowserModel {
         saveEssentials()
     }
 
+    /// Pins or unpins any page (from the start page's cards).
+    func togglePin(url: URL, title: String) {
+        guard AddressResolver.isStorableWebURL(url) else { return }
+        if let pin = essentials.pin(for: url) {
+            essentials.remove(pin.id)
+            showToast("Removed from Essentials")
+        } else {
+            _ = try? essentials.add(url: url, title: title)
+            showToast("Pinned to Essentials")
+        }
+        saveEssentials()
+    }
+
     func open(_ pin: Pin) {
         load(pin.url)
     }
@@ -580,6 +597,8 @@ final class BrowserModel {
     func clearHistory(since date: Date?) {
         if let date { history.clear(since: date) } else { history.clearAll() }
         scheduleHistorySave()
+        // Pages' saved snapshots go with the history that led to them.
+        PageShots.shared.removeAll()
     }
 
     /// Forget This Site: removes its history (subdomains included), its
@@ -915,6 +934,13 @@ extension BrowserModel: WebTabHost {
     func showTabOverview() {
         selectedWebTab?.captureSnapshot(force: true)
         isShowingTabSwitcher = true
+    }
+
+    /// Opens the tab overview on a given Space (or Private), like going to
+    /// that Space's own screen.
+    func showSection(_ section: TabSection) {
+        overviewSection = section
+        showTabOverview()
     }
 
     func webTabPasskeyFailed(_ webTab: WebTab) {

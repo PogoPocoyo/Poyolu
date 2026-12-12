@@ -70,11 +70,19 @@ enum ToolbarPlacement: String, Codable, CaseIterable, Identifiable {
 }
 
 enum IslandLayout: String, Codable, CaseIterable, Identifiable {
+    /// Each control is its own piece of Liquid Glass, floating over the page.
+    case floating
     case twoRow
     case oneRow
 
     var id: String { rawValue }
-    var title: String { self == .twoRow ? "Two rows" : "One row" }
+    var title: String {
+        switch self {
+        case .floating: "Floating"
+        case .twoRow: "Two rows"
+        case .oneRow: "One row"
+        }
+    }
 }
 
 enum IslandGlass: String, Codable, CaseIterable, Identifiable {
@@ -116,7 +124,7 @@ struct ToolbarConfig: Codable, Equatable {
     var entries: [Entry]
 
     enum Preset: String, CaseIterable, Identifiable {
-        case full, compact, minimal
+        case floating, full, compact, minimal
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
     }
@@ -130,6 +138,10 @@ struct ToolbarConfig: Codable, Equatable {
             return list
         }
         switch preset {
+        case .floating:
+            return ToolbarConfig(layout: .floating, glass: .smoke, address: .domain,
+                                 entries: entries([.back, .pill, .tabs, .menu],
+                                                  menu: [.share, .bookmark, .reader, .find, .forward, .newTab, .desktop]))
         case .full:
             return ToolbarConfig(layout: .twoRow, glass: .tinted, address: .domain,
                                  entries: entries([.pill, .back, .forward, .share, .bookmark, .tabs, .menu],
@@ -145,7 +157,7 @@ struct ToolbarConfig: Codable, Equatable {
         }
     }
 
-    static let standard = preset(.full)
+    static let standard = preset(.floating)
 
     /// The kinds with a placement, in order.
     func kinds(_ placement: ToolbarPlacement) -> [ToolbarItemKind] {
@@ -184,8 +196,22 @@ struct ToolbarConfig: Codable, Equatable {
     }
 
     private static let key = "poyolu.toolbar.v1"
+    /// Set once the floating Liquid Glass redesign has been adopted.
+    private static let floatingAdoptedKey = "poyolu.toolbar.floatingAdopted"
 
     static func load(from defaults: UserDefaults = .standard) -> ToolbarConfig {
+        // The redesign moves everyone to the floating toolbar once, keeping
+        // what their address shows. After that, their choices stand.
+        if !defaults.bool(forKey: floatingAdoptedKey) {
+            defaults.set(true, forKey: floatingAdoptedKey)
+            var adopted = ToolbarConfig.standard
+            if let data = defaults.data(forKey: key),
+               let old = try? JSONDecoder().decode(ToolbarConfig.self, from: data) {
+                adopted.address = old.address
+            }
+            adopted.save(to: defaults)
+            return adopted
+        }
         guard let data = defaults.data(forKey: key),
               var config = try? JSONDecoder().decode(ToolbarConfig.self, from: data) else { return .standard }
         config.normalize()

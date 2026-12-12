@@ -38,7 +38,7 @@ struct CustomizeToolbarView: View {
                     .listRowInsets(EdgeInsets())
                 }
 
-                Section("Island") {
+                Section("Toolbar") {
                     Picker("Layout", selection: $model.toolbar.layout.animation(.poyoluMorph)) {
                         ForEach(IslandLayout.allCases) { Text($0.title).tag($0) }
                     }
@@ -66,7 +66,7 @@ struct CustomizeToolbarView: View {
                 }
 
                 Section {
-                    Button("Reset to Full") {
+                    Button("Reset to Floating") {
                         withAnimation(.poyoluMorph) { model.toolbar = ToolbarConfig.standard }
                     }
                 }
@@ -91,7 +91,7 @@ struct CustomizeToolbarView: View {
                 .padding(.bottom, 14)
                 .allowsHitTesting(false)
         }
-        .frame(height: model.toolbar.layout == .twoRow ? 190 : 140)
+        .frame(height: model.toolbar.layout == .twoRow ? 190 : 150)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .animation(.poyoluMorph, value: model.toolbar)
         .accessibilityElement()

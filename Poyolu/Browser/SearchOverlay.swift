@@ -18,8 +18,7 @@ struct SearchOverlay: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            PageBackdrop(webTab: model.selectedWebTab, fallback: model.anyPageSnapshot())
-                .overlay(Color.black.opacity(0.42))
+            backdrop
                 .ignoresSafeArea()
                 .onTapGesture { close() }
 
@@ -33,7 +32,7 @@ struct SearchOverlay: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 20)
+                    .padding(.top, 70)
                     .padding(.bottom, 12)
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
@@ -45,10 +44,41 @@ struct SearchOverlay: View {
                 fieldRow
             }
         }
+        .overlay(alignment: .top) { header }
+        .environment(\.colorScheme, .dark)
         .onAppear {
             appeared = true
             focused = true
         }
+    }
+
+    /// The page you came from, deeply blurred and dimmed.
+    private var backdrop: some View {
+        ZStack {
+            Theme.canvas
+            if let tab = model.selectedTab, tab.url != nil {
+                PagePicture(url: tab.url, snapshot: model.selectedWebTab?.snapshot)
+                    .blur(radius: 44)
+                    .scaleEffect(1.2)
+                    .opacity(0.6)
+            }
+            Color.black.opacity(0.35)
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Go to")
+                .scaledFont(30, weight: .heavy, relativeTo: .largeTitle)
+                .tracking(-0.6)
+            Spacer()
+            glassIconButton("xmark", "Cancel", size: 44) { close() }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .cascade(0, visible: appeared)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func close() {
@@ -85,12 +115,10 @@ struct SearchOverlay: View {
                     .transition(.condense)
                 }
             }
-            .padding(.horizontal, 16)
-            .frame(height: 50)
-            .glassSurface(Capsule(), tint: model.selectedMode == .private ? Theme.privateTint.opacity(0.45) : nil)
-            Button("Cancel") { close() }
-                .scaledFont(16, weight: .medium, relativeTo: .callout)
-                .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 18)
+            .frame(height: 52)
+            .glassSurface(Capsule(), tint: model.selectedMode == .private ? Theme.privateTint.opacity(0.45) : nil,
+                          dark: true)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)

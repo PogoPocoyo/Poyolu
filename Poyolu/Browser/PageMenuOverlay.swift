@@ -91,14 +91,21 @@ struct PageMenuOverlay: View {
         }
         .padding(18)
         .frame(maxWidth: 560)
-        .glassSurface(RoundedRectangle(cornerRadius: 34, style: .continuous), interactive: false)
+        .foregroundStyle(.white)
+        .glassSurface(RoundedRectangle(cornerRadius: 40, style: .continuous), interactive: false, dark: true)
+        .environment(\.colorScheme, .dark)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func header(_ page: PageState) -> some View {
         HStack(spacing: 12) {
             if page.url != nil {
-                SiteMonogram(title: page.displayTitle, url: page.url, size: 44)
+                Text(SiteMonogram.letter(title: page.displayTitle, url: page.url))
+                    .font(.system(size: 18, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(SiteMonogram.color(for: page.url).gradient))
+                    .accessibilityHidden(true)
             } else {
                 Image(systemName: model.selectedMode == .private ? "eyeglasses" : "sparkles")
                     .scaledFont(20, weight: .medium, relativeTo: .title3)
@@ -141,11 +148,11 @@ struct PageMenuOverlay: View {
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 70)
-        .foregroundStyle(lit ? Color.white : Color.primary)
+        .frame(height: 74)
+        .foregroundStyle(lit ? Theme.canvas : Color.white)
         .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(lit ? Color.accentColor : Color.primary.opacity(0.07))
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(lit ? Color.white : Color.white.opacity(0.1))
         }
         .opacity(enabled ? 1 : 0.4)
 
@@ -198,14 +205,14 @@ struct PageMenuOverlay: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 50)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 
     private func trackersRow(_ page: PageState) -> some View {
         let on = model.settings.contentBlocking && model.sitePreferences.blockingEnabled(for: page.url)
         return HStack(spacing: 10) {
             Image(systemName: on ? "shield.lefthalf.filled" : "shield.slash")
-                .foregroundStyle(on ? Color.green : Color.secondary)
+                .foregroundStyle(on ? Theme.shieldGreen : Color.secondary)
                 .frame(width: 24)
             Text(on ? "Trackers blocked on this page" : "Blocking is off for this site")
                 .scaledFont(15, weight: .medium, relativeTo: .subheadline)
@@ -216,7 +223,7 @@ struct PageMenuOverlay: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 50)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.05)))
+        .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 
     private var footer: some View {
@@ -227,8 +234,8 @@ struct PageMenuOverlay: View {
                 Label("More", systemImage: "ellipsis.circle")
                     .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .frame(height: 50)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
             }
             Button {
                 closeThen { model.isShowingToolbarCustomizer = true }
@@ -236,13 +243,13 @@ struct PageMenuOverlay: View {
                 Label("Customize Toolbar", systemImage: "slider.horizontal.3")
                     .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .foregroundStyle(Theme.sandInk)
-                    .background(Capsule().fill(Theme.sand))
+                    .frame(height: 50)
+                    .foregroundStyle(Theme.canvas)
+                    .background(Capsule().fill(.white))
             }
             .buttonStyle(SinkButtonStyle())
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(.white)
     }
 }
 
