@@ -40,6 +40,8 @@ struct SpotBrowser: View {
     /// is cancelled before anything is entered it is thrown away and the
     /// grid comes back, as in Safari. Holds the new tab and the tab before it.
     @State private var draftTab: (id: UUID, previous: UUID?)?
+    /// Which way the last swipe between Spaces on the start page went.
+    @State private var spaceSwipe: Edge = .trailing
     @State private var compact = false
     @State private var revealed = false
     @State private var query = ""
@@ -521,23 +523,70 @@ struct SpotBrowser: View {
                     let dy = value.translation.height
                     if dy > 24, !revealed { withAnimation(Spot.motion) { revealed = true } }
                     if dy < -24, revealed { withAnimation(Spot.motion) { revealed = false } }
+                }
+                .onEnded { value in
+                    let dx = value.translation.width, dy = value.translation.height
+                    guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
+                    switchHomeSpace(dx < 0 ? 1 : -1)
+                })
+        // Pinch in for the tab grid, as on a page.
+        .simultaneousGesture(
+            MagnifyGesture()
+                .onEnded { value in
+                    if value.magnification < 0.8 { showTabs() }
                 })
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(mode == .home)
         .accessibilityHidden(!visible)
     }
 
-    /// Poyolu's mark, "Welcome to" and "Poyolu".
+    private var spaceName: String {
+        let name = model.spaces.space(model.spaces.currentID)?.name.trimmingCharacters(in: .whitespaces) ?? ""
+        return name.isEmpty ? "Welcome to" : name
+    }
+
+    /// Swipes the start page to the next (+1) or previous (-1) Space. The
+    /// start page stays; the Space is remembered for the next launch
+    /// because its start page becomes the current tab.
+    private func switchHomeSpace(_ step: Int) {
+        guard !isPrivate, mode == .home else { return }
+        let list = model.spaces.spaces
+        guard list.count > 1, let index = list.firstIndex(where: { $0.id == model.spaces.currentID }) else { return }
+        let next = index + step
+        guard list.indices.contains(next) else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        spaceSwipe = step > 0 ? .trailing : .leading
+        let target = list[next].id
+        withAnimation(Spot.motion) {
+            model.spaces.setCurrent(target)
+            if let blank = model.tabsInSpace(target).first(where: { $0.url == nil }) {
+                model.select(blank.id)
+            } else {
+                model.newTab(mode: .normal, focus: false)
+            }
+        }
+    }
+
+    /// Poyolu's mark, the Space's name and "Poyolu".
     private var hero: some View {
         VStack(spacing: 0) {
             if showsWelcome {
                 PoyoluLogo()
                     .frame(width: 46, height: 46)
                 Color.clear.frame(height: 30)
-                Text(isPrivate ? "Private tab" : "Welcome to")
+                // The current Space's name; swipe sideways for the next one.
+                Text(isPrivate ? "Private tab" : spaceName)
                     .font(.system(size: 24, weight: .bold))
                     .tracking(-0.24)
                     .foregroundStyle(.white.opacity(0.42))
+                    .lineLimit(1)
+                    .id(isPrivate ? "private" : spaceName)
+                    .transition(.asymmetric(insertion: .move(edge: spaceSwipe).combined(with: .opacity),
+                                            removal: .move(edge: spaceSwipe == .trailing ? .leading : .trailing)
+                                                .combined(with: .opacity)))
                 Text("Poyolu")
                     .font(.system(size: 56, weight: .heavy))
                     .tracking(-1.7)
