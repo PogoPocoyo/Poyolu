@@ -6,6 +6,8 @@ import SwiftUI
 struct DownloadsView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Set when shown inside the Library, which closes as a whole.
+    var onDone: (() -> Void)? = nil
     @State private var previewURL: URL?
 
     var body: some View {
@@ -42,7 +44,7 @@ struct DownloadsView: View {
                         .disabled(!downloads.list.records.contains { $0.state != .inProgress })
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    SheetDoneButton { dismiss() }
+                    SheetDoneButton { if let onDone { onDone() } else { dismiss() } }
                 }
             }
             .quickLookPreview($previewURL)

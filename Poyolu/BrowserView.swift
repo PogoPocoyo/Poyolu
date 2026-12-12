@@ -21,11 +21,19 @@ struct BrowserView: View {
     /// being drawn (it would only be blurred and hidden underneath).
     @State private var pageCoveredByOverview = false
 
-    private var barOnTop: Bool { horizontalSizeClass == .regular && verticalSizeClass == .regular }
+    private var barOnTop: Bool {
+        (horizontalSizeClass == .regular && verticalSizeClass == .regular) || model.toolbar.barPosition == .top
+    }
     private var isLandscapePhone: Bool { verticalSizeClass == .compact }
     private var overview: Bool { model.isShowingTabSwitcher }
     private var canCycleTabs: Bool { model.sectionTabs.count > 1 }
-    private var hidesIsland: Bool { overview || model.isShowingSearch || model.isShowingPageMenu }
+    /// The start page has no bottom bar: its search bar glides down into it.
+    private var onStartPage: Bool { model.selectedWebTab == nil }
+    private var hidesIsland: Bool {
+        overview || model.isShowingSearch || model.isShowingPageMenu || onStartPage || fullPage
+    }
+    /// Settings and the Library cover the whole screen, pushed in from the side.
+    private var fullPage: Bool { model.isShowingSettings || model.isShowingLibrary }
 
     var body: some View {
         @Bindable var model = model
@@ -43,6 +51,7 @@ struct BrowserView: View {
                         .simultaneousGesture(barSwipe)
                 }
                 .opacity(hidesIsland ? 0 : 1)
+                .allowsHitTesting(!hidesIsland)
                 .scaleEffect(model.isShowingPageMenu ? 1.08 : 1, anchor: .bottom)
                 .offset(y: overview ? 40 : 0)
                 .blur(radius: model.isShowingSearch ? 10 : 0)
@@ -76,7 +85,21 @@ struct BrowserView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(2)
             }
+            if model.isShowingLibrary {
+                LibraryView()
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .zIndex(5)
+            }
+            if model.isShowingSettings {
+                SettingsView()
+                    .environment(sync)
+                    .environment(passwords)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .zIndex(6)
+            }
         }
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluRecede, value: model.isShowingSettings)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluRecede, value: model.isShowingLibrary)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluRecede, value: overview)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluMorph, value: model.isShowingSearch)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .poyoluLand, value: model.isShowingPageMenu)
@@ -90,7 +113,8 @@ struct BrowserView: View {
         .background {
             if let webTab = model.selectedWebTab {
                 ScrollWatcher(webTab: webTab) { down in
-                    guard !barOnTop, model.settings.hideToolbarOnScroll || isLandscapePhone else { return }
+                    let shrinks = model.selectedSiteBar.shrink ?? model.settings.hideToolbarOnScroll
+                    guard !barOnTop, shrinks || isLandscapePhone else { return }
                     if down != barCollapsed { withAnimation(.poyoluMorph) { barCollapsed = down } }
                 }
             }
@@ -154,12 +178,6 @@ struct BrowserView: View {
             CustomizeToolbarView()
                 .environment(model)
         }
-        .sheet(isPresented: $model.isShowingSettings) {
-            SettingsView()
-                .environment(model)
-                .environment(sync)
-                .environment(passwords)
-        }
         .sheet(isPresented: $model.isShowingSyncedTabs) {
             SyncedTabsView { url in model.openSyncedURL(url) }
                 .environment(sync)
@@ -167,14 +185,6 @@ struct BrowserView: View {
         .sheet(item: $sync.signInAttempt) { attempt in
             SignInView(attempt: attempt)
                 .environment(sync)
-        }
-        .sheet(isPresented: $model.isShowingHistory) {
-            HistoryView()
-                .environment(model)
-        }
-        .sheet(isPresented: $model.isShowingDownloads) {
-            DownloadsView()
-                .environment(model)
         }
         .sheet(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
@@ -227,7 +237,7 @@ struct BrowserView: View {
     private var pageLayer: some View {
         let progress = swipeOffset / pageWidth
         return VStack(spacing: 0) {
-            if barOnTop {
+            if barOnTop && !onStartPage {
                 Island()
                     .frame(maxWidth: 720)
                     .padding(.horizontal, 16)
@@ -260,7 +270,7 @@ struct BrowserView: View {
         if let webTab = model.selectedWebTab {
             WebViewHost(webView: webTab.webView, bottomInset: bottomInset)
         } else {
-            EssentialsView()
+            StartPageView()
         }
     }
 
@@ -290,7 +300,8 @@ struct BrowserView: View {
             .onChanged { value in
                 guard !model.isEditingAddress else { return }
                 let dx = value.translation.width
-                guard abs(dx) > abs(value.translation.height) else { return }
+                guard abs(dx) > abs(value.translation.height),
+                      model.toolbar.sideSwipeAction == .switchTabs else { return }
                 // Resist when there's no other tab to go to.
                 swipeOffset = canCycleTabs ? dx : dx * 0.22
             }
@@ -300,8 +311,16 @@ struct BrowserView: View {
                 let dy = value.translation.height
                 if dy < -44, abs(dy) > abs(value.translation.width) {
                     withAnimation(.poyoluLand) { swipeOffset = 0 }
-                    model.showTabOverview()
-                } else if canCycleTabs, abs(dx) > pageWidth * 0.3 {
+                    switch model.toolbar.upSwipeAction {
+                    case .tabOverview: model.showTabOverview()
+                    case .pageMenu: model.isShowingPageMenu = true
+                    case .newTab: model.newTab(mode: model.selectedMode, focus: false)
+                    case .off: break
+                    }
+                } else if model.toolbar.sideSwipeAction == .backForward, abs(value.translation.width) > 70,
+                          abs(value.translation.width) > abs(dy) {
+                    if value.translation.width > 0 { model.goBack() } else { model.goForward() }
+                } else if model.toolbar.sideSwipeAction == .switchTabs, canCycleTabs, abs(dx) > pageWidth * 0.3 {
                     turnPage(forward: dx < 0)
                 } else {
                     withAnimation(.poyoluLand) { swipeOffset = 0 }

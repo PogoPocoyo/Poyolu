@@ -70,6 +70,16 @@ final class SitePreferenceTests: XCTestCase {
         XCTAssertEqual(SitePreferenceStore.step(1.0, by: -1), 0.85)
         XCTAssertEqual(SitePreferenceStore.step(3.0, by: 1), 3.0)
     }
+
+    func testJavaScriptPerSite() {
+        var store = SitePreferenceStore()
+        let page = URL(string: "https://news.example.org/story")!
+        XCTAssertTrue(store.javaScriptEnabled(for: page), "on by default")
+        store.update(for: page) { $0.javaScript = false }
+        XCTAssertFalse(store.javaScriptEnabled(for: URL(string: "https://example.org")!))
+        store.update(for: page) { $0.javaScript = true }
+        XCTAssertTrue(store.sites.isEmpty, "turning it back on stores nothing")
+    }
 }
 
 final class DownloadTests: XCTestCase {

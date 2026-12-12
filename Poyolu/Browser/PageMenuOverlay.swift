@@ -38,7 +38,7 @@ struct PageMenuOverlay: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .onAppear { appeared = true }
         // Another screen opening from the menu takes over.
-        .onChange(of: model.isShowingHistory || model.isShowingDownloads || model.isShowingSettings
+        .onChange(of: model.isShowingLibrary || model.isShowingSettings
                   || model.isShowingSyncedTabs || model.isShowingTabSwitcher) { _, opened in
             if opened { close() }
         }
@@ -85,7 +85,11 @@ struct PageMenuOverlay: View {
                     .cascade(kinds.count + 1, visible: appeared)
                 trackersRow(page)
                     .cascade(kinds.count + 2, visible: appeared)
+                siteRow
+                    .cascade(kinds.count + 2, visible: appeared)
             }
+            libraryRow
+                .cascade(kinds.count + 3, visible: appeared)
             footer
                 .cascade(kinds.count + 3, visible: appeared)
         }
@@ -226,6 +230,77 @@ struct PageMenuOverlay: View {
         .background(Capsule().fill(Color.white.opacity(0.08)))
     }
 
+    /// This site's own settings, as Quiche keeps them: JavaScript, blocking,
+    /// whether the bar takes on its colour, and whether the bar shrinks.
+    private var siteRow: some View {
+        let blocking = model.settings.contentBlocking && model.sitePreferences.blockingEnabled(for: model.selectedTab?.url)
+        let bar = model.selectedSiteBar
+        let tinted = bar.tint ?? (model.toolbar.glass == .tinted)
+        let shrinks = bar.shrink ?? model.settings.hideToolbarOnScroll
+        return ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                chip("JavaScript", symbol: "curlybraces", on: model.isJavaScriptOnForSelectedSite) {
+                    model.toggleJavaScriptForSelectedSite()
+                }
+                chip("Blocking", symbol: "shield.lefthalf.filled", on: blocking) {
+                    model.toggleBlockingForSelectedSite()
+                }
+                .disabled(!model.settings.contentBlocking)
+                chip("Site Color", symbol: "paintpalette", on: tinted) {
+                    model.updateSelectedSiteBar { $0.tint = !tinted }
+                }
+                chip("Shrink Bar", symbol: "arrow.down.right.and.arrow.up.left", on: shrinks) {
+                    model.updateSelectedSiteBar { $0.shrink = !shrinks }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func chip(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .scaledFont(13, weight: .semibold, relativeTo: .footnote)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .foregroundStyle(on ? Theme.canvas : Color.white)
+                .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.1)))
+        }
+        .buttonStyle(SinkButtonStyle())
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityValue(on ? "On" : "Off")
+    }
+
+    /// History, bookmarks, downloads and Settings, each a full page.
+    private var libraryRow: some View {
+        HStack(spacing: 8) {
+            libraryButton("History", symbol: "clock") { model.showLibrary(.history) }
+            libraryButton("Bookmarks", symbol: "book") { model.showLibrary(.bookmarks) }
+            libraryButton("Downloads", symbol: "arrow.down.circle") { model.showLibrary(.downloads) }
+            libraryButton("Settings", symbol: "gearshape") { model.isShowingSettings = true }
+        }
+    }
+
+    private func libraryButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            closeThen { withAnimation(.poyoluRecede) { action() } }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .scaledFont(17, weight: .medium, relativeTo: .body)
+                Text(title)
+                    .scaledFont(10, weight: .medium, relativeTo: .caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 56)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(SinkButtonStyle())
+        .accessibilityLabel(title)
+    }
+
     private var footer: some View {
         HStack(spacing: 10) {
             Menu {
@@ -240,7 +315,7 @@ struct PageMenuOverlay: View {
             Button {
                 closeThen { model.isShowingToolbarCustomizer = true }
             } label: {
-                Label("Customize Toolbar", systemImage: "slider.horizontal.3")
+                Label("Customize Bar", systemImage: "slider.horizontal.3")
                     .scaledFont(15, weight: .medium, relativeTo: .subheadline)
                     .frame(maxWidth: .infinity)
                     .frame(height: 50)

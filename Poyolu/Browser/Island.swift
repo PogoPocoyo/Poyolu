@@ -1,6 +1,7 @@
 import PoyoluCore
 import SwiftUI
 import UIKit
+import WebKit
 
 // MARK: - Page state
 
@@ -183,7 +184,12 @@ private struct IslandBody: View {
 
     private var config: ToolbarConfig { model.toolbar }
     private var look: IslandLook {
-        IslandLook(glass: config.glass, siteColor: page.siteColor, isPrivate: model.selectedMode == .private)
+        // A site can opt out of (or into) taking on its colour.
+        let tint = model.selectedSiteBar.tint
+        var glass = config.glass
+        if tint == false, glass == .tinted { glass = .smoke }
+        if tint == true { glass = .tinted }
+        return IslandLook(glass: glass, siteColor: page.siteColor, isPrivate: model.selectedMode == .private)
     }
 
     var body: some View {
@@ -344,11 +350,11 @@ private struct IslandBody: View {
 
     @ViewBuilder private var islandMenu: some View {
         Button { model.isShowingToolbarCustomizer = true } label: {
-            Label("Customize Toolbar…", systemImage: "slider.horizontal.3")
+            Label("Customize Navigation Bar…", systemImage: "slider.horizontal.3")
         }
         Menu {
             ForEach(ToolbarConfig.Preset.allCases) { preset in
-                Button(preset.title) { model.toolbar = ToolbarConfig.preset(preset) }
+                Button(preset.title) { model.toolbar.apply(preset) }
             }
         } label: {
             Label("Presets", systemImage: "square.grid.2x2")
@@ -375,6 +381,31 @@ private struct IslandBody: View {
             }
         case .tabs:
             TabsCountButton()
+        case .back, .forward:
+            let enabled = model.isEnabled(kind, page: page)
+            Button {
+                model.perform(kind)
+            } label: {
+                IslandIcon(symbol: model.symbol(for: kind))
+            }
+            .buttonStyle(SinkButtonStyle())
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.35)
+            .accessibilityLabel(kind.title)
+            .contextMenu {
+                // Press and hold for this tab's history, as in Safari.
+                if let webView = page.webTab?.webView {
+                    let list = kind == .back ? Array(webView.backForwardList.backList.reversed())
+                                             : webView.backForwardList.forwardList
+                    ForEach(Array(list.prefix(15).enumerated()), id: \.offset) { _, item in
+                        Button {
+                            webView.go(to: item)
+                        } label: {
+                            Text(item.title?.isEmpty == false ? item.title! : AddressResolver.displayHost(for: item.url))
+                        }
+                    }
+                }
+            }
         default:
             let enabled = model.isEnabled(kind, page: page)
             Button {
@@ -521,7 +552,7 @@ private struct AddressPill: View {
             if !bare, let webTab = page.webTab { LoadingHalo(webTab: webTab) }
         }
         .animation(.poyoluMorph, value: hasPage)
-        .contextMenu {
+        .modifier(PillHold(action: model.toolbar.holdAction) {
             if let url = page.url {
                 Button { model.copySelectedLink() } label: { Label("Copy Link", systemImage: "link") }
                 ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
@@ -534,9 +565,9 @@ private struct AddressPill: View {
                 }
             }
             Button { model.isShowingToolbarCustomizer = true } label: {
-                Label("Customize Toolbar…", systemImage: "slider.horizontal.3")
+                Label("Customize Navigation Bar…", systemImage: "slider.horizontal.3")
             }
-        }
+        })
     }
 
     private var label: String {
@@ -563,5 +594,30 @@ private struct LoadingHalo: View {
             .animation(.easeOut(duration: 0.45), value: isLoading)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// Press and hold on the address: the menu, or the action chosen in
+/// Customize Navigation Bar.
+private struct PillHold<MenuContent: View>: ViewModifier {
+    @Environment(BrowserModel.self) private var model
+    let action: HoldAction
+    @ViewBuilder var menu: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if action == .menu {
+            content.contextMenu { menu() }
+        } else {
+            content.simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    switch action {
+                    case .copyLink: model.copySelectedLink()
+                    case .reload: model.reloadOrStop()
+                    case .newTab: model.newTab(mode: model.selectedMode)
+                    case .menu: break
+                    }
+                })
+        }
     }
 }

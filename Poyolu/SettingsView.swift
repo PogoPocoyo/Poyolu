@@ -7,16 +7,11 @@ struct SettingsView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(SyncModel.self) private var sync
     @Environment(ZenPasswordsModel.self) private var passwords
-    @Environment(\.dismiss) private var dismiss
-
     @State private var exportFile: BackupFile?
     @State private var isExporting = false
     @State private var isImporting = false
     @State private var pendingImport: PendingImport?
     @State private var message: SettingsMessage?
-    @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
-    @AppStorage(PageShots.enabledKey) private var pageSnapshots = true
-    @AppStorage(StartLayout.columnsKey) private var columns = StartLayout.defaultColumns
 
     var body: some View {
         NavigationStack {
@@ -28,67 +23,67 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("On Launch", selection: launchBehavior) {
-                        ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
-                            Text(behavior.displayName).tag(behavior)
-                        }
+                    NavigationLink {
+                        CustomizeView().environment(model)
+                    } label: {
+                        settingsRow("Customize", symbol: "paintbrush", color: .orange)
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    Text("On Launch")
-                } footer: {
-                    Text("Your normal tabs are kept either way. Private tabs are never restored.")
+                    Button {
+                        model.isShowingToolbarCustomizer = true
+                    } label: {
+                        settingsRow("Navigation Bar", symbol: "rectangle.bottomthird.inset.filled", color: .blue,
+                                    chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    NavigationLink {
+                        Form {
+                            Picker("Search Engine", selection: searchEngine) {
+                                ForEach(SearchEngine.allCases, id: \.self) { engine in
+                                    Text(engine.displayName).tag(engine)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                            .labelsHidden()
+                        }
+                        .navigationTitle("Search Engine")
+                    } label: {
+                        settingsRow("Search Engine", symbol: "magnifyingglass", color: .gray,
+                                    value: model.settings.searchEngine.displayName)
+                    }
                 }
 
                 Section {
-                    Picker("Material", selection: $material) {
-                        ForEach(PoyoluMaterial.allCases) { option in
-                            Text(option.title).tag(option.rawValue)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Card Columns")
-                        Picker("Card Columns", selection: $columns) {
-                            Text("1").tag(1)
-                            Text("2").tag(2)
-                            Text("3").tag(3)
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                    }
-                    .padding(.vertical, 4)
-                    Toggle("Page Snapshots", isOn: $pageSnapshots)
-                        .onChange(of: pageSnapshots) { _, on in
-                            if !on { PageShots.shared.removeAll() }
-                        }
-                } header: {
-                    Text("Appearance")
-                } footer: {
-                    Text("Liquid Glass needs iOS 26. Earlier versions of iOS use Frosted. Card Columns sets how many cards sit side by side on the start page and in your tabs. Page Snapshots keeps a picture of how each page looks when it loads, for those cards. Private tabs never save one, and clearing history removes them.")
-                }
-
-                Section("Search") {
-                    Picker("Search Engine", selection: searchEngine) {
-                        ForEach(SearchEngine.allCases, id: \.self) { engine in
-                            Text(engine.displayName).tag(engine)
-                        }
-                    }
-                }
-
-                Section("Sync & Passwords") {
                     NavigationLink {
-                        AccountView {
-                            dismiss()
-                            // Let Settings finish closing before the next sheet opens.
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(500))
-                                model.isShowingSyncedTabs = true
+                        Form {
+                            Section("Browsing") {
+                                NavigationLink {
+                                    BlockingSettingsView().environment(model)
+                                } label: {
+                                    LabeledContent("Content Blocking", value: model.settings.contentBlocking ? "On" : "Off")
+                                }
+                                Picker("Links to Other Apps", selection: externalApps) {
+                                    ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
+                                        Text(setting.displayName).tag(setting)
+                                    }
+                                }
+                            }
+
+                            Section {
+                                Toggle("Lock Private Tabs", isOn: lockPrivate)
+                                NavigationLink {
+                                    PrivateSignInsView().environment(model)
+                                } label: {
+                                    LabeledContent("Private Sign-ins", value: "\(model.privateSignIns.sites.count)")
+                                }
+                            } header: {
+                                Text("Private Browsing")
+                            } footer: {
+                                Text("Locking asks for Face ID or your passcode before showing Private tabs after you leave Poyolu. Private tabs never appear in history, backups or restored tabs.")
                             }
                         }
-                        .environment(sync)
+                        .navigationTitle("Privacy & Blocking")
                     } label: {
-                        LabeledContent("Mozilla Account", value: sync.isSignedIn ? (sync.email ?? "Signed In") : "Not Signed In")
+                        settingsRow("Privacy & Blocking", symbol: "hand.raised", color: .green)
                     }
                     NavigationLink {
                         PasswordsSettingsView()
@@ -96,61 +91,75 @@ struct SettingsView: View {
                             .environment(sync)
                             .environment(passwords)
                     } label: {
-                        Text("Passwords & Passkeys")
+                        settingsRow("Passwords & Passkeys", symbol: "key", color: .gray)
                     }
-                }
-
-                Section("Browsing") {
                     NavigationLink {
-                        BlockingSettingsView().environment(model)
-                    } label: {
-                        LabeledContent("Content Blocking", value: model.settings.contentBlocking ? "On" : "Off")
-                    }
-                    Picker("Links to Other Apps", selection: externalApps) {
-                        ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
-                            Text(setting.displayName).tag(setting)
+                        AccountView {
+                            close()
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(500))
+                                model.isShowingSyncedTabs = true
+                            }
                         }
-                    }
-                    NavigationLink("Downloads") {
-                        DownloadSettingsView().environment(model)
-                    }
-                    Toggle("Hide Toolbar When Scrolling", isOn: hideToolbar)
-                }
-
-                Section {
-                    Toggle("Lock Private Tabs", isOn: lockPrivate)
-                    NavigationLink {
-                        PrivateSignInsView().environment(model)
+                        .environment(sync)
                     } label: {
-                        LabeledContent("Private Sign-ins", value: "\(model.privateSignIns.sites.count)")
+                        settingsRow("Sync", symbol: "arrow.triangle.2.circlepath", color: .indigo,
+                                    value: sync.isSignedIn ? (sync.email ?? "On") : "Off")
                     }
-                } header: {
-                    Text("Private Browsing")
-                } footer: {
-                    Text("Locking asks for Face ID or your passcode before showing Private tabs after you leave Poyolu. Private tabs never appear in history, backups or restored tabs.")
                 }
 
                 Section {
-                    Button("Export Backup…", action: export)
-                    Button("Import Backup…") { isImporting = true }
-                } header: {
-                    Text("Backup")
-                } footer: {
-                    Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
-                }
+                    NavigationLink {
+                        Form {
+                            Section {
+                                Picker("On Launch", selection: launchBehavior) {
+                                    ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
+                                        Text(behavior.displayName).tag(behavior)
+                                    }
+                                }
+                                .pickerStyle(.inline)
+                                .labelsHidden()
+                            } header: {
+                                Text("On Launch")
+                            } footer: {
+                                Text("Your normal tabs are kept either way. Private tabs are never restored.")
+                            }
 
-                Section("About") {
-                    LabeledContent("Version", value: Self.versionString)
-                    NavigationLink("Performance") {
-                        PerformanceView()
+                            Section("Browsing") {
+                                NavigationLink("Downloads") {
+                                    DownloadSettingsView().environment(model)
+                                }
+                            }
+
+                            Section {
+                                Button("Export Backup…", action: export)
+                                Button("Import Backup…") { isImporting = true }
+                            } header: {
+                                Text("Backup")
+                            } footer: {
+                                Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
+                            }
+
+                            Section("About") {
+                                LabeledContent("Version", value: Self.versionString)
+                                NavigationLink("Performance") {
+                                    PerformanceView()
+                                }
+                            }
+                        }
+                        .navigationTitle("Advanced")
+                    } label: {
+                        settingsRow("Advanced", symbol: "gearshape.2", color: .gray)
                     }
                 }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetDoneButton { dismiss() }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: close) {
+                        Label("Back", systemImage: "chevron.backward")
+                    }
                 }
             }
             .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,
@@ -183,6 +192,33 @@ struct SettingsView: View {
             .background(Theme.canvas.ignoresSafeArea())
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// Settings is a full page: Back slides it away again.
+    private func close() {
+        withAnimation(.poyoluRecede) { model.isShowingSettings = false }
+    }
+
+    private func settingsRow(_ title: String, symbol: String, color: Color, value: String? = nil,
+                             chevron: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color.gradient))
+            Text(title)
+            Spacer(minLength: 8)
+            if let value {
+                Text(value).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .contentShape(Rectangle())
     }
 
     /// Big and bold at the top, like a profile: who Poyolu syncs as.
