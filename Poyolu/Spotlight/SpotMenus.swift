@@ -17,6 +17,10 @@ struct SpotPageMenu: View {
     /// Where the ··· button sits, so the panel grows out of it.
     let menuButtonX: CGFloat
     let onTop: Bool
+    /// The bar's own glass tint and ink, so the menu is the same Liquid
+    /// Glass as the bar it grows out of.
+    var tint: Color? = nil
+    var ink: Color = .white
 
     private var shown: Bool { model.isShowingPageMenu }
     private var webTab: WebTab? { model.selectedWebTab }
@@ -39,7 +43,7 @@ struct SpotPageMenu: View {
             .frame(maxHeight: max(0, room))
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: barFrame.width)
-            .spotDarkGlass(RoundedRectangle(cornerRadius: 30, style: .continuous))
+            .glassSurface(RoundedRectangle(cornerRadius: 30, style: .continuous), tint: tint, interactive: false)
             .frame(width: size.width,
                    height: max(0, room),
                    alignment: onTop ? .top : .bottom)
@@ -78,7 +82,7 @@ struct SpotPageMenu: View {
             siteChips
         }
         .padding(16)
-        .foregroundStyle(.white)
+        .foregroundStyle(ink)
     }
 
     private var header: some View {
@@ -90,7 +94,7 @@ struct SpotPageMenu: View {
                 Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? ""))
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                Text(site).font(.system(size: 12)).foregroundStyle(Spot.secondary).lineLimit(1)
+                Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }
             Spacer(minLength: 4)
             textSize
@@ -108,7 +112,7 @@ struct SpotPageMenu: View {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 36, height: 36)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+                .background(Circle().fill(ink.opacity(0.12)))
                 .contentShape(Circle())
         }
         .buttonStyle(SinkButtonStyle())
@@ -135,7 +139,7 @@ struct SpotPageMenu: View {
             .accessibilityLabel("Bigger text")
         }
         .buttonStyle(.plain)
-        .background(Capsule().fill(Color.white.opacity(0.12)))
+        .background(Capsule().fill(ink.opacity(0.12)))
         .animation(Spot.motion, value: zoom)
     }
 
@@ -181,7 +185,7 @@ struct SpotPageMenu: View {
                         Image(systemName: action.symbol)
                             .font(.system(size: 18, weight: .medium))
                             .frame(width: 50, height: 50)
-                            .background(Circle().fill(action.on ? Spot.accent.opacity(0.35) : Color.white.opacity(0.12)))
+                            .background(Circle().fill(action.on ? Spot.accent.opacity(0.35) : ink.opacity(0.12)))
                         Text(action.id)
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
@@ -203,7 +207,7 @@ struct SpotPageMenu: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(site.isEmpty ? "This site" : site)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Spot.label)
+                .foregroundStyle(ink.opacity(0.55))
                 .padding(.leading, 4)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
@@ -243,9 +247,9 @@ struct SpotPageMenu: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
-            .background(Capsule().fill(on ? Color.white.opacity(0.24) : Color.clear))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(on ? 0 : 0.25), lineWidth: 1))
-            .foregroundStyle(on ? Color.white : Color.white.opacity(0.6))
+            .background(Capsule().fill(on ? ink.opacity(0.24) : Color.clear))
+            .overlay(Capsule().strokeBorder(ink.opacity(on ? 0 : 0.25), lineWidth: 1))
+            .foregroundStyle(on ? ink : ink.opacity(0.6))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

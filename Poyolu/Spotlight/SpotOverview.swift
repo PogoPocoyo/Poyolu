@@ -144,7 +144,10 @@ struct SpotOverview: View {
                 ZStack(alignment: .top) {
                     Color.white
                     if tab.url != nil {
-                        PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
+                        // The current tab shows the picture taken as it left
+                        // the screen, so the flying page and its card match.
+                        let live = model.webTab(for: tab.id)?.snapshot
+                        PagePicture(url: selected && live != nil ? nil : tab.url, snapshot: live)
                     } else {
                         // A start-page tab shows the start page.
                         StartBackdrop()

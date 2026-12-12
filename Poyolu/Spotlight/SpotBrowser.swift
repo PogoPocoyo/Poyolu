@@ -88,7 +88,8 @@ struct SpotBrowser: View {
                 searchDim
                 suggestions
                 SpotPageMenu(size: size, insets: insets, barFrame: barFrame,
-                             menuButtonX: buttonRect(.menu)?.midX ?? W - 40, onTop: onTop)
+                             menuButtonX: buttonRect(.menu)?.midX ?? W - 40, onTop: onTop,
+                             tint: barTint, ink: barInk)
                 barButtons
                 cancelButton
                 pill
