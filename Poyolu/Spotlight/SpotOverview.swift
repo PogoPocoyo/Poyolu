@@ -19,6 +19,7 @@ struct SpotOverview: View {
 
     @State private var shown: TabSection = .privateTabs
     @State private var groupsMenu = false
+    @Namespace private var groupSpace
     @State private var gearShown = false
 
     private var W: CGFloat { size.width }
@@ -247,72 +248,156 @@ struct SpotOverview: View {
             SpotCircleButton(symbol: "plus", label: isPrivate ? "New private tab" : "New tab", size: 48, iconSize: 19,
                              weight: .bold) { newTab(shown) }
                 .place(CGRect(x: 16, y: rowY, width: 48, height: 48))
-            Button {
+            groupPicker
+                .frame(width: W, height: 48)
+                .position(x: W / 2, y: rowY + 24)
+            SpotCircleButton(symbol: groupsMenu ? "xmark" : "ellipsis", label: "More", size: 48, iconSize: 19,
+                             weight: .heavy) {
                 withAnimation(Spot.motion) { groupsMenu.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(shownName).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .heavy))
-                }
-                .foregroundStyle(.white)
-                .frame(width: W - 144, height: 48)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(SinkButtonStyle())
-            .spotGlass(Capsule())
-            .accessibilityLabel("Tab groups, \(shownName)")
-            .place(CGRect(x: 72, y: rowY, width: W - 144, height: 48))
-            SpotCircleButton(symbol: "checkmark", label: "Done", size: 48, iconSize: 19, weight: .bold) {
-                groupsMenu = false
-                done(shown)
             }
             .place(CGRect(x: W - 64, y: rowY, width: 48, height: 48))
         }
         .frame(width: W, height: H, alignment: .topLeading)
     }
 
+    /// Safari's tab-group switch: a glass pill as wide as its labels, the
+    /// chosen one lit by a glass highlight that slides between them.
+    /// Private is an incognito mark.
+    private var groupPicker: some View {
+        let segments = HStack(spacing: 2) {
+            segment(.privateTabs) {
+                IncognitoIcon()
+                    .frame(width: 24, height: 24)
+                    .padding(.horizontal, 6)
+                    .accessibilityLabel("Private")
+            }
+            ForEach(model.spaces.spaces) { space in
+                segment(.space(space.id)) {
+                    Text(groupName(space)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
+                }
+            }
+        }
+        .padding(4)
+        return ViewThatFits(in: .horizontal) {
+            segments
+                .spotGlass(Capsule())
+            ScrollView(.horizontal) {
+                segments
+            }
+            .scrollIndicators(.hidden)
+            .frame(width: W - 144)
+            .spotGlass(Capsule())
+            .clipShape(Capsule())
+        }
+        .frame(maxWidth: W - 144)
+    }
+
+    private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
+        let on = shown == section
+        return Button {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                shown = section
+                groupsMenu = false
+            }
+        } label: {
+            label()
+                .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
+                .padding(.horizontal, 14)
+                .frame(minWidth: 52)
+                .frame(height: 40)
+                .background {
+                    if on {
+                        Capsule()
+                            .fill(Color.white.opacity(0.2))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                            .matchedGeometryEffect(id: "groupHighlight", in: groupSpace)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    /// The ··· menu, rising from its button above the bar.
     private var groupsPanel: some View {
         VStack(spacing: 0) {
-            groupRow("Private", symbol: "lock", on: shown == .privateTabs) { shown = .privateTabs }
-            ForEach(Array(model.spaces.spaces.enumerated()), id: \.element.id) { index, space in
-                Divider().overlay(Color.white.opacity(0.1))
-                groupRow(groupName(space), symbol: index == 0 ? "square.on.square" : "list.bullet",
-                         on: shown == .space(space.id)) { shown = .space(space.id) }
-            }
+            groupRow("Done", symbol: "checkmark") { done(shown) }
             Divider().overlay(Color.white.opacity(0.1))
-            groupRow("New Empty Tab Group", symbol: "plus", on: false) {
+            groupRow("New Empty Tab Group", symbol: "plus.square.on.square") {
                 let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
                 shown = .space(space.id)
                 model.showToast("New tab group")
             }
+            if !tabs.isEmpty {
+                Divider().overlay(Color.white.opacity(0.1))
+                groupRow(isPrivate ? "Close All Private Tabs" : "Close All \(tabs.count) Tabs",
+                         symbol: "xmark", destructive: true) { closeAll() }
+            }
+            Divider().overlay(Color.white.opacity(0.1))
+            groupRow("Settings", symbol: "gearshape") { model.isShowingSettings = true }
         }
         .padding(.vertical, 6)
-        .frame(width: W - 120)
+        .frame(width: 260)
         .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        // Rises from the group button and stays clear of the bar.
-        .frame(width: W, height: max(0, rowY - 12 - insets.top), alignment: .bottom)
+        // Rises from the ··· button and stays clear of the bar.
+        .frame(width: W - 32, height: max(0, rowY - 12 - insets.top), alignment: .bottomTrailing)
         .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
-        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
+        .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
     }
 
-    private func groupRow(_ title: String, symbol: String, on: Bool, action: @escaping () -> Void) -> some View {
+    private func closeAll() {
+        let ids = tabs.map(\.id)
+        guard let last = ids.last else { return }
+        for id in ids.dropLast() { model.close(id) }
+        closeTab(last)
+    }
+
+    private func groupRow(_ title: String, symbol: String, destructive: Bool = false,
+                          action: @escaping () -> Void) -> some View {
         Button {
             withAnimation(Spot.motion) {
-                action()
                 groupsMenu = false
+                action()
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(width: 22)
                 Text(title).font(.system(size: 16)).lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).opacity(on ? 1 : 0)
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).frame(width: 22)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(destructive ? Color(red: 1, green: 0.42, blue: 0.38) : .white)
             .padding(.horizontal, 16)
-            .frame(minHeight: 52)
+            .frame(minHeight: 50)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// An incognito mark: a hat over a pair of glasses.
+struct IncognitoIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            let k = min(size.width, size.height) / 24
+            var hat = Path()
+            hat.move(to: CGPoint(x: 5.2 * k, y: 10 * k))
+            hat.addLine(to: CGPoint(x: 7 * k, y: 3.6 * k))
+            hat.addQuadCurve(to: CGPoint(x: 9.6 * k, y: 3 * k), control: CGPoint(x: 7.6 * k, y: 2.4 * k))
+            hat.addQuadCurve(to: CGPoint(x: 14.4 * k, y: 3 * k), control: CGPoint(x: 12 * k, y: 4.2 * k))
+            hat.addQuadCurve(to: CGPoint(x: 17 * k, y: 3.6 * k), control: CGPoint(x: 16.4 * k, y: 2.4 * k))
+            hat.addLine(to: CGPoint(x: 18.8 * k, y: 10 * k))
+            hat.closeSubpath()
+            context.fill(hat, with: .foreground)
+            context.fill(Path(roundedRect: CGRect(x: 1.5 * k, y: 10.4 * k, width: 21 * k, height: 2.4 * k),
+                              cornerRadius: 1.2 * k), with: .foreground)
+            var glasses = Path()
+            glasses.addEllipse(in: CGRect(x: 3.4 * k, y: 14.2 * k, width: 6.6 * k, height: 6.6 * k))
+            glasses.addEllipse(in: CGRect(x: 14 * k, y: 14.2 * k, width: 6.6 * k, height: 6.6 * k))
+            glasses.move(to: CGPoint(x: 10 * k, y: 17 * k))
+            glasses.addQuadCurve(to: CGPoint(x: 14 * k, y: 17 * k), control: CGPoint(x: 12 * k, y: 15.6 * k))
+            context.stroke(glasses, with: .foreground, lineWidth: 1.9 * k)
+        }
+        .accessibilityHidden(true)
     }
 }
