@@ -28,6 +28,14 @@ protocol WebTabHost: AnyObject {
     var darkPagesEverywhere: Bool { get }
     /// Settings: HTTPS-only mode.
     var httpsOnly: Bool { get }
+    /// Settings: strip tracking parameters (utm_ and friends) from links.
+    var cleanLinks: Bool { get }
+    /// Settings: close cookie banners, choosing "reject" where offered.
+    var dismissCookieBanners: Bool { get }
+    /// The person hid an item with Hide Distracting Items.
+    func webTab(_ tab: WebTab, hidItem selector: String, on url: URL)
+    /// "Copy Link to Highlight" from the text selection menu.
+    func webTab(_ tab: WebTab, copiedHighlightLink url: URL)
     /// HTTPS-only: a site couldn't be reached securely; ask before its
     /// insecure version.
     func webTab(_ tab: WebTab, couldNotUpgrade insecureURL: URL)
@@ -85,6 +93,8 @@ final class WebTab: NSObject, Identifiable {
     private(set) var pinchScale: CGFloat = 1
     /// True while fingers are on the glass for that pinch.
     private(set) var isPinching = false
+    /// True while Hide Distracting Items is picking things to hide.
+    private(set) var isHidingItems = false
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastScrollOffset: CGFloat = 0
@@ -135,12 +145,15 @@ final class WebTab: NSObject, Identifiable {
         // createWebViewWith, which opens a new tab.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.mediaTypesRequiringUserActionForPlayback = .all
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let pageView = PoyoluWebView(frame: .zero, configuration: configuration)
+        webView = pageView
         super.init()
+        pageView.owner = self
 
         messageProxy.target = self
         configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
         configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
+        configuration.userContentController.add(messageProxy, name: PageTools.hideMessage)
         webView.allowsBackForwardNavigationGestures = true
         webView.isFindInteractionEnabled = true
         webView.navigationDelegate = self
@@ -276,6 +289,8 @@ final class WebTab: NSObject, Identifiable {
 
     /// Dark Page's style is on the current page: the space around the page
     /// and the bar take its dark colour instead of the site's own.
+    @ObservationIgnored private var lastCleanedLink: URL?
+
     private(set) var darkActive = false {
         didSet {
             guard darkActive != oldValue else { return }
@@ -399,6 +414,7 @@ final class WebTab: NSObject, Identifiable {
                 self.refreshDarkActive()
             }
         }
+        webView.evaluateJavaScript(PageTools.siteStyle(css: prefs.customCSS, hidden: prefs.hiddenSelectors ?? []))
         prepareScripts(for: url)
         if reloadForDesktopChange {
             applyDesktopMode(for: url)
@@ -456,6 +472,9 @@ final class WebTab: NSObject, Identifiable {
 
     /// Installs the scripts for the page about to load: the resource
     /// observer, the site's dark mode and any scriptlets for its host.
+    /// Rebuilds the scripts later loads of this page start with.
+    func refreshPageScripts() { prepareScripts(for: url) }
+
     private func prepareScripts(for url: URL?) {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
@@ -472,6 +491,13 @@ final class WebTab: NSObject, Identifiable {
         }
         if host?.passkeysAvailable == false {
             controller.addUserScript(WKUserScript(source: PageScripts.passkeyWatcher, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        if host?.dismissCookieBanners == true {
+            controller.addUserScript(WKUserScript(source: PageTools.cookieBanners, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        }
+        if prefs.customCSS?.isEmpty == false || prefs.hiddenSelectors?.isEmpty == false {
+            controller.addUserScript(WKUserScript(source: PageTools.siteStyle(css: prefs.customCSS, hidden: prefs.hiddenSelectors ?? []),
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
     }
 
@@ -499,6 +525,152 @@ final class WebTab: NSObject, Identifiable {
             resources.append((resourceURL, FilterResourceType(rawValue: entry["t"] ?? "") ?? .raw))
         }
         if !resources.isEmpty { host?.webTab(self, loadedResources: resources, pageURL: pageURL) }
+    }
+}
+
+// MARK: - Hide Distracting Items and highlight links
+
+extension WebTab {
+    /// Starts or ends Hide Distracting Items on this page.
+    func setHidingItems(_ on: Bool) {
+        guard on != isHidingItems else { return }
+        isHidingItems = on
+        if on {
+            webView.evaluateJavaScript(PageTools.hideMode + ";" + PageTools.hideStart)
+        } else {
+            webView.evaluateJavaScript(PageTools.hideStop)
+        }
+    }
+
+    /// The page says the person tapped Hide: dissolve the item where it
+    /// is, close up its space, and remember it for the site.
+    fileprivate func hideItem(_ body: Any) {
+        guard let info = body as? [String: Any], let selector = info["selector"] as? String, !selector.isEmpty,
+              let x = info["x"] as? Double, let y = info["y"] as? Double,
+              let w = info["w"] as? Double, let h = info["h"] as? Double,
+              let vw = info["vw"] as? Double, vw > 0 else { return }
+        let scale = webView.bounds.width / vw
+        let top = webView.scrollView.adjustedContentInset.top
+        let rect = CGRect(x: x * scale, y: y * scale + top, width: w * scale, height: h * scale)
+            .intersection(webView.bounds)
+        if let url { host?.webTab(self, hidItem: selector, on: url) }
+        guard !rect.isNull, rect.width >= 2, rect.height >= 2 else {
+            webView.evaluateJavaScript(PageTools.hideCollapse)
+            return
+        }
+        let config = WKSnapshotConfiguration()
+        config.rect = rect
+        config.afterScreenUpdates = false
+        webView.takeSnapshot(with: config) { [weak self] image, _ in
+            onMain {
+                guard let self else { return }
+                if let image {
+                    let dissolve = DissolveView(image: image, frame: rect)
+                    self.webView.addSubview(dissolve)
+                    dissolve.play()
+                }
+                self.webView.evaluateJavaScript(PageTools.hideCollapse)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+    }
+
+    /// Copies a link that opens this page scrolled to, and highlighting,
+    /// the selected text.
+    fileprivate func copyHighlightLink() {
+        guard let pageURL = url else { return }
+        webView.evaluateJavaScript(PageTools.highlightFragment) { [weak self] result, _ in
+            onMain {
+                guard let self, let fragment = result as? String, !fragment.isEmpty else { return }
+                let base = (self.host?.cleanLinks ?? true) ? LinkCleaner.clean(pageURL) : pageURL
+                var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)
+                parts?.fragment = nil
+                guard let plain = parts?.string, let link = URL(string: plain + "#:~:" + fragment) else { return }
+                self.host?.webTab(self, copiedHighlightLink: link)
+            }
+        }
+    }
+}
+
+/// The web view, with "Copy Link to Highlight" in the text selection menu.
+final class PoyoluWebView: WKWebView {
+    weak var owner: WebTab?
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        let anchor: UIMenu.Identifier? = [.standardEdit, .share, .lookup].first { builder.menu(for: $0) != nil }
+        guard let anchor, owner != nil else { return }
+        let action = UIAction(title: "Copy Link to Highlight", image: UIImage(systemName: "link")) { [weak self] _ in
+            self?.owner?.copyHighlightLink()
+        }
+        builder.insertSibling(UIMenu(title: "", options: .displayInline, children: [action]), afterMenu: anchor)
+    }
+}
+
+/// The dissolve Hide Distracting Items plays over an item as it goes:
+/// the item breaks into small pieces that drift up and away, in a sweep
+/// from its leading edge, while the page closes up beneath.
+final class DissolveView: UIView {
+    private let image: UIImage
+
+    init(image: UIImage, frame: CGRect) {
+        self.image = image
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func play() {
+        guard let cgImage = image.cgImage else { removeFromSuperview(); return }
+        let size = bounds.size
+        // About a thousand pieces, never smaller than 3 points.
+        let cell = max(3, (size.width * size.height / 1000).squareRoot().rounded(.up))
+        let columns = Int((size.width / cell).rounded(.up)), rows = Int((size.height / cell).rounded(.up))
+        let pixelScale = CGFloat(cgImage.width) / max(size.width, 1)
+        let now = CACurrentMediaTime()
+        let sweep = 0.42
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for row in 0..<rows {
+            for column in 0..<columns {
+                let frame = CGRect(x: CGFloat(column) * cell, y: CGFloat(row) * cell, width: cell, height: cell)
+                    .intersection(bounds)
+                guard !frame.isNull, let piece = cgImage.cropping(to: CGRect(x: frame.minX * pixelScale, y: frame.minY * pixelScale,
+                                                                              width: frame.width * pixelScale, height: frame.height * pixelScale)) else { continue }
+                let layer = CALayer()
+                layer.frame = frame
+                layer.contents = piece
+                layer.contentsScale = pixelScale
+                self.layer.addSublayer(layer)
+
+                let progress = Double(frame.midX / max(size.width, 1))
+                let delay = progress * sweep + Double.random(in: 0...0.12)
+                let duration = Double.random(in: 0.55...0.85)
+                let drift = CGPoint(x: CGFloat.random(in: 8...46) + cell, y: -CGFloat.random(in: 18...70))
+
+                let move = CABasicAnimation(keyPath: "position")
+                move.toValue = NSValue(cgPoint: CGPoint(x: frame.midX + drift.x, y: frame.midY + drift.y))
+                let shrink = CABasicAnimation(keyPath: "transform")
+                let spin = CATransform3DMakeRotation(CGFloat.random(in: -1.2...1.2), 0, 0, 1)
+                shrink.toValue = NSValue(caTransform3D: CATransform3DScale(spin, 0.25, 0.25, 1))
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.toValue = 0
+                let group = CAAnimationGroup()
+                group.animations = [move, shrink, fade]
+                group.beginTime = now + delay
+                group.duration = duration
+                group.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.7, 1)
+                group.fillMode = .both
+                group.isRemovedOnCompletion = false
+                layer.add(group, forKey: "dissolve")
+            }
+        }
+        CATransaction.commit()
+        DispatchQueue.main.asyncAfter(deadline: .now() + sweep + 0.12 + 0.9) { [weak self] in
+            self?.removeFromSuperview()
+        }
     }
 }
 
@@ -547,6 +719,20 @@ extension WebTab: WKNavigationDelegate {
         }
         if destination.scheme?.lowercased() == "https", upgradedFrom?.host != destination.host {
             upgradedFrom = nil
+        }
+
+        // Clean links: open the page without its tracking parameters. A
+        // site that redirects straight back to them is let through, so it
+        // can't loop.
+        let kind = navigationAction.navigationType
+        if host?.cleanLinks == true, (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
+           kind != .backForward, kind != .reload, kind != .formSubmitted, kind != .formResubmitted {
+            let cleaned = LinkCleaner.clean(destination)
+            if cleaned != destination, cleaned != lastCleanedLink {
+                lastCleanedLink = cleaned
+                webView.load(URLRequest(url: cleaned))
+                return (.cancel, preferences)
+            }
         }
 
         // Block scripts that bounce a loaded page to another site on their own.
@@ -617,6 +803,7 @@ extension WebTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pageFinishedLoading = false
+        if isHidingItems { isHidingItems = false }
         countedResources.removeAll()
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
@@ -756,7 +943,8 @@ extension WebTab: WKUIDelegate {
     private func share(_ url: URL) {
         guard var top = webView.window?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let link = host?.cleanLinks == true ? LinkCleaner.clean(url) : url
+        let sheet = UIActivityViewController(activityItems: [link], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = webView
         sheet.popoverPresentationController?.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY,
                                                                  width: 1, height: 1)
@@ -827,6 +1015,8 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
         guard message.frameInfo.isMainFrame else { return }
         if message.name == PageScripts.passkeyMessage {
             if let target { target.host?.webTabPasskeyFailed(target) }
+        } else if message.name == PageTools.hideMessage {
+            target?.hideItem(message.body)
         } else {
             target?.receivedResources(message.body)
         }

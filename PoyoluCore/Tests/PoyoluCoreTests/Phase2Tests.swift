@@ -64,8 +64,11 @@ final class SitePreferenceTests: XCTestCase {
         XCTAssertEqual(store.zoom(for: page), 3.0)
         store.update(for: page) { $0.blockingEnabled = false }
         XCTAssertEqual(store.blockingDisabledSites, ["example.com"])
-        store.update(for: page) { $0.darkMode = false; $0.zoom = 1.0; $0.blockingEnabled = true }
+        store.update(for: page) { $0.darkMode = nil; $0.zoom = 1.0; $0.blockingEnabled = true }
         XCTAssertTrue(store.sites.isEmpty, "defaults aren't stored")
+        // Dark Page off for one site is a real choice (Dark pages everywhere).
+        store.update(for: page) { $0.darkMode = false }
+        XCTAssertEqual(store.preferences(for: page).darkMode, false)
         XCTAssertEqual(SitePreferenceStore.step(1.0, by: 1), 1.15)
         XCTAssertEqual(SitePreferenceStore.step(1.0, by: -1), 0.85)
         XCTAssertEqual(SitePreferenceStore.step(3.0, by: 1), 3.0)

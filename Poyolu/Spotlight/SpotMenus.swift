@@ -239,6 +239,13 @@ struct SpotPageMenu: View {
             toggleRow("Shrink Bar on Scroll", symbol: "arrow.down.right.and.arrow.up.left", on: shrink) {
                 model.updateSelectedSiteBar { $0.shrink = !shrink }
             }
+            divider
+            listRow("Custom Style…", symbol: "paintbrush.pointed") { then { model.isEditingSiteStyle = true } }
+            if model.hiddenItemCountForSelectedSite > 0 {
+                divider
+                listRow("Show \(model.hiddenItemCountForSelectedSite) Hidden Item\(model.hiddenItemCountForSelectedSite == 1 ? "" : "s")",
+                        symbol: "eye") { then { model.showHiddenItems() } }
+            }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
@@ -350,6 +357,9 @@ struct SpotPageMenu: View {
             listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
                 .disabled(webTab == nil)
             divider
+            listRow("Hide Distracting Items", symbol: "eye.slash") { then { model.setHidingItems(true) } }
+                .disabled(webTab == nil)
+            divider
             listRow("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
             divider
             listRow("New Private Tab", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }
@@ -403,7 +413,7 @@ struct SpotShareSheet: View {
     let size: CGSize
 
     private var shown: Bool { model.isShowingShare }
-    private var url: URL? { model.selectedWebTab?.url ?? model.selectedTab?.url }
+    private var url: URL? { (model.selectedWebTab?.url ?? model.selectedTab?.url).map(model.shareable) }
     private var title: String { model.selectedTab?.displayTitle ?? "" }
 
     var body: some View {

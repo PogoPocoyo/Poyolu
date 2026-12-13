@@ -77,6 +77,10 @@ struct BrowserView: View {
             PeekView(webTab: peek)
                 .environment(model)
         }
+        .sheet(isPresented: $model.isEditingSiteStyle) {
+            SiteStyleEditor()
+                .environment(model)
+        }
         .sheet(isPresented: $model.isShowingSyncedTabs) {
             SyncedTabsView { url in model.openSyncedURL(url) }
                 .environment(sync)

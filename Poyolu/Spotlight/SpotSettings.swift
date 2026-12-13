@@ -6,6 +6,7 @@ import UIKit
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
     case root, custom, toolbar, engine, privacy, passwords, sync, advanced, tabs, websites
+    case privacyReport, secureDNS
 }
 
 /// Settings as one full page, laid out as in the Spotlight mockup: a
@@ -51,7 +52,11 @@ struct SettingsView: View {
         case .engine:
             EnginePane(back: back)
         case .privacy:
-            PrivacyPane(back: back)
+            PrivacyPane(open: open, back: back)
+        case .privacyReport:
+            PrivacyReportPane(back: back)
+        case .secureDNS:
+            SecureDNSPane(back: back)
         case .tabs:
             TabsPane(back: back)
         case .websites:
@@ -409,6 +414,7 @@ private struct WebsitesPane: View {
 
 private struct PrivacyPane: View {
     @Environment(BrowserModel.self) private var model
+    let open: (SettingsPane) -> Void
     let back: () -> Void
 
     var body: some View {
@@ -428,6 +434,20 @@ private struct PrivacyPane: View {
                     linkLabel("Filter lists", value: "\(model.settings.enabledFilterLists.count)")
                 }
                 .buttonStyle(.plain)
+                SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
+                            value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
+            }
+            SpotGroup {
+                SpotToggleRow(title: "Clean links", subtitle: "Remove tracking bits like utm_ from links you open, copy and share",
+                              isOn: model.cleanLinks) { on in
+                    model.cleanLinks = on
+                }
+                SpotToggleRow(title: "Close cookie banners", subtitle: "Reject cookies where a site lets you, and hide the banner",
+                              isOn: model.dismissCookieBanners) { on in
+                    model.dismissCookieBanners = on
+                }
+                SpotLinkRow(title: "Secure DNS", subtitle: "Encrypted lookups through a provider you pick",
+                            value: model.secureDNS.provider == .off ? "Off" : model.secureDNS.provider.name) { open(.secureDNS) }
             }
             SpotLabel("Links to other apps")
             SpotGroup {
@@ -874,5 +894,159 @@ private struct SkyRise: ViewModifier {
 private extension View {
     func skyRise(_ index: Int, enabled: Bool = true) -> some View {
         modifier(SkyRise(index: index, enabled: enabled))
+    }
+}
+
+
+// MARK: - Privacy Report
+
+private struct PrivacyReportPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+    @State private var confirmClear = false
+
+    var body: some View {
+        let report = model.privacyReport
+        let week = report.week()
+        let peak = max(week.map { $0.count }.max() ?? 0, 1)
+        let top = report.topTrackers(8)
+        SpotPane(title: "Privacy Report", back: back) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(report.weekTotal())")
+                    .font(.system(size: 54, weight: .bold).monospacedDigit())
+                    .contentTransition(.numericText())
+                Text("trackers blocked in the last 7 days")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Spot.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.top, 18)
+            SpotGroup {
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach(Array(week.enumerated()), id: \.offset) { _, day in
+                        VStack(spacing: 6) {
+                            Text(day.count > 0 ? "\(day.count)" : "")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Spot.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Calendar.current.isDateInToday(day.date) ? Spot.accent : Color.white.opacity(0.35))
+                                .frame(height: max(4, 120 * CGFloat(day.count) / CGFloat(peak)))
+                            Text(day.date.formatted(.dateTime.weekday(.narrow)))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Spot.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 170, alignment: .bottom)
+                .padding(16)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Trackers blocked each day this week")
+            }
+            .padding(.top, 14)
+            SpotLabel("Most blocked")
+            SpotGroup {
+                if top.isEmpty {
+                    SpotRow(title: "Nothing blocked yet", subtitle: "Trackers show here as Poyolu blocks them") { EmptyView() }
+                } else {
+                    ForEach(top.indices, id: \.self) { index in
+                        let item = top[index]
+                        SpotRow(title: item.site) {
+                            Text("\(item.count)")
+                                .font(.system(size: 15).monospacedDigit())
+                                .foregroundStyle(Spot.secondary)
+                        }
+                    }
+                }
+            }
+            SpotGroup {
+                Button { confirmClear = true } label: {
+                    SpotRow(title: "Clear Privacy Report") { EmptyView() }
+                        .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.4))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 22)
+            Text("Counts trackers that content blocking stopped in normal tabs. Private tabs aren't counted.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+        }
+        .onAppear { model.loadPrivacyReport() }
+        .confirmationDialog("Clear the Privacy Report?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { model.clearPrivacyReport() }
+        }
+    }
+}
+
+// MARK: - Secure DNS
+
+private struct SecureDNSPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        let dns = model.secureDNS
+        SpotPane(title: "Secure DNS", back: back) {
+            Color.clear.frame(height: 18)
+            SpotGroup {
+                ForEach(DNSProvider.allCases) { provider in
+                    Button {
+                        Task { await dns.choose(provider) }
+                    } label: {
+                        SpotRow(title: provider.name, subtitle: provider.detail) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(dns.provider == provider ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(dns.isWorking)
+                }
+            }
+            if let problem = dns.problem {
+                Text(problem)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.45))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+            }
+            if dns.provider != .off {
+                SpotLabel(dns.isEnabledInSettings ? "On" : "One more step")
+                SpotGroup {
+                    if dns.isEnabledInSettings {
+                        SpotRow(title: "Secure DNS is on", subtitle: "Every app on this iPhone uses \(dns.provider.name)") {
+                            Image(systemName: "checkmark.shield.fill").foregroundStyle(Spot.switchOn)
+                        }
+                    } else {
+                        SpotRow(title: "Turn it on in Settings",
+                                subtitle: "Settings > General > VPN & Device Management > DNS, then choose Poyolu") { EmptyView() }
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        } label: {
+                            SpotRow(title: "Open Settings") {
+                                Image(systemName: "arrow.up.forward.app")
+                                    .foregroundStyle(Spot.accent)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            Text("Secure DNS encrypts the lookups that turn site names into addresses, so your network can't read or change them. iOS uses it for the whole iPhone, not only Poyolu.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+        }
+        .task { await dns.refresh() }
     }
 }

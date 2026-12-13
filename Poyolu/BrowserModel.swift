@@ -285,6 +285,22 @@ final class BrowserModel {
 
     // MARK: - Website settings (Settings › Websites)
 
+    /// Strip tracking parameters from links opened, copied and shared.
+    var cleanLinks: Bool = UserDefaults.standard.object(forKey: "poyolu.cleanLinks") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(cleanLinks, forKey: "poyolu.cleanLinks") }
+    }
+
+    /// The link to copy or share: cleaned of trackers when that's on.
+    func shareable(_ url: URL) -> URL { cleanLinks ? LinkCleaner.clean(url) : url }
+
+    /// Close cookie banners on pages, rejecting where a site lets you.
+    var dismissCookieBanners: Bool = UserDefaults.standard.object(forKey: "poyolu.cookieBanners") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(dismissCookieBanners, forKey: "poyolu.cookieBanners")
+            for webTab in webTabs.values { webTab.applySitePreferences(reloadForDesktopChange: false) }
+        }
+    }
+
     /// How dark Dark Page makes sites (Settings > Websites).
     var darkShade: DarkShade = DarkShade.current {
         didSet {
@@ -1002,9 +1018,36 @@ final class BrowserModel {
         }
     }
 
+    // MARK: Page tools
+
+    /// Shows the Custom Style editor for the site in front.
+    var isEditingSiteStyle = false
+
+    /// Hide Distracting Items for the page in front.
+    func setHidingItems(_ on: Bool) {
+        selectedWebTab?.setHidingItems(on)
+    }
+
+    var hiddenItemCountForSelectedSite: Int { selectedSitePreferences.hiddenSelectors?.count ?? 0 }
+
+    /// Brings back everything hidden on this site.
+    func showHiddenItems() {
+        updateSitePreference { $0.hiddenSelectors = nil }
+        selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+        selectedWebTab?.webView.reload()
+    }
+
+    /// The site's own style sheet (··· > Custom Style).
+    var customCSSForSelectedSite: String { selectedSitePreferences.customCSS ?? "" }
+
+    func setCustomCSSForSelectedSite(_ css: String) {
+        updateSitePreference { $0.customCSS = css }
+        selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
+    }
+
     func copySelectedLink() {
         guard let url = selectedTab?.url else { return }
-        UIPasteboard.general.url = url
+        UIPasteboard.general.url = shareable(url)
         showToast("Link copied")
     }
 
@@ -1273,6 +1316,14 @@ final class BrowserModel {
         let store = stateStore
         Self.saveQueue.sync { try? store.saveSession(snapshot) }
     }
+
+    /// Encrypted DNS (Settings > Privacy and blocking > Secure DNS).
+    @ObservationIgnored let secureDNS = SecureDNS()
+
+    /// Trackers blocked per day (normal tabs only), for Settings > Privacy Report.
+    private(set) var privacyReport = PrivacyReport()
+    @ObservationIgnored private var privacyReportLoaded = false
+    @ObservationIgnored private var privacyReportSave: Task<Void, Never>?
 }
 
 // MARK: - WebTabHost
@@ -1282,6 +1333,22 @@ extension BrowserModel: WebTabHost {
 
     func sitePreferences(for url: URL?) -> SitePreferences {
         sitePreferences.preferences(for: url)
+    }
+
+    func webTab(_ tab: WebTab, hidItem selector: String, on url: URL) {
+        sitePreferences.update(for: url) { prefs in
+            var hidden = prefs.hiddenSelectors ?? []
+            if !hidden.contains(selector) { hidden.append(selector) }
+            prefs.hiddenSelectors = hidden
+        }
+        if tab.mode == .normal { try? stateStore.save(sitePreferences, to: "site-preferences.json") }
+        // Later loads hide it from the first frame.
+        tab.refreshPageScripts()
+    }
+
+    func webTab(_ tab: WebTab, copiedHighlightLink url: URL) {
+        UIPasteboard.general.url = url
+        showToast("Link to highlight copied")
     }
 
     func scriptletSource(for url: URL?) -> String? {
@@ -1339,7 +1406,7 @@ extension BrowserModel: WebTabHost {
             scheduleSave()
             showToast(webTab.mode == .private ? "Opened in new Private tab" : "Opened in new tab")
         case .copy:
-            UIPasteboard.general.url = url
+            UIPasteboard.general.url = shareable(url)
             showToast("Link copied")
         }
     }
@@ -1411,6 +1478,31 @@ extension BrowserModel: WebTabHost {
         }
     }
 
+    // MARK: Privacy Report
+
+    func loadPrivacyReport() {
+        guard !privacyReportLoaded else { return }
+        privacyReportLoaded = true
+        privacyReport = stateStore.load(PrivacyReport.self, from: "privacy-report.json") ?? PrivacyReport()
+    }
+
+    fileprivate func recordBlocked(_ trackers: [String]) {
+        loadPrivacyReport()
+        privacyReport.record(trackers: trackers)
+        privacyReportSave?.cancel()
+        privacyReportSave = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self else { return }
+            try? self.stateStore.save(self.privacyReport, to: "privacy-report.json")
+        }
+    }
+
+    func clearPrivacyReport() {
+        loadPrivacyReport()
+        privacyReport.clear()
+        try? stateStore.save(privacyReport, to: "privacy-report.json")
+    }
+
     func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
         guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
               let pageHost = pageURL.host else { return }
@@ -1423,10 +1515,14 @@ extension BrowserModel: WebTabHost {
         }
         let items = resources
         Task {
-            let blocked = await Task.detached(priority: .utility) {
-                items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.count
+            let blockedURLs = await Task.detached(priority: .utility) {
+                items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.map(\.0)
             }.value
-            if blocked > 0, webTab.url?.host == pageHost { webTab.blockedCount += blocked }
+            guard !blockedURLs.isEmpty else { return }
+            if webTab.url?.host == pageHost { webTab.blockedCount += blockedURLs.count }
+            if webTab.mode == .normal {
+                self.recordBlocked(blockedURLs.map { SiteKey.site(for: $0) ?? ($0.host ?? "unknown") })
+            }
         }
     }
 

@@ -8,18 +8,25 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     public var blockingEnabled: Bool?
     /// False turns JavaScript off for the site.
     public var javaScript: Bool?
+    /// The user's own CSS for the site, added to every page of it.
+    public var customCSS: String?
+    /// Page parts hidden with Hide Distracting Items (CSS selectors).
+    public var hiddenSelectors: [String]?
 
     public init(darkMode: Bool? = nil, desktopSite: Bool? = nil, zoom: Double? = nil, blockingEnabled: Bool? = nil,
-                javaScript: Bool? = nil) {
+                javaScript: Bool? = nil, customCSS: String? = nil, hiddenSelectors: [String]? = nil) {
         self.darkMode = darkMode
         self.desktopSite = desktopSite
         self.zoom = zoom
         self.blockingEnabled = blockingEnabled
         self.javaScript = javaScript
+        self.customCSS = customCSS
+        self.hiddenSelectors = hiddenSelectors
     }
 
     public var isEmpty: Bool {
         darkMode == nil && desktopSite == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
+            && customCSS == nil && hiddenSelectors == nil
     }
 }
 
@@ -57,7 +64,8 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
             let clamped = min(max(zoom, Self.zoomSteps.first!), Self.zoomSteps.last!)
             prefs.zoom = abs(clamped - 1.0) < 0.001 ? nil : clamped
         }
-        if prefs.darkMode == false { prefs.darkMode = nil }
+        if let css = prefs.customCSS, css.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prefs.customCSS = nil }
+        if prefs.hiddenSelectors?.isEmpty == true { prefs.hiddenSelectors = nil }
         if prefs.desktopSite == false { prefs.desktopSite = nil }
         if prefs.blockingEnabled == true { prefs.blockingEnabled = nil }
         if prefs.javaScript == true { prefs.javaScript = nil }

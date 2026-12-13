@@ -132,6 +132,7 @@ struct SpotBrowser: View {
                 pill
                 historyPopover
                 toastView
+                hidingBar
                 SpotShareSheet(size: size)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
@@ -926,11 +927,19 @@ struct SpotBrowser: View {
     private var suggestionRows: [SpotSuggestion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, mode == .search else { return [] }
-        var rows = [SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
-                                   url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18))]
+        var rows: [SpotSuggestion] = []
+        // A sum typed in the bar is worked out as you type.
+        if let value = Calculator.evaluate(needle) {
+            let answer = Calculator.format(value)
+            rows.append(SpotSuggestion(title: "= \(answer)", subtitle: "\(needle) · Tap to copy", url: nil,
+                                       symbol: "equal", color: Color(red: 1, green: 0.62, blue: 0.2).opacity(0.85),
+                                       answer: answer))
+        }
+        rows.append(SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
+                                   url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18)))
         var seen = Set<String>()
         func add(_ title: String, _ url: URL?) {
-            guard let url, rows.count < 4, seen.insert(url.absoluteString).inserted else { return }
+            guard let url, rows.count < 5, seen.insert(url.absoluteString).inserted else { return }
             guard title.localizedCaseInsensitiveContains(needle) || url.absoluteString.localizedCaseInsensitiveContains(needle) else { return }
             rows.append(SpotSuggestion(title: title.isEmpty ? AddressResolver.displayHost(for: url) : title,
                                        subtitle: AddressResolver.displayHost(for: url), url: url, symbol: "link",
@@ -956,7 +965,10 @@ struct SpotBrowser: View {
                 .padding(.bottom, 4)
             ForEach(rows) { row in
                 Button {
-                    if let url = row.url { go(url) } else { submit() }
+                    if let answer = row.answer {
+                        UIPasteboard.general.string = answer
+                        model.showToast("Copied \(answer)")
+                    } else if let url = row.url { go(url) } else { submit() }
                 } label: {
                     HStack(spacing: 12) {
                         SpotIconSquare(symbol: row.symbol, color: row.color)
@@ -1293,6 +1305,39 @@ struct SpotBrowser: View {
         }
     }
 
+    /// Hide Distracting Items: a hint and Done, over the bar, as in Safari.
+    @ViewBuilder private var hidingBar: some View {
+        if model.selectedWebTab?.isHidingItems == true {
+            HStack(spacing: 12) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("Tap an item to hide it")
+                    .font(.system(size: 15, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    withAnimation(Spot.motion) { model.setHidingItems(false) }
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 18)
+                        .frame(height: 38)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(SinkButtonStyle())
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
+            .frame(height: 54)
+            .spotDarkGlass(Capsule())
+            .padding(.horizontal, 14)
+            .frame(width: W)
+            .position(x: W / 2, y: H - insets.bottom - 34)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
     @ViewBuilder private var toastView: some View {
         if let toast = model.toast {
             Text(toast)
@@ -1315,6 +1360,8 @@ struct SpotSuggestion: Identifiable {
     let url: URL?
     let symbol: String
     let color: Color
+    /// A worked-out sum (address bar calculator), copied when tapped.
+    var answer: String? = nil
 }
 
 /// Where the bar's pieces sit, as in the mockup: round 48-point buttons
