@@ -283,4 +283,31 @@ enum PageTools {
       return 'text=' + enc(words.slice(0, 4).join(' ')) + ',' + enc(words.slice(-4).join(' '));
     })()
     """#
+
+    /// Every video the page plays or links to, best first left to Swift:
+    /// <video> and <source> addresses (with any quality label), og:video,
+    /// and stream playlists or video files the page has fetched. Videos
+    /// built in the page from pieces (blob: addresses) are only counted.
+    static let videoSources = #"""
+    (function() {
+      var out = [], blob = 0;
+      var add = function(u, label) {
+        if (!u) { return; }
+        if (u.indexOf('blob:') === 0 || u.indexOf('mediasource:') === 0) { blob++; return; }
+        try { u = new URL(u, location.href).href; } catch (e) { return; }
+        out.push({ u: u, l: label || '' });
+      };
+      document.querySelectorAll('video').forEach(function(v) {
+        add(v.currentSrc || v.src, v.videoHeight ? v.videoHeight + 'p' : '');
+        v.querySelectorAll('source').forEach(function(s) {
+          add(s.src, ['size', 'res', 'label', 'data-res', 'data-quality', 'title'].map(function(a) { return s.getAttribute(a); }).filter(Boolean).join(' '));
+        });
+      });
+      document.querySelectorAll('meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"]').forEach(function(m) { add(m.content, ''); });
+      performance.getEntriesByType('resource').forEach(function(e) {
+        if (/\.m3u8(\?|$)|\.(mp4|m4v|webm|mov)(\?|$)/i.test(e.name)) { add(e.name, ''); }
+      });
+      return JSON.stringify({ items: out, blob: blob, title: document.title || '' });
+    })()
+    """#
 }

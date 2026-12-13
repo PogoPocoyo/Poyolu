@@ -1045,6 +1045,96 @@ final class BrowserModel {
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
     }
 
+    /// Download Video (··· menu): saves the best video on the page. A
+    /// stream is saved at its highest quality; otherwise the tallest file.
+    func downloadVideo() {
+        guard let webTab = selectedWebTab, let pageURL = webTab.url else { return }
+        Task {
+            guard let json = try? await webTab.webView.evaluateJavaScript(PageTools.videoSources) as? String,
+                  let data = json.data(using: .utf8),
+                  let found = try? JSONDecoder().decode(FoundVideos.self, from: data) else {
+                showToast("No video found on this page")
+                return
+            }
+            let candidates = found.items.compactMap { item -> VideoSources.Candidate? in
+                guard let url = URL(string: item.u), let kind = VideoSources.kind(of: url) else { return nil }
+                return VideoSources.Candidate(url: url, kind: kind,
+                                              height: VideoSources.height(in: item.l) ?? VideoSources.height(in: url.lastPathComponent))
+            }
+            let title = found.title.isEmpty ? (pageURL.host ?? "Video") : found.title
+            let store = webTab.webView.configuration.websiteDataStore.httpCookieStore
+            let agent = (try? await webTab.webView.evaluateJavaScript("navigator.userAgent") as? String) ?? nil
+            var headers = ["Referer": pageURL.absoluteString]
+            if let agent { headers["User-Agent"] = agent }
+
+            // Streams first: find the master playlist (it lists every quality).
+            let streams = candidates.filter { $0.kind == .stream }
+            if !streams.isEmpty {
+                var chosen: (url: URL, bitrate: Int)?
+                var locked = false
+                for stream in streams.prefix(6) {
+                    let cookies = await Self.cookies(in: store, for: stream.url)
+                    guard let text = await Self.fetchText(stream.url, cookies: cookies, headers: headers) else { continue }
+                    if HLSPlaylist.isProtected(text) { locked = true; continue }
+                    if HLSPlaylist.isMaster(text) {
+                        let best = HLSPlaylist.best(HLSPlaylist.variants(in: text, base: stream.url))
+                        chosen = (stream.url, best?.bandwidth ?? 0)
+                        break
+                    }
+                    if chosen == nil { chosen = (stream.url, 0) }
+                }
+                if let chosen {
+                    let cookies = await Self.cookies(in: store, for: chosen.url)
+                    downloads.startStream(chosen.url, bitrate: chosen.bitrate, title: title, cookies: cookies,
+                                          headers: headers, mode: webTab.mode)
+                    showToast("Downloading video in the best quality…")
+                    return
+                }
+                if locked {
+                    showToast("This video is protected and can't be saved")
+                    return
+                }
+            }
+            guard let file = VideoSources.best(candidates.filter { $0.kind == .file }) else {
+                showToast(found.blob > 0 ? "This site streams its video in a way Poyolu can't save"
+                                         : "No video found on this page")
+                return
+            }
+            var request = URLRequest(url: file.url)
+            request.setValue(pageURL.absoluteString, forHTTPHeaderField: "Referer")
+            webTab.webView.startDownload(using: request) { [weak self] download in
+                guard let self else { return }
+                self.downloads.start(download, mode: webTab.mode)
+                self.showToast("Downloading video…")
+            }
+        }
+    }
+
+    private struct FoundVideos: Decodable {
+        struct Item: Decodable { let u: String; let l: String }
+        let items: [Item]
+        let blob: Int
+        let title: String
+    }
+
+    private static func cookies(in store: WKHTTPCookieStore, for url: URL) async -> [HTTPCookie] {
+        guard let host = url.host?.lowercased() else { return [] }
+        let all = await store.allCookies()
+        return all.filter { cookie in
+            let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return host == domain || host.hasSuffix("." + domain)
+        }
+    }
+
+    private static func fetchText(_ url: URL, cookies: [HTTPCookie], headers: [String: String]) async -> String? {
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        for (field, value) in HTTPCookie.requestHeaderFields(with: cookies) { request.setValue(value, forHTTPHeaderField: field) }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode ?? 200 < 400, data.count < 4_000_000 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     func copySelectedLink() {
         guard let url = selectedTab?.url else { return }
         UIPasteboard.general.url = shareable(url)

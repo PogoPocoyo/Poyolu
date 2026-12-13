@@ -360,6 +360,9 @@ struct SpotPageMenu: View {
             listRow("Hide Distracting Items", symbol: "eye.slash") { then { model.setHidingItems(true) } }
                 .disabled(webTab == nil)
             divider
+            listRow("Download Video", symbol: "arrow.down.circle") { then { model.downloadVideo() } }
+                .disabled(webTab == nil)
+            divider
             listRow("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
             divider
             listRow("New Private Tab", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }

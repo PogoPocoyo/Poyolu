@@ -57,6 +57,9 @@ struct SpotOverview: View, Equatable {
     @State private var menuTab: UUID?
     /// True while a lifted card is held; drops it however the touch ends.
     @GestureState private var holding = false
+    /// Safari-style swipe to close: the card being swiped sideways, and how far.
+    @State private var swipeID: UUID?
+    @State private var swipeX: CGFloat = 0
 
     /// The main screen redraws on every frame of a pinch; the grid only
     /// needs to when what it's given changes (the closures always point at
@@ -293,9 +296,13 @@ struct SpotOverview: View, Equatable {
         .shadow(color: .black.opacity(dragID == tab.id ? 0.45 : 0), radius: 24, y: 18)
         .offset(dragID == tab.id ? dragShift(tab.id) : .zero)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: dragID == tab.id)
+        // Swiped sideways, the card follows the finger and fades.
+        .offset(x: swipeID == tab.id ? swipeX : 0)
+        .opacity(swipeID == tab.id ? max(0, 1 - abs(swipeX) / (W * 0.8)) : 1)
         .contentShape(Rectangle())
         .onTapGesture { if let frame = cardFrames[tab.id] { open(tab.id, frame) } }
         .gesture(liftGesture(tab), including: hiddenCard == tab.id ? .none : .all)
+        .simultaneousGesture(swipeGesture(tab, width: width), including: hiddenCard == tab.id ? .none : .all)
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
@@ -681,6 +688,46 @@ struct SpotOverview: View, Equatable {
         .allowsHitTesting(searchShown)
         .accessibilityHidden(!searchShown)
         .animation(Spot.motion, value: searchShown)
+    }
+
+    // MARK: Swipe to close
+
+    /// Swipe a card left or right to close its tab, as in Safari: past
+    /// about half a card, or flicked, it flies off and the others close up;
+    /// otherwise it springs back.
+    private func swipeGesture(_ tab: TabRecord, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .onChanged { value in
+                guard dragID == nil, menuTab == nil else { return }
+                if swipeID != tab.id {
+                    // Only a mostly sideways drag; up and down still scrolls.
+                    guard swipeID == nil,
+                          abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
+                    swipeID = tab.id
+                }
+                swipeX = value.translation.width
+            }
+            .onEnded { value in
+                guard swipeID == tab.id else { return }
+                let flick = value.predictedEndTranslation.width
+                if abs(swipeX) > width * 0.45 || abs(flick) > width * 1.2 {
+                    let direction: CGFloat = (abs(flick) > abs(swipeX) ? flick : swipeX) < 0 ? -1 : 1
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.easeOut(duration: 0.2)) { swipeX = direction * W }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        closeTab(tab.id)
+                        // Reset once the card has gone, so it never flashes back.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            if swipeID == tab.id { swipeID = nil; swipeX = 0 }
+                        }
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        swipeX = 0
+                        swipeID = nil
+                    }
+                }
+            }
     }
 
     // MARK: Lift and reorder
