@@ -218,20 +218,39 @@ enum PageScripts {
 
     /// Finds the main article and returns a sanitised copy as JSON.
     static let readerExtraction = #"""
-    (() => {
-      const textLength = (el) => (el.innerText || '').trim().length;
-      const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], div, section'));
+    (() => { try {
+      const textLength = (el) => (el.innerText || el.textContent || '').trim().length;
+      // Readability-style: every paragraph gives its length to its parent
+      // and grandparent and half of it to the element above, so the box that holds most
+      // of the article's paragraphs wins, however deeply they are nested.
+      const noise = 'nav, footer, aside, header, form, [role="navigation"], [role="complementary"], [aria-hidden="true"]';
+      const scores = new Map();
+      for (const p of document.querySelectorAll('p, pre, blockquote, li')) {
+        if (p.closest(noise)) { continue; }
+        const n = textLength(p);
+        if (n < (p.tagName === 'LI' ? 80 : 25)) { continue; }
+        let el = p.parentElement, weight = 1;
+        for (let i = 0; el && el !== document.documentElement && i < 3; i++) {
+          scores.set(el, (scores.get(el) || 0) + n * weight);
+          el = el.parentElement;
+          if (i === 1) { weight = 0.5; }
+        }
+      }
       let best = null, bestScore = 0;
-      for (const el of candidates) {
-        const paragraphs = el.querySelectorAll(':scope > p, :scope > div > p, :scope > section > p');
-        let score = 0;
-        for (const p of paragraphs) { const n = textLength(p); if (n > 40) { score += n; } }
-        if (el.tagName === 'ARTICLE') { score *= 1.3; }
-        const name = ((el.className || '') + ' ' + (el.id || '')).toString().toLowerCase();
-        if (/comment|sidebar|footer|promo|related|share|nav|menu|ad-/.test(name)) { score *= 0.3; }
+      for (const [el, raw] of scores) {
+        let score = raw;
+        if (el.tagName === 'ARTICLE' || el.getAttribute('itemprop') === 'articleBody') { score *= 1.3; }
+        const name = ((el.getAttribute('class') || '') + ' ' + (el.id || '')).toLowerCase();
+        if (/comment|sidebar|footer|promo|related|share|nav|menu|ad-|cookie|newsletter/.test(name)) { score *= 0.3; }
+        if (/article|content|post|story|entry|body|text/.test(name)) { score *= 1.15; }
         if (score > bestScore) { best = el; bestScore = score; }
       }
-      if (!best || bestScore < 400) { return JSON.stringify({ title: document.title, html: '', text: '' }); }
+      if (!best || bestScore < 250) {
+        const article = document.querySelector('article, [itemprop="articleBody"], main');
+        if (article && textLength(article) > 500) { best = article; } else {
+          return JSON.stringify({ title: document.title || '', html: '', text: '' });
+        }
+      }
       const allowed = new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','PRE','CODE','EM','STRONG','B','I','A','IMG','FIGURE','FIGCAPTION','BR','HR','TABLE','THEAD','TBODY','TR','TD','TH','SUP','SUB']);
       const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','IFRAME','FORM','BUTTON','INPUT','SELECT','TEXTAREA','NAV','ASIDE','FOOTER','SVG']);
       const copy = (node, out) => {
@@ -267,7 +286,7 @@ enum PageScripts {
         html: container.innerHTML,
         text: container.innerText || container.textContent || ''
       });
-    })()
+    } catch (e) { return JSON.stringify({ title: document.title || '', html: '', text: '' }); } })()
     """#
 
     /// Builds the scriptlet bundle for a page from the invocations that apply to it.
