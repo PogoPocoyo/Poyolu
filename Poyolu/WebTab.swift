@@ -127,6 +127,7 @@ final class WebTab: NSObject, Identifiable {
             configuration.websiteDataStore = .default()
         }
         configuration.allowsInlineMediaPlayback = true
+        configuration.allowsPictureInPictureMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
         // Pages can't open windows on their own; only user taps reach
         // createWebViewWith, which opens a new tab.
@@ -381,6 +382,13 @@ final class WebTab: NSObject, Identifiable {
         guard contentProcessEnded else { return }
         contentProcessEnded = false
         if webView.url != nil { webView.reload() } else if let url { load(url) }
+    }
+
+    /// Picture in Picture for this page's video (see PageScripts). Script
+    /// run by the app counts as a tap for WebKit, which PiP needs.
+    @discardableResult
+    func pictureInPicture(_ action: String) async -> String {
+        (try? await webView.evaluateJavaScript(PageScripts.pictureInPicture(action)) as? String) ?? "none"
     }
 
     func extractReaderArticle() async -> ReaderArticle? {

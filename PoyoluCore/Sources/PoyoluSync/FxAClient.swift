@@ -181,7 +181,11 @@ public struct FxASignInAttempt: Sendable, Identifiable {
     public func authorizationURL(config: FxAConfig, email: String? = nil) -> URL {
         let jwk = P256Coding.jwk(keyPair.publicKey)
         let jwkData = (try? JSONSerialization.data(withJSONObject: jwk, options: [.sortedKeys])) ?? Data()
-        var components = URLComponents(url: config.contentURL.appendingPathComponent("authorization"), resolvingAgainstBaseURL: false)!
+        // "oauth", as Firefox desktop opens it (FxAccountsConfig
+        // promiseOAuthURI). The older "authorization" route fills in the
+        // client's registered redirect_uri, the WebChannel URN, which the
+        // accounts site's own check then refuses ("IsFxaRedirectUri").
+        var components = URLComponents(url: config.contentURL.appendingPathComponent("oauth"), resolvingAgainstBaseURL: false)!
         var items = [
             URLQueryItem(name: "client_id", value: config.clientID),
             URLQueryItem(name: "scope", value: "profile \(FxAConfig.oldSyncScope)"),

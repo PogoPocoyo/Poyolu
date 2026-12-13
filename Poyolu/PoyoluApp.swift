@@ -1,3 +1,4 @@
+import AVFoundation
 import PoyoluCore
 import PoyoluSync
 import SwiftUI
@@ -14,6 +15,9 @@ struct PoyoluApp: App {
         CrashReporter.shared.start()
         // Compile the drifting background's shaders while the rest starts up.
         DriftGPU.prewarm()
+        // Page video and audio play like a media app: through the silent
+        // switch, on in the background and in Picture in Picture.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         let sync = SyncModel()
         _sync = State(initialValue: sync)
         _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
@@ -57,13 +61,17 @@ struct PoyoluApp: App {
                     await sync.receiveTabs()
                     await sync.refreshIfStale()
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase) { old, phase in
+                    let previousPhase = old
                     switch phase {
                     case .background:
                         model.appDidEnterBackground()
                         passwords.lock()
-                    case .inactive: model.saveNow()
+                    case .inactive:
+                        model.saveNow()
+                        if previousPhase == .active { model.appWillResignActive() }
                     case .active:
+                        model.appDidBecomeActive()
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()
                         Task {

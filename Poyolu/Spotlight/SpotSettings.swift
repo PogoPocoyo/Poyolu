@@ -374,6 +374,9 @@ private struct WebsitesPane: View {
                 SpotToggleRow(title: "HTTPS-only mode",
                               subtitle: "Use secure connections, and ask before an insecure site",
                               isOn: model.httpsOnly) { on in model.httpsOnly = on }
+                SpotToggleRow(title: "Picture in Picture on leaving",
+                              subtitle: "A playing video keeps going in a small window when you leave Poyolu",
+                              isOn: model.autoPictureInPicture) { on in model.autoPictureInPicture = on }
             }
             Text("Turn Dark Page off (or on) for one site from This Site in a page's ··· menu.")
                 .font(.system(size: 13))

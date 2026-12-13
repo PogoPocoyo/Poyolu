@@ -33,6 +33,12 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Videos keep playing in Picture in Picture (and audio in the
+	     background) after leaving Poyolu, as in Safari. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<!-- Browsers offered in Open in Another Browser. -->
 	<key>LSApplicationQueriesSchemes</key>
 	<array>

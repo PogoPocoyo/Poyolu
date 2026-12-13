@@ -298,6 +298,42 @@ final class BrowserModel {
         didSet { UserDefaults.standard.set(httpsOnly, forKey: "poyolu.httpsOnly") }
     }
 
+    /// A playing video goes into Picture in Picture when leaving the app.
+    var autoPictureInPicture: Bool = UserDefaults.standard.object(forKey: "poyolu.autoPiP") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoPictureInPicture, forKey: "poyolu.autoPiP") }
+    }
+    @ObservationIgnored private var autoPiPTab: WebTab?
+    @ObservationIgnored private var leftApp = false
+
+    /// The ··· menu's Picture in Picture: the page's video in or out.
+    func togglePictureInPicture() {
+        guard let webTab = selectedWebTab else { return }
+        Task {
+            if await webTab.pictureInPicture("toggle") == "none" { showToast("No video to play in Picture in Picture") }
+        }
+    }
+
+    /// The app is about to leave the screen (home swipe, app switcher, or
+    /// Control Center): a playing video goes into Picture in Picture, as
+    /// Safari does. Private tabs only by hand.
+    func appWillResignActive() {
+        leftApp = false
+        guard autoPictureInPicture, let webTab = selectedWebTab, selectedMode == .normal,
+              !isShowingTabSwitcher else { return }
+        Task {
+            if await webTab.pictureInPicture("enter") == "pip" { autoPiPTab = webTab }
+        }
+    }
+
+    /// Back without having left (Control Center, a notification): undo
+    /// the automatic Picture in Picture. After really leaving, the video
+    /// stays in its window until it's tapped back.
+    func appDidBecomeActive() {
+        defer { autoPiPTab = nil; leftApp = false }
+        guard let webTab = autoPiPTab, !leftApp else { return }
+        Task { await webTab.pictureInPicture("exit") }
+    }
+
     /// HTTPS-only couldn't reach a site securely: asks before the insecure page.
     struct InsecurePrompt: Identifiable {
         let id = UUID()
@@ -1150,6 +1186,7 @@ final class BrowserModel {
 
     /// Locks Private tabs (if enabled) when Poyolu goes to the background.
     func appDidEnterBackground() {
+        leftApp = true
         saveNow()
         // Don't lose the last second of history if iOS ends Poyolu in the background.
         if historySaveTask != nil { saveHistoryNow() }

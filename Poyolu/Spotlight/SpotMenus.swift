@@ -347,6 +347,9 @@ struct SpotPageMenu: View {
                     symbol: webTab?.isLoading == true ? "xmark" : "arrow.clockwise") { then { model.reloadOrStop() } }
                 .disabled(webTab == nil)
             divider
+            listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
+                .disabled(webTab == nil)
+            divider
             listRow("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
             divider
             listRow("New Private Tab", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }

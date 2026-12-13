@@ -43,6 +43,7 @@ final class FxAClientTests: XCTestCase {
         let items = Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!
             .queryItems!.map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(url.host, "accounts.firefox.com")
+        XCTAssertEqual(url.path, "/oauth")
         XCTAssertEqual(items["client_id"], FxAConfig.defaultClientID)
         XCTAssertEqual(items["code_challenge"], attempt.pkce.challenge)
         XCTAssertEqual(items["state"], attempt.state)

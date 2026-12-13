@@ -109,6 +109,38 @@ enum PageScripts {
     })();
     """#
 
+    /// Picture in Picture for the page's video: the one playing, else the
+    /// largest one on screen. "enter" (auto, on leaving the app) only
+    /// takes a playing video; "toggle" (the menu) also leaves PiP.
+    /// Returns "pip", "inline" or "none".
+    static func pictureInPicture(_ action: String) -> String {
+        """
+        (() => {
+          const action = '\(action)';
+          const videos = Array.from(document.querySelectorAll('video'));
+          for (const frame of document.querySelectorAll('iframe')) {
+            try { videos.push(...frame.contentDocument.querySelectorAll('video')); } catch (e) {}
+          }
+          const inPiP = videos.find(v => v.webkitPresentationMode === 'picture-in-picture');
+          if (inPiP) {
+            if (action === 'toggle' || action === 'exit') { inPiP.webkitSetPresentationMode('inline'); return 'inline'; }
+            return 'pip';
+          }
+          if (action === 'exit') return 'none';
+          const area = v => { const r = v.getBoundingClientRect(); return Math.max(0, r.width) * Math.max(0, r.height); };
+          const usable = videos.filter(v => v.readyState >= 2 && !v.disablePictureInPicture
+            && v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture'));
+          const playing = usable.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
+          let video = playing[0];
+          if (!video && action === 'toggle') video = usable.sort((a, b) => area(b) - area(a))[0];
+          if (!video) return 'none';
+          video.webkitSetPresentationMode('picture-in-picture');
+          if (video.paused && action === 'toggle') video.play().catch(() => {});
+          return 'pip';
+        })();
+        """
+    }
+
     static let secondsSinceInteraction = #"""
     (() => { const t = window.__poyoluLastInteraction || 0; return t ? (Date.now() - t) / 1000 : -1; })()
     """#
