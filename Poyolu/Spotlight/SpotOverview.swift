@@ -55,8 +55,6 @@ struct SpotOverview: View, Equatable {
     /// The group being named was just made (the alert says New, not Rename).
     @State private var renamingNew = false
     @State private var menuTab: UUID?
-    /// True while a lifted card is held; drops it however the touch ends.
-    @GestureState private var holding = false
     /// Safari-style swipe to close: the card being swiped sideways, and how far.
     @State private var swipeID: UUID?
     @State private var swipeX: CGFloat = 0
@@ -131,7 +129,6 @@ struct SpotOverview: View, Equatable {
             bottomBar
         }
         .frame(width: W, height: H)
-        .onChange(of: holding) { _, held in if !held, dragID != nil { drop() } }
         .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.words)
@@ -302,7 +299,7 @@ struct SpotOverview: View, Equatable {
         .contentShape(Rectangle())
         .onTapGesture { if let frame = cardFrames[tab.id] { open(tab.id, frame) } }
         .gesture(liftGesture(tab), including: hiddenCard == tab.id ? .none : .all)
-        .simultaneousGesture(swipeGesture(tab, width: width), including: hiddenCard == tab.id ? .none : .all)
+        .gesture(swipeGesture(tab, width: width), including: hiddenCard == tab.id ? .none : .all)
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
@@ -695,62 +692,52 @@ struct SpotOverview: View, Equatable {
     /// Swipe a card left or right to close its tab, as in Safari: past
     /// about half a card, or flicked, it flies off and the others close up;
     /// otherwise it springs back.
-    private func swipeGesture(_ tab: TabRecord, width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .local)
-            .onChanged { value in
-                guard dragID == nil, menuTab == nil else { return }
-                if swipeID != tab.id {
-                    // Only a mostly sideways drag; up and down still scrolls.
-                    guard swipeID == nil,
-                          abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
-                    swipeID = tab.id
-                }
-                swipeX = value.translation.width
-            }
-            .onEnded { value in
-                guard swipeID == tab.id else { return }
-                let flick = value.predictedEndTranslation.width
-                if abs(swipeX) > width * 0.45 || abs(flick) > width * 1.2 {
-                    let direction: CGFloat = (abs(flick) > abs(swipeX) ? flick : swipeX) < 0 ? -1 : 1
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.easeOut(duration: 0.2)) { swipeX = direction * W }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                        closeTab(tab.id)
-                        // Reset once the card has gone, so it never flashes back.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            if swipeID == tab.id { swipeID = nil; swipeX = 0 }
-                        }
-                    }
-                } else {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        swipeX = 0
-                        swipeID = nil
+    private func swipeGesture(_ tab: TabRecord, width: CGFloat) -> CardSwipeGesture {
+        CardSwipeGesture { dx in
+            guard dragID == nil, menuTab == nil, swipeID == nil || swipeID == tab.id else { return }
+            swipeID = tab.id
+            swipeX = dx
+        } ended: { dx, velocity in
+            guard swipeID == tab.id else { return }
+            let flick = dx + velocity * 0.2
+            if abs(dx) > width * 0.45 || (abs(flick) > width * 1.2 && abs(velocity) > 500) {
+                let direction: CGFloat = (abs(flick) > abs(dx) ? flick : dx) < 0 ? -1 : 1
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeOut(duration: 0.2)) { swipeX = direction * W }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    closeTab(tab.id)
+                    // Reset once the card has gone, so it never flashes back.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        if swipeID == tab.id { swipeID = nil; swipeX = 0 }
                     }
                 }
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    swipeX = 0
+                    swipeID = nil
+                }
             }
+        }
     }
 
     // MARK: Lift and reorder
 
-    private func liftGesture(_ tab: TabRecord) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.32)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("spot")))
-            .updating($holding) { value, state, _ in
-                if case .second(true, _) = value { state = true }
-            }
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if dragID == nil { lift(tab) }
-                guard let drag, dragID == tab.id else { return }
-                if dragStart == nil {
-                    let slot = dragSlot
-                    dragStart = drag.startLocation
-                    dragGrab = CGSize(width: drag.startLocation.x - slot.minX, height: drag.startLocation.y - slot.minY)
-                }
-                dragPoint = drag.location
-                reorder(at: drag.location)
-            }
-            .onEnded { _ in drop() }
+    private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
+        CardLiftGesture { point in
+            guard swipeID == nil else { return }
+            if dragID == nil { lift(tab) }
+            guard dragID == tab.id else { return }
+            let slot = dragSlot
+            dragStart = point
+            dragGrab = CGSize(width: point.x - slot.minX, height: point.y - slot.minY)
+            dragPoint = point
+        } moved: { point in
+            guard dragID == tab.id else { return }
+            dragPoint = point
+            reorder(at: point)
+        } ended: {
+            if dragID == tab.id { drop() }
+        }
     }
 
     private func lift(_ tab: TabRecord) {
