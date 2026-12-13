@@ -298,8 +298,8 @@ struct SpotOverview: View, Equatable {
         .opacity(swipeID == tab.id ? max(0, 1 - abs(swipeX) / (W * 0.8)) : 1)
         .contentShape(Rectangle())
         .onTapGesture { if let frame = cardFrames[tab.id] { open(tab.id, frame) } }
-        .gesture(liftGesture(tab), including: hiddenCard == tab.id ? .none : .all)
-        .gesture(swipeGesture(tab, width: width), including: hiddenCard == tab.id ? .none : .all)
+        .gesture(liftGesture(tab))
+        .gesture(swipeGesture(tab, width: width))
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
@@ -694,7 +694,8 @@ struct SpotOverview: View, Equatable {
     /// otherwise it springs back.
     private func swipeGesture(_ tab: TabRecord, width: CGFloat) -> CardSwipeGesture {
         CardSwipeGesture { dx in
-            guard dragID == nil, menuTab == nil, swipeID == nil || swipeID == tab.id else { return }
+            guard dragID == nil, menuTab == nil, hiddenCard != tab.id,
+                  swipeID == nil || swipeID == tab.id else { return }
             swipeID = tab.id
             swipeX = dx
         } ended: { dx, velocity in
@@ -724,7 +725,8 @@ struct SpotOverview: View, Equatable {
 
     private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
         CardLiftGesture { point in
-            guard swipeID == nil else { return }
+            // Not while this tab's page is still landing in its card.
+            guard swipeID == nil, hiddenCard != tab.id else { return }
             if dragID == nil { lift(tab) }
             guard dragID == tab.id else { return }
             let slot = dragSlot
