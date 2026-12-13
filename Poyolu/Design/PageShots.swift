@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import ImageIO
 import Observation
 import PoyoluCore
 import SwiftUI
@@ -73,9 +74,63 @@ final class PageShots {
     func image(for page: URL?) -> UIImage? {
         guard isEnabled, let page, let name = files[Self.key(for: page)] else { return nil }
         if let cached = cache.object(forKey: name as NSString) { return cached }
-        guard let image = UIImage(contentsOfFile: folder.appendingPathComponent(name).path) else { return nil }
+        guard let image = Self.load(folder.appendingPathComponent(name)) else { return nil }
         cache.setObject(image, forKey: name as NSString)
         return image
+    }
+
+    /// The longest side, in pixels, a saved picture is kept at. The cards
+    /// that show these are at most about 200 points wide (600 pixels), so
+    /// this is still sharper than the screen. Full-size snapshots were
+    /// 1800 pixels wide: about 28 MB each once decoded, which made the tab
+    /// grid stutter as it decoded them and used hundreds of MB.
+    nonisolated static let maxPixelSize = 1400
+
+    /// Reads a saved picture already decoded (and scaled down, for pictures
+    /// saved full size by earlier builds), so drawing it doesn't decode a
+    /// JPEG on the main thread.
+    nonisolated static func load(_ url: URL) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    /// Scales a fresh snapshot down to `maxPixelSize`.
+    nonisolated static func shrink(_ image: UIImage) -> UIImage {
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let longest = max(pixels.width, pixels.height)
+        guard longest > CGFloat(maxPixelSize) else { return image }
+        let factor = CGFloat(maxPixelSize) / longest
+        let target = CGSize(width: (pixels.width * factor).rounded(), height: (pixels.height * factor).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+    }
+
+    /// Loads the pictures of pages about to be shown (the open tabs) in the
+    /// background, so the tab grid finds them ready.
+    func prefetch(_ pages: [URL]) {
+        guard isEnabled else { return }
+        let wanted = pages.compactMap { page -> (String, URL)? in
+            guard let name = files[Self.key(for: page)], cache.object(forKey: name as NSString) == nil else { return nil }
+            return (name, folder.appendingPathComponent(name))
+        }
+        guard !wanted.isEmpty else { return }
+        let cache = cache
+        Task.detached(priority: .utility) {
+            for (name, url) in wanted.prefix(40) where cache.object(forKey: name as NSString) == nil {
+                if let image = PageShots.load(url) { cache.setObject(image, forKey: name as NSString) }
+            }
+        }
     }
 
     /// Saves a snapshot of a page (replacing an older one).
@@ -84,9 +139,11 @@ final class PageShots {
         let key = Self.key(for: page)
         let name = Self.fileName(for: key)
         let destination = folder.appendingPathComponent(name)
-        cache.setObject(image, forKey: name as NSString)
+        let cache = cache
         Task.detached(priority: .utility) {
-            let saved = image.jpegData(compressionQuality: 0.78).map { (try? $0.write(to: destination, options: .atomic)) != nil } ?? false
+            let small = PageShots.shrink(image)
+            cache.setObject(small, forKey: name as NSString)
+            let saved = small.jpegData(compressionQuality: 0.78).map { (try? $0.write(to: destination, options: .atomic)) != nil } ?? false
             await MainActor.run {
                 PageShots.shared.finish(key: key, name: name, saved: saved)
             }

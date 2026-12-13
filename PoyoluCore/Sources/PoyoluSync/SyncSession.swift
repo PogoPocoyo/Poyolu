@@ -76,3 +76,80 @@ public actor SyncSession {
         keys = nil
     }
 }
+
+// MARK: - Two-way sync (bookmarks and Zen Essentials)
+
+/// The server's bookmarks tree and the collection's time, for a merge.
+public struct BookmarksFetch: Sendable {
+    public var nodes: [String: BookmarkNode]
+    public var modified: Double
+}
+
+/// Zen's Essentials, its layout record (JSON) and the collection's time.
+public struct EssentialsFetch: Sendable {
+    public var essentials: [ZenEssential]
+    public var layout: String?
+    public var modified: Double
+}
+
+extension SyncSession {
+    /// Collection time first, then the records: if anything changes in
+    /// between, the later write is refused (412) rather than overwriting it.
+    private func fetchDecrypted(_ collection: String) async throws -> (objects: [[String: Any]], modified: Double) {
+        let storage = try await storage()
+        let keys = try await collectionKeys()
+        let modified = try await storage.collectionTimestamps()[collection] ?? 0
+        let objects = decryptRecords(try await storage.fetchCollection(collection), keys: keys.keys(for: collection)).map(\.object)
+        return (objects, modified)
+    }
+
+    public func fetchBookmarks() async throws -> BookmarksFetch {
+        let fetched = try await fetchDecrypted("bookmarks")
+        return BookmarksFetch(nodes: BookmarkNode.parse(fetched.objects), modified: fetched.modified)
+    }
+
+    public func fetchEssentials() async throws -> EssentialsFetch {
+        let fetched = try await fetchDecrypted("spaces")
+        let parsed = ZenEssential.parse(fetched.objects)
+        let layout = parsed.layout.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
+            .map { String(decoding: $0, as: UTF8.self) }
+        return EssentialsFetch(essentials: parsed.essentials, layout: layout, modified: fetched.modified)
+    }
+
+    /// Uploads a bookmarks merge. Returns the collection's new time.
+    public func writeBookmarks(_ result: BookmarkMergeResult, since modified: Double) async throws -> Double {
+        try await write("bookmarks", BookmarkNode.records(for: result), since: modified)
+    }
+
+    /// Uploads Essentials changes: tab records, tombstones and the layout.
+    public func writeEssentials(_ result: EssentialsMergeResult, layout: String?, since modified: Double) async throws -> Double {
+        guard !result.upload.isEmpty || !result.removeThere.isEmpty else { return modified }
+        let current = layout.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        var records = result.upload.map { $0.cleartext() }
+        records += result.removeThere.map { ["id": $0, "deleted": true] }
+        records.append(ZenEssential.layout(current, adding: result.upload.map(\.id), removing: Set(result.removeThere)))
+        return try await write("spaces", records, since: modified)
+    }
+
+    /// Encrypts and posts records, at most 100 a request (the server's
+    /// limit). Each request is refused if anything else wrote to the
+    /// collection since, so a change made in Zen meanwhile is never lost;
+    /// the time is chained from Poyolu's own previous request.
+    private func write(_ collection: String, _ records: [[String: Any]], since modified: Double) async throws -> Double {
+        guard !records.isEmpty else { return modified }
+        let storage = try await storage()
+        let keys = try await collectionKeys().keys(for: collection)
+        var encrypted: [(id: String, payload: EncryptedPayload)] = []
+        for record in records {
+            guard let id = record["id"] as? String else { continue }
+            let data = try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys])
+            encrypted.append((id, try EncryptedPayload.encrypt(data, with: keys)))
+        }
+        var since = modified
+        for start in stride(from: 0, to: encrypted.count, by: 100) {
+            let chunk = Array(encrypted[start..<min(start + 100, encrypted.count)])
+            since = max(since, try await storage.postRecords(collection, chunk, ifUnmodifiedSince: since > 0 ? since : nil))
+        }
+        return since
+    }
+}

@@ -141,69 +141,192 @@ public struct ParsedFilterList: Equatable, Sendable {
 
 /// Parses Adblock Plus / uBlock Origin style filter lists into the subset
 /// that iOS can apply: network rules, element hiding and a set of scriptlets.
+///
+/// Lists add up to ~150,000 lines, so the parser works on UTF-8 bytes
+/// rather than Characters: filter syntax is ASCII, and the few lines with
+/// other text take the general path. That's several times faster than
+/// Character and Foundation string searches, which matters because the
+/// lists are parsed again whenever they update.
 public enum FilterParser {
     public static func parse(_ text: String) -> ParsedFilterList {
         var result = ParsedFilterList()
-        text.enumerateLines { rawLine, _ in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("[") { return }
-            if line.hasPrefix("!") {
+        forEachLine(of: text) { rawLine in
+            let line = trimmedWhitespace(rawLine)
+            let bytes = Array(line.utf8)
+            guard let first = bytes.first, first != UInt8(ascii: "[") else { return }
+            if first == UInt8(ascii: "!") {
                 if result.title == nil, line.lowercased().hasPrefix("! title:") {
                     result.title = String(line.dropFirst(8)).trimmingCharacters(in: .whitespaces)
                 }
                 return
             }
             // "#" alone starts a comment in hosts-style lists; "##"/"#@#" are cosmetic.
-            if line.hasPrefix("#") && !line.hasPrefix("##") && !line.hasPrefix("#@#") { return }
-            parseLine(line, into: &result)
+            if first == UInt8(ascii: "#"), !bytes.hasPrefix("##"), !bytes.hasPrefix("#@#") { return }
+            parseLine(line, bytes: bytes, into: &result)
         }
         return result
     }
 
     static func parseLine(_ line: String, into result: inout ParsedFilterList) {
-        if let range = line.range(of: "#@#+js(") ?? line.range(of: "##+js(") {
-            if let scriptlet = parseScriptlet(line, markerRange: range) {
+        parseLine(line, bytes: Array(line.utf8), into: &result)
+    }
+
+    static func parseLine(_ line: String, bytes: [UInt8], into result: inout ParsedFilterList) {
+        if let range = bytes.firstRange(of: "#@#+js(") ?? bytes.firstRange(of: "##+js(") {
+            if let scriptlet = parseScriptlet(line, markerRange: line.utf8Range(range)) {
                 result.scriptlets.append(scriptlet)
             } else {
                 result.unsupported += 1
             }
             return
         }
-        for marker in ["#?#", "#@?#", "#$#", "#@$#", "#%#", "#@%#", "$$", "$@$", "##^", "#@#^"] where line.contains(marker) {
+        for marker in unsupportedMarkers where bytes.firstRange(of: marker) != nil {
             result.unsupported += 1
             return
         }
-        if let range = line.range(of: "#@#") ?? line.range(of: "##") {
-            if let cosmetic = parseCosmetic(line, markerRange: range) {
+        if let range = bytes.firstRange(of: "#@#") ?? bytes.firstRange(of: "##") {
+            if let cosmetic = parseCosmetic(line, markerRange: line.utf8Range(range)) {
                 result.cosmetic.append(cosmetic)
             } else {
                 result.unsupported += 1
             }
             return
         }
-        if let network = parseNetwork(line) {
+        if let network = parseNetwork(line, bytes: bytes) {
             result.network.append(network)
         } else {
             result.unsupported += 1
         }
     }
 
+    static let unsupportedMarkers: [[UInt8]] = ["#?#", "#@?#", "#$#", "#@$#", "#%#", "#@%#", "$$", "$@$", "##^", "#@#^"]
+        .map { Array($0.utf8) }
+
+    // MARK: Lines and whitespace
+
+    /// Calls `body` with each line, split where NSString's line enumeration
+    /// splits: \n, \r, \r\n, U+0085, U+2028 and U+2029.
+    static func forEachLine(of text: String, _ body: (String) -> Void) {
+        var text = text
+        text.makeContiguousUTF8()
+        text.utf8.withContiguousStorageIfAvailable { buffer in
+            let count = buffer.count
+            var start = 0
+            var index = 0
+            while index < count {
+                let byte = buffer[index]
+                var breakLength = 0
+                switch byte {
+                case 0x0A: breakLength = 1
+                case 0x0D: breakLength = index + 1 < count && buffer[index + 1] == 0x0A ? 2 : 1
+                case 0xC2: if index + 1 < count, buffer[index + 1] == 0x85 { breakLength = 2 }
+                case 0xE2:
+                    if index + 2 < count, buffer[index + 1] == 0x80, buffer[index + 2] == 0xA8 || buffer[index + 2] == 0xA9 {
+                        breakLength = 3
+                    }
+                default: break
+                }
+                if breakLength > 0 {
+                    if index > start { body(String(decoding: UnsafeBufferPointer(rebasing: buffer[start..<index]), as: UTF8.self)) }
+                    index += breakLength
+                    start = index
+                } else {
+                    index += 1
+                }
+            }
+            if count > start { body(String(decoding: UnsafeBufferPointer(rebasing: buffer[start..<count]), as: UTF8.self)) }
+        }
+    }
+
+    /// `trimmingCharacters(in: .whitespaces)`, without Foundation for the
+    /// usual case of ASCII ends.
+    static func trimmedWhitespace(_ text: String) -> String {
+        trimmedWhitespace(text[...])
+    }
+
+    static func trimmedWhitespace(_ text: Substring) -> String {
+        let utf8 = text.utf8
+        guard let first = utf8.first, let last = utf8.last else { return "" }
+        if first < 0x80, last < 0x80 {
+            var start = utf8.startIndex
+            var end = utf8.endIndex
+            while start < end, utf8[start] == 0x20 || utf8[start] == 0x09 { start = utf8.index(after: start) }
+            while end > start {
+                let before = utf8.index(before: end)
+                guard utf8[before] == 0x20 || utf8[before] == 0x09 else { break }
+                end = before
+            }
+            // A non-ASCII byte now at either end could be other whitespace.
+            if start == end { return "" }
+            if utf8[start] < 0x80, utf8[utf8.index(before: end)] < 0x80 {
+                if start == utf8.startIndex && end == utf8.endIndex { return String(text) }
+                return String(decoding: Array(utf8[start..<end]), as: UTF8.self)
+            }
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
     // MARK: Domains
 
     static func splitDomains(_ text: Substring, separator: Character) -> (include: [String], exclude: [String])? {
+        let bytes = Array(text.utf8)
+        guard let separatorByte = separator.asciiValue, bytes.allSatisfy({ $0 < 0x80 }) else {
+            return splitDomainsSlowly(text, separator: separator)
+        }
+        var include: [String] = []
+        var exclude: [String] = []
+        for part in bytes.split(separator: separatorByte) {
+            var start = part.startIndex
+            var end = part.endIndex
+            while start < end, part[start] == 0x20 || part[start] == 0x09 { start += 1 }
+            while end > start, part[end - 1] == 0x20 || part[end - 1] == 0x09 { end -= 1 }
+            let negated = start < end && part[start] == UInt8(ascii: "~")
+            if negated { start += 1 }
+            // Entity ("google.*") and regex domains can't be expressed in WebKit.
+            guard start < end else { return nil }
+            var domain = [UInt8]()
+            domain.reserveCapacity(end - start)
+            for byte in part[start..<end] {
+                let lower = asciiLowercased(byte)
+                guard isHostByte(lower) else { return nil }
+                domain.append(lower)
+            }
+            let string = String(decoding: domain, as: UTF8.self)
+            if negated { exclude.append(string) } else { include.append(string) }
+        }
+        return (include, exclude)
+    }
+
+    /// The general path, for domain lists with non-ASCII text.
+    static func splitDomainsSlowly(_ text: Substring, separator: Character) -> (include: [String], exclude: [String])? {
         var include: [String] = []
         var exclude: [String] = []
         for part in text.split(separator: separator) {
             var domain = part.trimmingCharacters(in: .whitespaces).lowercased()
             let negated = domain.hasPrefix("~")
             if negated { domain.removeFirst() }
-            // Entity ("google.*") and regex domains can't be expressed in WebKit.
             guard !domain.isEmpty, !domain.contains("*"), !domain.hasPrefix("/"),
                   domain.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
             else { return nil }
             if negated { exclude.append(domain) } else { include.append(domain) }
         }
         return (include, exclude)
+    }
+
+    @inline(__always)
+    static func asciiLowercased(_ byte: UInt8) -> UInt8 {
+        byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte
+    }
+
+    /// a-z, 0-9, "." and "-" (lowercase letters only).
+    @inline(__always)
+    static func isHostByte(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A) || (byte >= 0x30 && byte <= 0x39) || byte == 0x2E || byte == 0x2D
+    }
+
+    @inline(__always)
+    static func isAlphanumeric(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x30 && byte <= 0x39)
     }
 
     // MARK: Cosmetic
@@ -214,10 +337,11 @@ public enum FilterParser {
         ":remove-attr(", ":remove-class(", ":style(", ":spath(", ":if(", ":if-not(", ":nth-ancestor(",
         ":contains(", ":shadow-root",
     ]
+    static let unsupportedSelectorBytes: [[UInt8]] = unsupportedSelectorParts.map { Array($0.utf8) }
 
     static func parseCosmetic(_ line: String, markerRange: Range<String.Index>) -> CosmeticFilter? {
         let isException = line[markerRange] == "#@#"
-        let selector = String(line[markerRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+        let selector = trimmedWhitespace(line[markerRange.upperBound...])
         guard isPlausibleSelector(selector),
               let domains = splitDomains(line[..<markerRange.lowerBound], separator: ",")
         else { return nil }
@@ -227,23 +351,35 @@ public enum FilterParser {
 
     /// Rejects selectors that WebKit's content-blocker compiler could choke on.
     static func isPlausibleSelector(_ selector: String) -> Bool {
-        guard !selector.isEmpty, selector.count <= 1000, selector.allSatisfy(\.isASCII) else { return false }
-        if selector.contains("{") || selector.contains("}") || selector.hasPrefix("+js") { return false }
-        let lower = selector.lowercased()
-        if unsupportedSelectorParts.contains(where: { lower.contains($0) }) { return false }
+        let bytes = Array(selector.utf8)
+        guard !bytes.isEmpty, bytes.count <= 1000, bytes.allSatisfy({ $0 < 0x80 }) else { return false }
+        if bytes.contains(UInt8(ascii: "{")) || bytes.contains(UInt8(ascii: "}")) || bytes.hasPrefix("+js") { return false }
+        // Every unsupported part starts with ":".
+        var index = 0
+        while let colon = bytes[index...].firstIndex(of: UInt8(ascii: ":")) {
+            for part in unsupportedSelectorBytes where colon + part.count <= bytes.count {
+                var matches = true
+                for offset in 1..<part.count where asciiLowercased(bytes[colon + offset]) != part[offset] {
+                    matches = false
+                    break
+                }
+                if matches { return false }
+            }
+            index = colon + 1
+        }
         var parens = 0, brackets = 0
-        var quote: Character?
-        for character in selector {
+        var quote: UInt8?
+        for byte in bytes {
             if let open = quote {
-                if character == open { quote = nil }
+                if byte == open { quote = nil }
                 continue
             }
-            switch character {
-            case "\"", "'": quote = character
-            case "(": parens += 1
-            case ")": parens -= 1
-            case "[": brackets += 1
-            case "]": brackets -= 1
+            switch byte {
+            case UInt8(ascii: "\""), UInt8(ascii: "'"): quote = byte
+            case UInt8(ascii: "("): parens += 1
+            case UInt8(ascii: ")"): parens -= 1
+            case UInt8(ascii: "["): brackets += 1
+            case UInt8(ascii: "]"): brackets -= 1
             default: break
             }
             if parens < 0 || brackets < 0 { return false }
@@ -312,17 +448,20 @@ public enum FilterParser {
     static let ignoredOptions: Set<String> = ["important", "match-case", "all", "first-party", "1p", "third-party", "3p", "~third-party", "~first-party", "~1p", "~3p", "_", "__"]
 
     static func parseNetwork(_ rawLine: String) -> NetworkFilter? {
-        var line = rawLine
-        let isException = line.hasPrefix("@@")
-        if isException { line.removeFirst(2) }
+        parseNetwork(rawLine, bytes: Array(rawLine.utf8))
+    }
 
-        var pattern = line
+    static func parseNetwork(_ rawLine: String, bytes rawBytes: [UInt8]) -> NetworkFilter? {
+        let isException = rawBytes.hasPrefix("@@")
+        let bytes = isException ? Array(rawBytes.dropFirst(2)) : rawBytes
+
+        var patternBytes = bytes[...]
         var optionsText = ""
-        if let dollar = line.lastIndex(of: "$") {
-            let remainder = line[line.index(after: dollar)...]
-            if !remainder.isEmpty, remainder.allSatisfy({ optionCharacters.contains($0) }) {
-                pattern = String(line[..<dollar])
-                optionsText = String(remainder)
+        if let dollar = bytes.lastIndex(of: UInt8(ascii: "$")) {
+            let remainder = bytes[(dollar + 1)...]
+            if !remainder.isEmpty, remainder.allSatisfy(isOptionByte) {
+                patternBytes = bytes[..<dollar]
+                optionsText = String(decoding: remainder, as: UTF8.self)
             }
         }
 
@@ -334,7 +473,8 @@ public enum FilterParser {
 
         if !optionsText.isEmpty {
             for rawOption in optionsText.split(separator: ",") {
-                let option = rawOption.trimmingCharacters(in: .whitespaces).lowercased()
+                // Option text is ASCII (see isOptionByte).
+                let option = String(decoding: Array(rawOption.utf8).map(asciiLowercased), as: UTF8.self)
                 switch option {
                 case "third-party", "3p", "~first-party", "~1p": filter.thirdParty = true
                 case "~third-party", "~3p", "first-party", "1p": filter.thirdParty = false
@@ -364,7 +504,7 @@ public enum FilterParser {
             if filter.resourceTypes.isEmpty { return nil }
         }
 
-        guard let converted = convertPattern(pattern) else { return nil }
+        guard let converted = convertPattern(bytes: patternBytes) else { return nil }
         filter.urlRegex = converted.regex
         filter.anchorHost = converted.anchorHost
         filter.token = converted.token
@@ -385,7 +525,7 @@ public enum FilterParser {
 
         // Refuse patterns so short they'd block half the web.
         let hasConstraint = converted.anchorHost != nil || !filter.includeDomains.isEmpty
-        if !hasConstraint, (converted.token?.count ?? 0) < 4 { return nil }
+        if !hasConstraint, (converted.token?.utf8.count ?? 0) < 4 { return nil }
         return filter
     }
 
@@ -397,59 +537,146 @@ public enum FilterParser {
 
     static let optionCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789~_,=|.-:*")
 
+    /// The bytes of `optionCharacters`, as a lookup table.
+    private static let optionByteTable: [Bool] = {
+        var table = [Bool](repeating: false, count: 256)
+        for character in optionCharacters { table[Int(character.asciiValue!)] = true }
+        return table
+    }()
+
+    @inline(__always)
+    static func isOptionByte(_ byte: UInt8) -> Bool { optionByteTable[Int(byte)] }
+
     static let separatorClass = "[^a-zA-Z0-9_.%-]"
+    private static let separatorClassBytes = Array(separatorClass.utf8)
+    private static let hostAnchorBytes = Array("^[a-z][a-z0-9.+-]*://([^/?#]*\\.)?".utf8)
 
     /// Converts an ABP pattern to the regular-expression subset WebKit accepts.
     static func convertPattern(_ input: String) -> ConvertedPattern? {
-        var pattern = input
-        guard pattern.allSatisfy(\.isASCII) else { return nil }
-        // Raw regex filters ("/ads[0-9]+/") use syntax WebKit doesn't support.
-        if pattern.count > 2, pattern.hasPrefix("/"), pattern.hasSuffix("/") { return nil }
+        convertPattern(bytes: Array(input.utf8)[...])
+    }
 
-        var regex = ""
+    static func convertPattern(bytes pattern: ArraySlice<UInt8>) -> ConvertedPattern? {
+        guard pattern.allSatisfy({ $0 < 0x80 }) else { return nil }
+        // Raw regex filters ("/ads[0-9]+/") use syntax WebKit doesn't support.
+        if pattern.count > 2, pattern.first == UInt8(ascii: "/"), pattern.last == UInt8(ascii: "/") { return nil }
+
+        var start = pattern.startIndex
+        var end = pattern.endIndex
+        var regex: [UInt8] = []
+        regex.reserveCapacity(pattern.count * 2 + 40)
         var anchorHost: String?
         if pattern.hasPrefix("||") {
-            pattern.removeFirst(2)
-            regex = "^[a-z][a-z0-9.+-]*://([^/?#]*\\.)?"
-            let hostEnd = pattern.firstIndex(where: { !($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) ?? pattern.endIndex
-            let host = String(pattern[..<hostEnd]).lowercased()
-            if !host.isEmpty, host.contains(".") || hostEnd != pattern.endIndex { anchorHost = host }
+            start += 2
+            regex.append(contentsOf: hostAnchorBytes)
+            var hostEnd = start
+            while hostEnd < end, isAlphanumeric(pattern[hostEnd]) || pattern[hostEnd] == 0x2E || pattern[hostEnd] == 0x2D {
+                hostEnd += 1
+            }
+            let host = pattern[start..<hostEnd].map(asciiLowercased)
+            if !host.isEmpty, host.contains(0x2E) || hostEnd != end {
+                anchorHost = String(decoding: host, as: UTF8.self)
+            }
         } else if pattern.hasPrefix("|") {
-            pattern.removeFirst()
-            regex = "^"
+            start += 1
+            regex.append(UInt8(ascii: "^"))
         }
         var endAnchor = false
-        if pattern.hasSuffix("|") {
-            pattern.removeLast()
+        if end > start, pattern[end - 1] == UInt8(ascii: "|") {
+            end -= 1
             endAnchor = true
         }
         // Leading/trailing wildcards add nothing.
-        while pattern.hasPrefix("*") { pattern.removeFirst() }
-        while pattern.hasSuffix("*") { pattern.removeLast(); endAnchor = false }
-        if pattern.isEmpty && anchorHost == nil { return nil }
+        while start < end, pattern[start] == UInt8(ascii: "*") { start += 1 }
+        while end > start, pattern[end - 1] == UInt8(ascii: "*") { end -= 1; endAnchor = false }
+        if start == end && anchorHost == nil { return nil }
 
-        var tokens: [String] = []
-        var current = ""
-        for character in pattern {
-            switch character {
-            case "*":
-                regex += ".*"
-                tokens.append(current); current = ""
-            case "^":
-                regex += separatorClass
-                tokens.append(current); current = ""
-            case ".", "+", "?", "{", "}", "(", ")", "[", "]", "\\", "$", "|":
-                regex += "\\" + String(character)
-                current.append(character)
+        // Literal characters in the token; escapes aren't part of it.
+        var token: [UInt8] = []
+        var current: [UInt8] = []
+        var index = start
+        while index < end {
+            let byte = pattern[index]
+            switch byte {
+            case UInt8(ascii: "*"):
+                regex.append(UInt8(ascii: "."))
+                regex.append(UInt8(ascii: "*"))
+                if current.count > token.count { token = current }
+                current.removeAll(keepingCapacity: true)
+            case UInt8(ascii: "^"):
+                regex.append(contentsOf: separatorClassBytes)
+                if current.count > token.count { token = current }
+                current.removeAll(keepingCapacity: true)
+            case UInt8(ascii: "."), UInt8(ascii: "+"), UInt8(ascii: "?"), UInt8(ascii: "{"), UInt8(ascii: "}"),
+                 UInt8(ascii: "("), UInt8(ascii: ")"), UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: "\\"),
+                 UInt8(ascii: "$"), UInt8(ascii: "|"):
+                regex.append(UInt8(ascii: "\\"))
+                regex.append(byte)
+                current.append(byte)
             default:
-                regex.append(character)
-                current.append(character)
+                regex.append(byte)
+                current.append(byte)
             }
+            index += 1
         }
-        tokens.append(current)
-        if endAnchor { regex += "$" }
-        let token = tokens.max(by: { $0.count < $1.count }).map { $0.lowercased() }
-        return ConvertedPattern(regex: regex, anchorHost: anchorHost,
-                                token: (token?.count ?? 0) >= 3 ? token : nil)
+        if current.count > token.count { token = current }
+        if endAnchor { regex.append(UInt8(ascii: "$")) }
+        return ConvertedPattern(regex: String(decoding: regex, as: UTF8.self), anchorHost: anchorHost,
+                                token: token.count >= 3 ? String(decoding: token.map(asciiLowercased), as: UTF8.self) : nil)
+    }
+}
+
+extension Array where Element == UInt8 {
+    func hasPrefix(_ prefix: StaticString) -> Bool {
+        self[...].hasPrefix(prefix)
+    }
+
+    /// The byte offsets of the first occurrence of an ASCII string.
+    func firstRange(of needle: StaticString) -> Range<Int>? {
+        firstRange(of: UnsafeBufferPointer(start: needle.utf8Start, count: needle.utf8CodeUnitCount))
+    }
+
+    func firstRange(of needle: [UInt8]) -> Range<Int>? {
+        needle.withUnsafeBufferPointer { firstRange(of: $0) }
+    }
+
+    func firstRange(of needle: UnsafeBufferPointer<UInt8>) -> Range<Int>? {
+        let n = needle.count
+        guard n > 0, count >= n else { return nil }
+        let head = needle[0]
+        var index = 0
+        let last = count - n
+        while index <= last {
+            if self[index] == head {
+                var offset = 1
+                while offset < n, self[index + offset] == needle[offset] { offset += 1 }
+                if offset == n { return index..<(index + n) }
+            }
+            index += 1
+        }
+        return nil
+    }
+}
+
+extension ArraySlice where Element == UInt8 {
+    func hasPrefix(_ prefix: StaticString) -> Bool {
+        let n = prefix.utf8CodeUnitCount
+        guard count >= n else { return false }
+        let bytes = UnsafeBufferPointer(start: prefix.utf8Start, count: n)
+        var index = startIndex
+        for byte in bytes {
+            if self[index] != byte { return false }
+            index += 1
+        }
+        return true
+    }
+}
+
+extension String {
+    /// The String range of a range of UTF-8 byte offsets.
+    func utf8Range(_ range: Range<Int>) -> Range<String.Index> {
+        let lower = utf8.index(utf8.startIndex, offsetBy: range.lowerBound)
+        let upper = utf8.index(lower, offsetBy: range.count)
+        return lower..<upper
     }
 }

@@ -181,7 +181,11 @@ public struct FxASignInAttempt: Sendable, Identifiable {
     public func authorizationURL(config: FxAConfig, email: String? = nil) -> URL {
         let jwk = P256Coding.jwk(keyPair.publicKey)
         let jwkData = (try? JSONSerialization.data(withJSONObject: jwk, options: [.sortedKeys])) ?? Data()
-        var components = URLComponents(url: config.contentURL.appendingPathComponent("authorization"), resolvingAgainstBaseURL: false)!
+        // "oauth", as Firefox desktop opens it (FxAccountsConfig
+        // promiseOAuthURI). The older "authorization" route fills in the
+        // client's registered redirect_uri, the WebChannel URN, which the
+        // accounts site's own check then refuses ("IsFxaRedirectUri").
+        var components = URLComponents(url: config.contentURL.appendingPathComponent("oauth"), resolvingAgainstBaseURL: false)!
         var items = [
             URLQueryItem(name: "client_id", value: config.clientID),
             URLQueryItem(name: "scope", value: "profile \(FxAConfig.oldSyncScope)"),
@@ -191,7 +195,11 @@ public struct FxASignInAttempt: Sendable, Identifiable {
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "keys_jwk", value: Base64URL.encode(jwkData)),
-            URLQueryItem(name: "redirect_uri", value: FxAConfig.webChannelRedirect),
+            // No redirect_uri: accounts.firefox.com now only accepts a URL
+            // (or the pairing URN) there and answered the WebChannel URN
+            // with "Bad Request: Invalid Query Parameters". Left out, it
+            // falls back to the client's registered redirect, which for
+            // this client is the WebChannel one.
             URLQueryItem(name: "context", value: "oauth_webchannel_v1"),
             URLQueryItem(name: "service", value: "sync"),
             URLQueryItem(name: "action", value: "email"),

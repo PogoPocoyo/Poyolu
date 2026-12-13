@@ -1,8 +1,33 @@
+import UIKit
 import Foundation
 import PoyoluCore
 
 /// JavaScript that Poyolu injects into pages. All of it is Poyolu's own.
+/// How dark Dark Page makes a site: true black (best on OLED screens) or
+/// a soft dark grey like the system's own dark mode.
+enum DarkShade: String, CaseIterable, Identifiable {
+    case black, tinted
+
+    static let key = "poyolu.darkShade"
+    static var current: DarkShade {
+        UserDefaults.standard.string(forKey: key).flatMap(DarkShade.init(rawValue:)) ?? .tinted
+    }
+
+    var id: String { rawValue }
+    var title: String { self == .black ? "AMOLED black" : "Tinted black" }
+    /// How far the page's colours are inverted: all the way turns white
+    /// into #000; 0.89 turns it into #1C1C1C, a dark grey.
+    var invert: Double { self == .black ? 1 : 0.89 }
+    /// The page background that results, for the space around the page
+    /// and the navigation bar.
+    var color: UIColor { self == .black ? .black : UIColor(white: 0.11, alpha: 1) }
+}
+
 enum PageScripts {
+    /// 1 when Dark Page's style is on the page now (auto mode may have
+    /// taken it off a page that is dark already).
+    static let darkModeActive = "document.getElementById('poyolu-dark-mode') ? 1 : 0"
+
     static let resourceMessage = "poyoluResources"
     static let passkeyMessage = "poyoluPasskey"
 
@@ -81,36 +106,111 @@ enum PageScripts {
           report(entry.name, map[entry.initiatorType] || 'raw');
         }
       } catch (e) {}
-      new MutationObserver((mutations) => {
+      // Added elements are scanned in batches, off the mutation callback,
+      // so pages that add content all the time (feeds, infinite scroll)
+      // don't pay a querySelectorAll for every node as it is added. After
+      // a few thousand addresses the page has been counted enough: the
+      // observer stops, so long sessions don't slow the page down.
+      const LIMIT = 3000;
+      let queue = [];
+      let scanTimer = null;
+      let observer = null;
+      const drain = () => {
+        scanTimer = null;
+        const batch = queue.splice(0, 300);
+        for (const node of batch) { scan(node); }
+        if (seen.size >= LIMIT) { queue = []; if (observer) { observer.disconnect(); } return; }
+        if (queue.length) { scanTimer = setTimeout(drain, 250); }
+      };
+      observer = new MutationObserver((mutations) => {
         for (const m of mutations) {
-          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); }
-          for (const node of m.addedNodes) { if (node.nodeType === 1) { scan(node); } }
+          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); continue; }
+          for (const node of m.addedNodes) { if (node.nodeType === 1) { queue.push(node); } }
         }
-      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
+        if (queue.length > 3000) { queue.splice(0, queue.length - 3000); }
+        if (queue.length && !scanTimer) { scanTimer = setTimeout(drain, 250); }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
     })();
     """#
+
+    /// Picture in Picture for the page's video: the one playing, else the
+    /// largest one on screen. "enter" (auto, on leaving the app) only
+    /// takes a playing video; "toggle" (the menu) also leaves PiP.
+    /// Returns "pip", "inline" or "none".
+    static func pictureInPicture(_ action: String) -> String {
+        """
+        (() => {
+          const action = '\(action)';
+          const videos = Array.from(document.querySelectorAll('video'));
+          for (const frame of document.querySelectorAll('iframe')) {
+            try { videos.push(...frame.contentDocument.querySelectorAll('video')); } catch (e) {}
+          }
+          const inPiP = videos.find(v => v.webkitPresentationMode === 'picture-in-picture');
+          if (inPiP) {
+            if (action === 'toggle' || action === 'exit') { inPiP.webkitSetPresentationMode('inline'); return 'inline'; }
+            return 'pip';
+          }
+          if (action === 'exit') return 'none';
+          const area = v => { const r = v.getBoundingClientRect(); return Math.max(0, r.width) * Math.max(0, r.height); };
+          const usable = videos.filter(v => v.readyState >= 2 && !v.disablePictureInPicture
+            && v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture'));
+          const playing = usable.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
+          let video = playing[0];
+          if (!video && action === 'toggle') video = usable.sort((a, b) => area(b) - area(a))[0];
+          if (!video) return 'none';
+          video.webkitSetPresentationMode('picture-in-picture');
+          if (video.paused && action === 'toggle') video.play().catch(() => {});
+          return 'pip';
+        })();
+        """
+    }
 
     static let secondsSinceInteraction = #"""
     (() => { const t = window.__poyoluLastInteraction || 0; return t ? (Date.now() - t) / 1000 : -1; })()
     """#
 
     /// Website dark mode: inverts the page and re-inverts media, so most
-    /// light sites read as dark. Sites already in dark mode can be left off.
-    static func setDarkMode(_ enabled: Bool) -> String {
+    /// light sites read as dark. `auto` (Dark Pages for every site) takes
+    /// it off again once the page turns out to have a dark look of its own.
+    static func setDarkMode(_ enabled: Bool, auto: Bool = false, shade: DarkShade = .current) -> String {
         """
         (() => {
           const id = 'poyolu-dark-mode';
           let style = document.getElementById(id);
           if (!\(enabled ? "true" : "false")) { if (style) { style.remove(); } return 0; }
-          if (style) { return 1; }
-          style = document.createElement('style');
-          style.id = id;
-          style.textContent = `
-            html { filter: invert(1) hue-rotate(180deg) !important; background: #fff !important; }
-            img, video, picture, canvas, svg image, iframe, embed, object,
-            [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
-          `;
-          (document.head || document.documentElement).appendChild(style);
+          if (style && style.dataset.shade !== '\(shade.rawValue)') { style.remove(); style = null; }
+          if (!style) {
+            style = document.createElement('style');
+            style.dataset.shade = '\(shade.rawValue)';
+            style.id = id;
+            style.textContent = `
+              html { filter: invert(\(shade.invert)) hue-rotate(180deg) !important; background: #fff !important; }
+              img, video, picture, canvas, svg image, iframe, embed, object,
+              [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
+            `;
+            (document.head || document.documentElement).appendChild(style);
+          }
+          if (\(auto ? "true" : "false")) {
+            const check = () => {
+              const s = document.getElementById(id);
+              if (!s) { return; }
+              s.disabled = true;
+              const pick = (el) => {
+                if (!el) { return null; }
+                const c = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g);
+                if (!c || (c.length > 3 && parseFloat(c[3]) === 0)) { return null; }
+                return c.slice(0, 3).map(Number);
+              };
+              const rgb = pick(document.body) || pick(document.documentElement) || [255, 255, 255];
+              s.disabled = false;
+              const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+              if (lum < 0.45) { s.remove(); }
+            };
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', check, { once: true });
+            } else { check(); }
+          }
           return 1;
         })()
         """
@@ -118,20 +218,39 @@ enum PageScripts {
 
     /// Finds the main article and returns a sanitised copy as JSON.
     static let readerExtraction = #"""
-    (() => {
-      const textLength = (el) => (el.innerText || '').trim().length;
-      const candidates = Array.from(document.querySelectorAll('article, main, [role="main"], div, section'));
+    (() => { try {
+      const textLength = (el) => (el.innerText || el.textContent || '').trim().length;
+      // Readability-style: every paragraph gives its length to its parent
+      // and grandparent and half of it to the element above, so the box that holds most
+      // of the article's paragraphs wins, however deeply they are nested.
+      const noise = 'nav, footer, aside, header, form, [role="navigation"], [role="complementary"], [aria-hidden="true"]';
+      const scores = new Map();
+      for (const p of document.querySelectorAll('p, pre, blockquote, li')) {
+        if (p.closest(noise)) { continue; }
+        const n = textLength(p);
+        if (n < (p.tagName === 'LI' ? 80 : 25)) { continue; }
+        let el = p.parentElement, weight = 1;
+        for (let i = 0; el && el !== document.documentElement && i < 3; i++) {
+          scores.set(el, (scores.get(el) || 0) + n * weight);
+          el = el.parentElement;
+          if (i === 1) { weight = 0.5; }
+        }
+      }
       let best = null, bestScore = 0;
-      for (const el of candidates) {
-        const paragraphs = el.querySelectorAll(':scope > p, :scope > div > p, :scope > section > p');
-        let score = 0;
-        for (const p of paragraphs) { const n = textLength(p); if (n > 40) { score += n; } }
-        if (el.tagName === 'ARTICLE') { score *= 1.3; }
-        const name = ((el.className || '') + ' ' + (el.id || '')).toString().toLowerCase();
-        if (/comment|sidebar|footer|promo|related|share|nav|menu|ad-/.test(name)) { score *= 0.3; }
+      for (const [el, raw] of scores) {
+        let score = raw;
+        if (el.tagName === 'ARTICLE' || el.getAttribute('itemprop') === 'articleBody') { score *= 1.3; }
+        const name = ((el.getAttribute('class') || '') + ' ' + (el.id || '')).toLowerCase();
+        if (/comment|sidebar|footer|promo|related|share|nav|menu|ad-|cookie|newsletter/.test(name)) { score *= 0.3; }
+        if (/article|content|post|story|entry|body|text/.test(name)) { score *= 1.15; }
         if (score > bestScore) { best = el; bestScore = score; }
       }
-      if (!best || bestScore < 400) { return JSON.stringify({ title: document.title, html: '', text: '' }); }
+      if (!best || bestScore < 250) {
+        const article = document.querySelector('article, [itemprop="articleBody"], main');
+        if (article && textLength(article) > 500) { best = article; } else {
+          return JSON.stringify({ title: document.title || '', html: '', text: '' });
+        }
+      }
       const allowed = new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','PRE','CODE','EM','STRONG','B','I','A','IMG','FIGURE','FIGCAPTION','BR','HR','TABLE','THEAD','TBODY','TR','TD','TH','SUP','SUB']);
       const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','IFRAME','FORM','BUTTON','INPUT','SELECT','TEXTAREA','NAV','ASIDE','FOOTER','SVG']);
       const copy = (node, out) => {
@@ -167,7 +286,7 @@ enum PageScripts {
         html: container.innerHTML,
         text: container.innerText || container.textContent || ''
       });
-    })()
+    } catch (e) { return JSON.stringify({ title: document.title || '', html: '', text: '' }); } })()
     """#
 
     /// Builds the scriptlet bundle for a page from the invocations that apply to it.

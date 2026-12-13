@@ -5,7 +5,8 @@ import UIKit
 
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
-    case root, custom, toolbar, engine, privacy, passwords, sync, advanced
+    case root, custom, toolbar, engine, privacy, passwords, sync, advanced, tabs, websites
+    case privacyReport, secureDNS
 }
 
 /// Settings as one full page, laid out as in the Spotlight mockup: a
@@ -15,6 +16,7 @@ struct SettingsView: View {
     @Environment(SyncModel.self) private var sync
     @Environment(ZenPasswordsModel.self) private var passwords
     @State private var path: [SettingsPane] = []
+    @Environment(\.settingsRisen) private var risen
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,6 +25,10 @@ struct SettingsView: View {
                     destination(pane)
                 }
         }
+        // Opened straight on an inner pane: that pane fades in and out
+        // (the root's groups rise and sink on their own).
+        .opacity(risen || path.isEmpty ? 1 : 0)
+        .animation(Spot.motion, value: risen)
         .tint(.white)
         .preferredColorScheme(.dark)
         .onAppear {
@@ -46,7 +52,15 @@ struct SettingsView: View {
         case .engine:
             EnginePane(back: back)
         case .privacy:
-            PrivacyPane(back: back)
+            PrivacyPane(open: open, back: back)
+        case .privacyReport:
+            PrivacyReportPane(back: back)
+        case .secureDNS:
+            SecureDNSPane(back: back)
+        case .tabs:
+            TabsPane(back: back)
+        case .websites:
+            WebsitesPane(back: back)
         case .passwords:
             PasswordsSettingsView()
                 .environment(model).environment(sync).environment(passwords)
@@ -93,6 +107,7 @@ private struct SpotPane<Content: View>: View {
         ScrollView {
             VStack(spacing: 0) {
                 SpotHeader(title: title, large: large, back: back)
+                    .skyRise(large ? -1 : 0, enabled: large)
                 content
                 Color.clear.frame(height: 40)
             }
@@ -100,7 +115,12 @@ private struct SpotPane<Content: View>: View {
             .foregroundStyle(.white)
         }
         .scrollIndicators(.hidden)
-        .background(Spot.pageBackground.ignoresSafeArea())
+        // The root ("Same sky") is glass over the start page's own moving
+        // background; inner panes sit on a dark, almost opaque page so
+        // they read cleanly as they slide over it.
+        .background((large ? Color.clear : Spot.pageBackground.opacity(0.92)).ignoresSafeArea())
+        .containerBackground(Color.clear, for: .navigation)
+        .environment(\.spotGroupGlass, large)
         .toolbar(.hidden, for: .navigationBar)
         // The bar is hidden, so swiping from the edge goes back by hand.
         .simultaneousGesture(
@@ -145,6 +165,7 @@ private struct SettingsRootPane: View {
                 }
                 .buttonStyle(.plain)
             }
+            .skyRise(0)
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
@@ -152,15 +173,34 @@ private struct SettingsRootPane: View {
                             value: model.settings.contentBlocking ? "On" : "Off") { open(.privacy) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
+            .skyRise(1)
+            Color.clear.frame(height: 14)
+            SpotGroup {
+                SpotLinkRow(title: "Tabs", value: model.archiveAfter == .never ? "Keep open"
+                            : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
+                SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
+            }
+            .skyRise(2)
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Sync", value: sync.isSignedIn ? (sync.email ?? "On") : "Off") { open(.sync) }
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
             }
+            .skyRise(3)
             Text("Poyolu for iPhone")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.vertical, 22)
+                .skyRise(4)
+        }
+    }
+
+    private var websitesSummary: String {
+        switch (model.darkPagesEverywhere, model.httpsOnly) {
+        case (true, true): "Dark, HTTPS only"
+        case (true, false): "Dark pages"
+        case (false, true): "HTTPS only"
+        case (false, false): "Default"
         }
     }
 
@@ -251,10 +291,130 @@ private struct EnginePane: View {
     }
 }
 
+// MARK: - Tabs
+
+/// Archive untouched tabs after a while (per Space), and the archive.
+private struct TabsPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        SpotPane(title: "Tabs", back: back) {
+            SpotLabel("Archive tabs")
+            SpotGroup {
+                ForEach(BrowserModel.ArchiveAfter.allCases) { option in
+                    Button {
+                        model.archiveAfter = option
+                    } label: {
+                        SpotRow(title: option.title) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(model.archiveAfter == option ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.archiveAfter == option ? .isSelected : [])
+                }
+            }
+            Text("Tabs you haven't looked at for this long move to their Space's archive. Pinned tabs, the current tab and Private tabs stay.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+            ForEach(model.spaces.spaces) { space in
+                let archived = model.archived(in: space.id)
+                if !archived.isEmpty {
+                    SpotLabel("Archived in \(space.name)")
+                    SpotGroup {
+                        ForEach(archived.prefix(50)) { item in
+                            Button {
+                                model.restoreArchived(item)
+                                withAnimation(Spot.motion) { model.isShowingSettings = false }
+                            } label: {
+                                SpotRow(title: item.title.isEmpty ? AddressResolver.displayHost(for: item.url) : item.title,
+                                        subtitle: AddressResolver.displayHost(for: item.url)) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.5))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { model.deleteArchived(item) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                        Button {
+                            model.clearArchive(in: space.id)
+                        } label: {
+                            Text("Clear Archive")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.38))
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Websites
+
+private struct WebsitesPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        SpotPane(title: "Websites", back: back) {
+            Color.clear.frame(height: 18)
+            SpotGroup {
+                SpotToggleRow(title: "Dark pages",
+                              subtitle: "Darken sites that have no dark look of their own",
+                              isOn: model.darkPagesEverywhere) { on in model.darkPagesEverywhere = on }
+                SpotToggleRow(title: "HTTPS-only mode",
+                              subtitle: "Use secure connections, and ask before an insecure site",
+                              isOn: model.httpsOnly) { on in model.httpsOnly = on }
+                SpotToggleRow(title: "Picture in Picture on leaving",
+                              subtitle: "A playing video keeps going in a small window when you leave Poyolu",
+                              isOn: model.autoPictureInPicture) { on in model.autoPictureInPicture = on }
+            }
+            SpotLabel("Dark page shade")
+            SpotGroup {
+                ForEach(DarkShade.allCases) { shade in
+                    Button {
+                        model.darkShade = shade
+                    } label: {
+                        SpotRow(title: shade.title,
+                                subtitle: shade == .black ? "True black, for OLED screens" : "Dark grey, like the system's dark mode") {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(model.darkShade == shade ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.darkShade == shade ? .isSelected : [])
+                }
+            }
+            Text("Turn Dark Page off (or on) for one site from This Site in a page's ··· menu.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+        }
+    }
+}
+
 // MARK: - Privacy
 
 private struct PrivacyPane: View {
     @Environment(BrowserModel.self) private var model
+    let open: (SettingsPane) -> Void
     let back: () -> Void
 
     var body: some View {
@@ -274,6 +434,20 @@ private struct PrivacyPane: View {
                     linkLabel("Filter lists", value: "\(model.settings.enabledFilterLists.count)")
                 }
                 .buttonStyle(.plain)
+                SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
+                            value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
+            }
+            SpotGroup {
+                SpotToggleRow(title: "Clean links", subtitle: "Remove tracking bits like utm_ from links you open, copy and share",
+                              isOn: model.cleanLinks) { on in
+                    model.cleanLinks = on
+                }
+                SpotToggleRow(title: "Close cookie banners", subtitle: "Reject cookies where a site lets you, and hide the banner",
+                              isOn: model.dismissCookieBanners) { on in
+                    model.dismissCookieBanners = on
+                }
+                SpotLinkRow(title: "Secure DNS", subtitle: "Encrypted lookups through a provider you pick",
+                            value: model.secureDNS.provider == .off ? "Off" : model.secureDNS.provider.name) { open(.secureDNS) }
             }
             SpotLabel("Links to other apps")
             SpotGroup {
@@ -668,5 +842,211 @@ private struct NavigationBarPane: View {
         default:
             Image(systemName: kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
         }
+    }
+}
+
+// MARK: - "Same sky" opening
+
+private struct SettingsRisenKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct SpotGroupGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// False while Settings is arriving or leaving: its groups wait below,
+    /// faded, and rise into place when this turns true.
+    var settingsRisen: Bool {
+        get { self[SettingsRisenKey.self] }
+        set { self[SettingsRisenKey.self] = newValue }
+    }
+
+    /// Groups drawn as frosted glass (Settings over the moving background).
+    var spotGroupGlass: Bool {
+        get { self[SpotGroupGlassKey.self] }
+        set { self[SpotGroupGlassKey.self] = newValue }
+    }
+}
+
+/// One piece of the Settings root floating up into place, each a little
+/// later and from a little further down than the one above it; leaving,
+/// they sink away in the opposite order.
+private struct SkyRise: ViewModifier {
+    @Environment(\.settingsRisen) private var risen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let index: Int
+    let enabled: Bool
+    private static let count = 5
+
+    func body(content: Content) -> some View {
+        let lift: CGFloat = index < 0 ? 40 : 90 + CGFloat(index) * 30
+        let shown = risen || !enabled
+        let delay = risen ? 0.12 + 0.06 * Double(index + 1) : 0.03 * Double(Self.count - index)
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : lift)
+            .animation(.timingCurve(0.22, 0.9, 0.24, 1, duration: 0.62).delay(delay), value: risen)
+    }
+}
+
+private extension View {
+    func skyRise(_ index: Int, enabled: Bool = true) -> some View {
+        modifier(SkyRise(index: index, enabled: enabled))
+    }
+}
+
+
+// MARK: - Privacy Report
+
+private struct PrivacyReportPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+    @State private var confirmClear = false
+
+    var body: some View {
+        let report = model.privacyReport
+        let week = report.week()
+        let peak = max(week.map { $0.count }.max() ?? 0, 1)
+        let top = report.topTrackers(8)
+        SpotPane(title: "Privacy Report", back: back) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("\(report.weekTotal())")
+                    .font(.system(size: 54, weight: .bold).monospacedDigit())
+                    .contentTransition(.numericText())
+                Text("trackers blocked in the last 7 days")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Spot.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.top, 18)
+            SpotGroup {
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach(Array(week.enumerated()), id: \.offset) { _, day in
+                        VStack(spacing: 6) {
+                            Text(day.count > 0 ? "\(day.count)" : "")
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Spot.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Calendar.current.isDateInToday(day.date) ? Spot.accent : Color.white.opacity(0.35))
+                                .frame(height: max(4, 120 * CGFloat(day.count) / CGFloat(peak)))
+                            Text(day.date.formatted(.dateTime.weekday(.narrow)))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Spot.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .frame(height: 170, alignment: .bottom)
+                .padding(16)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Trackers blocked each day this week")
+            }
+            .padding(.top, 14)
+            SpotLabel("Most blocked")
+            SpotGroup {
+                if top.isEmpty {
+                    SpotRow(title: "Nothing blocked yet", subtitle: "Trackers show here as Poyolu blocks them") { EmptyView() }
+                } else {
+                    ForEach(top.indices, id: \.self) { index in
+                        let item = top[index]
+                        SpotRow(title: item.site) {
+                            Text("\(item.count)")
+                                .font(.system(size: 15).monospacedDigit())
+                                .foregroundStyle(Spot.secondary)
+                        }
+                    }
+                }
+            }
+            SpotGroup {
+                Button { confirmClear = true } label: {
+                    SpotRow(title: "Clear Privacy Report") { EmptyView() }
+                        .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.4))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 22)
+            Text("Counts trackers that content blocking stopped in normal tabs. Private tabs aren't counted.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+        }
+        .onAppear { model.loadPrivacyReport() }
+        .confirmationDialog("Clear the Privacy Report?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear", role: .destructive) { model.clearPrivacyReport() }
+        }
+    }
+}
+
+// MARK: - Secure DNS
+
+private struct SecureDNSPane: View {
+    @Environment(BrowserModel.self) private var model
+    let back: () -> Void
+
+    var body: some View {
+        let dns = model.secureDNS
+        SpotPane(title: "Secure DNS", back: back) {
+            Color.clear.frame(height: 18)
+            SpotGroup {
+                ForEach(DNSProvider.allCases) { provider in
+                    Button {
+                        Task { await dns.choose(provider) }
+                    } label: {
+                        SpotRow(title: provider.name, subtitle: provider.detail) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(dns.provider == provider ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(dns.isWorking)
+                }
+            }
+            if let problem = dns.problem {
+                Text(problem)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.45))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 10)
+            }
+            if dns.provider != .off {
+                SpotLabel(dns.isEnabledInSettings ? "On" : "One more step")
+                SpotGroup {
+                    if dns.isEnabledInSettings {
+                        SpotRow(title: "Secure DNS is on", subtitle: "Every app on this iPhone uses \(dns.provider.name)") {
+                            Image(systemName: "checkmark.shield.fill").foregroundStyle(Spot.switchOn)
+                        }
+                    } else {
+                        SpotRow(title: "Turn it on in Settings",
+                                subtitle: "Settings > General > VPN & Device Management > DNS, then choose Poyolu") { EmptyView() }
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                        } label: {
+                            SpotRow(title: "Open Settings") {
+                                Image(systemName: "arrow.up.forward.app")
+                                    .foregroundStyle(Spot.accent)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            Text("Secure DNS encrypts the lookups that turn site names into addresses, so your network can't read or change them. iOS uses it for the whole iPhone, not only Poyolu.")
+                .font(.system(size: 13))
+                .foregroundStyle(Spot.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+        }
+        .task { await dns.refresh() }
     }
 }

@@ -60,6 +60,10 @@ private struct SignInWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        // A plain web view's user agent has no "Safari" token, which
+        // Mozilla's firewall (Fastly) took for a bot and answered the
+        // password step with "The request was blocked for security reasons".
+        configuration.applicationNameForUserAgent = SafariUserAgent.applicationName
         configuration.userContentController.addUserScript(
             WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.userContentController.add(context.coordinator, name: Self.handlerName)
@@ -95,4 +99,15 @@ private struct SignInWebView: UIViewRepresentable {
                 "window.dispatchEvent(new CustomEvent('WebChannelMessageToContent', { detail: \(reply) }));")
         }
     }
+}
+
+/// The end of Mobile Safari's user agent, for this iOS version. Web views
+/// say only "Mobile/15E148", which sites and firewalls read as an in-app
+/// browser or a bot.
+enum SafariUserAgent {
+    static let applicationName: String = {
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        let minor = ProcessInfo.processInfo.operatingSystemVersion.minorVersion
+        return "Version/\(major).\(minor) Mobile/15E148 Safari/604.1"
+    }()
 }

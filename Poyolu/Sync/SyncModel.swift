@@ -4,8 +4,8 @@ import PoyoluSync
 import UIKit
 
 /// The Mozilla account, Sync (devices, their tabs, Zen spaces) and Send Tab.
-/// Sync data is only ever read: Poyolu doesn't write to the tabs, clients or
-/// spaces collections, so it can't close, move or overwrite desktop tabs.
+/// Open tabs, devices and history are only read. Bookmarks and Zen's
+/// Essentials sync both ways through `afterRefresh` (see ZenSyncStore).
 @MainActor
 @Observable
 final class SyncModel {
@@ -25,6 +25,8 @@ final class SyncModel {
     @ObservationIgnored var onReceivedTabs: (@MainActor ([SendTab.Entry]) -> Void)?
     /// Called after signing out, so account-bound data (Zen Passwords) is removed.
     @ObservationIgnored var onSignOut: (@MainActor () -> Void)?
+    /// Runs after each successful refresh with fresh tokens (two-way sync).
+    @ObservationIgnored var afterRefresh: (@MainActor (SyncSession) async -> Void)?
 
     @ObservationIgnored private(set) var account: FxAAccountState?
     @ObservationIgnored let client: FxAClient
@@ -143,10 +145,18 @@ final class SyncModel {
             let snapshot = try await withAuthRetry { try await session.fetchSnapshot() }
             self.snapshot = snapshot
             await refreshSendTargets()
+            if let afterRefresh { await afterRefresh(session) }
             setStatus(SyncStatus(state: .idle, lastSynced: snapshot.fetchedAt, lastError: nil))
         } catch {
             setStatus(SyncStatus(state: .failed, lastSynced: status.lastSynced, lastError: describe(error)))
         }
+    }
+
+    /// Refreshes when the last sync is older than `interval` (app opened).
+    func refreshIfStale(_ interval: TimeInterval = 120) async {
+        guard isSignedIn else { return }
+        if let last = status.lastSynced, Date().timeIntervalSince(last) < interval { return }
+        await refresh()
     }
 
     private func refreshSendTargets() async {

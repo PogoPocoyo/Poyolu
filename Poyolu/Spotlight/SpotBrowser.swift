@@ -39,7 +39,7 @@ struct SpotBrowser: View {
     /// A tab opened with + in the tab grid, straight into typing: if search
     /// is cancelled before anything is entered it is thrown away and the
     /// grid comes back, as in Safari. Holds the new tab and the tab before it.
-    @State private var draftTab: (id: UUID, previous: UUID?)?
+    @State private var draftTab: (id: UUID, previous: UUID?, section: TabSection)?
     /// Which way the last swipe between Spaces on the start page went.
     @State private var spaceSwipe: Edge = .trailing
     @State private var compact = false
@@ -48,14 +48,32 @@ struct SpotBrowser: View {
     @State private var selection: TextSelection?
     @State private var searchFrom: SpotMode = .home
     @State private var pillDX: CGFloat = 0
+    /// How far a swipe on the bar has pushed the page sideways, Safari
+    /// style: the page follows the finger and the next tab slides in.
+    @State private var swipeDX: CGFloat = 0
+    /// True while a finger drags the address pill. Resets by itself however
+    /// the drag ends, even when it's cancelled without an end event.
+    @GestureState private var pillDragging = false
     @State private var histPop = false
-    @State private var cardFrames: [UUID: CGRect] = [:]
     @State private var transition: PageTransition = .fade
     @State private var stripIn = true
     /// True once the page has landed in its card in the tab grid; until
     /// then the page itself is the card.
     @State private var pageLanded = false
     @State private var landingTask: Task<Void, Never>?
+    /// True once an opaque screen (the page, Settings, the Library) has
+    /// finished covering the background: its GPU drift and grain pause.
+    @State private var backdropCovered = false
+    @State private var coverTask: Task<Void, Never>?
+    /// The tab grid's card frames. Not observed: cards report their frames
+    /// on every frame of a scroll, which used to redraw this whole screen.
+    @State private var cardFrames = CardFrames()
+    /// Bumped when the card the page is flying to moves, so it retargets.
+    @State private var flyingCardMoves = 0
+    /// Whether the tab grid's group on show has website tabs.
+    @State private var overviewHasTabs = true
+    /// The tab group on show in the grid (nil for Private).
+    @State private var overviewGroup: UUID?
     @FocusState private var fieldFocused: Bool
 
     // MARK: State
@@ -78,18 +96,31 @@ struct SpotBrowser: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .topLeading) {
-                StartBackdrop()
+                StartBackdrop(active: !backdropCovered, group: mode == .tabs ? overviewGroup : nil,
+                              // The grid's Private tabs: monochrome, never a group's colour.
+                              forcePrivate: mode == .tabs && overviewGroup == nil)
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
+                // Settings opens over this same sky, dimmed.
+                Color.black
+                    .opacity(settingsUp ? 0.42 : 0)
+                    .allowsHitTesting(false)
+                    .animation(Spot.motion, value: settingsUp)
+                ZStack(alignment: .topLeading) {
                 pageBackdrop
                 homeLayer
-                SpotOverview(size: size, insets: insets, cardFrames: $cardFrames,
+                SpotOverview(size: size, insets: insets, cardFrames: cardFrames,
                              hiddenCard: pageLanded ? nil : model.tabs.selectedID,
+                             hiddenCardMoved: { flyingCardMoves += 1 },
+                             showsTabsChanged: { has in if overviewHasTabs != has { overviewHasTabs = has } },
+                             shownGroupChanged: { id in if overviewGroup != id { overviewGroup = id } },
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
+                    .equatable()
                     .opacity(mode == .tabs ? 1 : 0)
                     .allowsHitTesting(mode == .tabs)
                     .accessibilityHidden(mode != .tabs)
+                swipeNeighbor
                 pageLayer
                 searchDim
                 suggestions
@@ -101,7 +132,18 @@ struct SpotBrowser: View {
                 pill
                 historyPopover
                 toastView
+                hidingBar
                 SpotShareSheet(size: size)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                // Settings ("Same sky"): everything but the background
+                // drifts up and fades as Settings floats in over it, and
+                // comes back down once Settings has gone.
+                .offset(y: settingsUp ? -70 : 0)
+                .opacity(settingsUp ? 0 : 1)
+                .blur(radius: settingsUp ? 8 : 0)
+                .allowsHitTesting(!settingsUp)
+                .animation(settingsUp ? Spot.motion : Spot.motion.delay(0.15), value: settingsUp)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .coordinateSpace(.named("spot"))
@@ -128,6 +170,18 @@ struct SpotBrowser: View {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { keyboard = 0 }
         }
         .onChange(of: model.isShowingSearch) { _, showing in searchChanged(showing) }
+        // A drag the system cancelled never reaches onEnded and used to leave
+        // the pill pushed sideways over the bar's buttons, where it caught
+        // their taps (··· opened the address field). Put it back.
+        .onChange(of: pillDragging) { _, dragging in
+            guard !dragging else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                if !pillDragging, pillDX != 0 || swipeDX != 0 {
+                    withAnimation(Spot.pillMotion) { pillDX = 0; swipeDX = 0 }
+                }
+            }
+        }
+        .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
         // A tick as the ··· menu opens and closes.
         .onChange(of: model.isShowingPageMenu) { _, _ in UIImpactFeedbackGenerator(style: .light).impactOccurred() }
         .onChange(of: model.tabs.selectedID) { _, _ in
@@ -141,6 +195,21 @@ struct SpotBrowser: View {
             if new == .tabs {
                 landingTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(520))
+                    guard !Task.isCancelled, mode == .tabs else { return }
+                    // The card must show exactly what the flying page shows
+                    // as they swap, or its picture visibly jumps: the
+                    // picture taken as the pinch began is out of date if the
+                    // page scrolled or zoomed under the fingers. Take a
+                    // fresh one now the page has settled (at most ~0.3 s).
+                    if let webTab = model.selectedWebTab {
+                        let old = webTab.snapshot
+                        webTab.captureSnapshot(force: true)
+                        for _ in 0..<10 where webTab.snapshot === old {
+                            try? await Task.sleep(for: .milliseconds(30))
+                        }
+                        // One frame for the card to draw the new picture.
+                        try? await Task.sleep(for: .milliseconds(34))
+                    }
                     guard !Task.isCancelled, mode == .tabs else { return }
                     var instant = Transaction()
                     instant.disablesAnimations = true
@@ -161,6 +230,37 @@ struct SpotBrowser: View {
         }
         .preferredColorScheme(.dark)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    /// Whether an opaque screen hides the whole background (the page
+    /// itself, search over the page, Settings or the Library).
+    private var backdropHidden: Bool {
+        // Settings shows this background through its glass: keep it moving.
+        if settingsUp { return false }
+        let pinching = model.selectedWebTab?.isPinching == true
+        // In the tab grid the page's own blurred picture covers it (when
+        // the page has one).
+        let gridCovers = gridShowsPage && model.selectedWebTab?.snapshot != nil
+        return (mode == .page && !pinching && swipeDX == 0) || (mode == .search && searchFrom == .page) || gridCovers
+            || model.isShowingLibrary
+    }
+
+    /// Settings is open: it shows over this screen's own background.
+    private var settingsUp: Bool { model.isShowingSettings }
+
+    /// Pauses the background once the covering screen has finished arriving,
+    /// and resumes it at once when it starts to leave.
+    private func coverBackdrop(_ hidden: Bool) {
+        coverTask?.cancel()
+        guard hidden else {
+            if backdropCovered { backdropCovered = false }
+            return
+        }
+        coverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, backdropHidden else { return }
+            backdropCovered = true
+        }
     }
 
     private var backgroundDim: Double {
@@ -290,6 +390,9 @@ struct SpotBrowser: View {
             model.close(draft.id)
             model.select(previous)
         }
+        // Back to the grid on the section + was pressed in (Private stays
+        // Private even when the tab it returns to is a normal one).
+        model.overviewSection = draft.section
         withAnimation(Spot.motion) { model.isShowingTabSwitcher = true }
     }
 
@@ -387,13 +490,20 @@ struct SpotBrowser: View {
             switch section {
             case .privateTabs: model.newTab(mode: .private, focus: false)
             case .space(let id):
-                model.spaces.setCurrent(id)
-                model.newTab(mode: .normal, focus: false)
+                // Choosing an empty group already opened its start page:
+                // type on that one rather than leave a spare behind.
+                if let selected = model.selectedTab, selected.mode == .normal, selected.url == nil,
+                   model.spaces.spaceID(for: selected.id) == id {
+                    model.spaces.setCurrent(id)
+                } else {
+                    model.spaces.setCurrent(id)
+                    model.newTab(mode: .normal, focus: false)
+                }
             }
             model.isShowingTabSwitcher = false
         }
         if let id = model.tabs.selectedID, id != previous {
-            draftTab = (id, previous)
+            draftTab = (id, previous, section)
         }
         withAnimation(Spot.pillMotion) { model.isShowingSearch = true }
     }
@@ -404,6 +514,90 @@ struct SpotBrowser: View {
         DispatchQueue.main.async {
             withAnimation(Spot.motion) {
                 model.newTab(mode: wantsPrivate ? .private : model.selectedMode, focus: false)
+            }
+        }
+    }
+
+    /// The tabs a swipe on the bar moves between: this group's pages (and
+    /// the current tab).
+    private var swipeTabs: [TabRecord] {
+        let selected = model.tabs.selectedID
+        return model.sectionTabs.filter { $0.url != nil || $0.id == selected }
+    }
+
+    /// The tab a swipe would land on: +1 the next, -1 the previous. Nil
+    /// past the last tab (a new tab, as in Safari) or before the first.
+    private func swipeTarget(_ step: Int) -> TabRecord? {
+        let tabs = swipeTabs
+        guard let index = tabs.firstIndex(where: { $0.id == model.tabs.selectedID }),
+              tabs.indices.contains(index + step) else { return nil }
+        return tabs[index + step]
+    }
+
+    /// Lets go of a swipe: far or fast enough, the page slides away and the
+    /// next tab (or a new one, past the last) takes its place; otherwise it
+    /// springs back.
+    private func finishSwipe(_ dx: CGFloat, predicted: CGFloat) {
+        let step = dx < 0 ? 1 : -1
+        let target = swipeTarget(step)
+        let far = abs(dx) > W * 0.28 || (abs(predicted) > W * 0.55 && predicted * dx > 0)
+        guard far, target != nil || step > 0 else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                swipeDX = 0
+                pillDX = 0
+            }
+            return
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.92), completionCriteria: .logicallyComplete) {
+            swipeDX = step > 0 ? -(W + Self.swipeGap) : W + Self.swipeGap
+            pillDX = 0
+        } completion: {
+            // The next tab's page takes over from its picture where it
+            // already is: no second animation.
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                transition = .fade
+                if let target {
+                    model.select(target.id)
+                } else {
+                    model.newTab(mode: model.selectedMode, focus: false)
+                }
+                swipeDX = 0
+            }
+        }
+    }
+
+    private static let swipeGap: CGFloat = 14
+
+    /// The tab sliding in beside the page during a swipe on the bar: its
+    /// picture, or a new tab's start page past the last tab.
+    @ViewBuilder private var swipeNeighbor: some View {
+        if mode == .page, swipeDX != 0 {
+            let step = swipeDX < 0 ? 1 : -1
+            let target = swipeTarget(step)
+            if target != nil || step > 0 {
+                ZStack {
+                    if let tab = target, tab.url != nil {
+                        let live = model.webTab(for: tab.id)?.snapshot
+                        Color.white
+                        PagePicture(url: live == nil ? tab.url : nil, snapshot: live)
+                    } else {
+                        // A new tab: the start page, over the real background.
+                        VStack(spacing: 14) {
+                            PoyoluLogo().frame(width: 46, height: 46)
+                            Text("New Tab")
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.42))
+                        }
+                    }
+                }
+                .frame(width: W, height: H)
+                .clipShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                .offset(x: (step > 0 ? W + Self.swipeGap : -(W + Self.swipeGap)) + swipeDX)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
     }
@@ -506,7 +700,7 @@ struct SpotBrowser: View {
                 .offset(y: mode == .home ? 0 : -28)
                 .scaleEffect(mode == .home ? 1 : 0.96)
 
-            SpotTabStrip(tabs: stripTabs, open: { id, rect in
+            SpotTabStrip(tabs: stripTabs, active: mode == .home && hasStrip, open: { id, rect in
                 transition = .zoom(rect)
                 DispatchQueue.main.async { withAnimation(Spot.motion) { model.select(id) } }
             })
@@ -608,6 +802,7 @@ struct SpotBrowser: View {
     /// A pinch moves the same window, so letting go continues the motion.
     private var pageLayer: some View {
         let selectedID = model.tabs.selectedID
+        _ = flyingCardMoves
         let card = selectedID.flatMap { cardFrames[$0] } ?? defaultCardRect
         let k = max(card.width / max(W, 1), 0.01)
         let pinch = mode == .page ? (model.selectedWebTab?.pinchScale ?? 1) : 1
@@ -615,11 +810,12 @@ struct SpotBrowser: View {
         let scale = inTabs ? k : pinch
         let offset = inTabs
             ? CGSize(width: card.minX, height: card.minY)
-            : CGSize(width: (1 - pinch) * W / 2, height: (1 - pinch) * H / 2)
-        let radius: CGFloat = inTabs ? 22 / k : (pinch < 1 ? 40 / max(pinch, 0.1) : 0)
+            : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
+        let radius: CGFloat = inTabs ? 22 / k
+            : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
         return ZStack {
             if let webTab = model.selectedWebTab {
-                WebViewHost(webView: webTab.webView, bottomInset: pageInset)
+                WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
                     .background(Color.white)
                     .id(selectedID)
                     .transition(pageTransition)
@@ -639,17 +835,35 @@ struct SpotBrowser: View {
         .accessibilityHidden(mode == .tabs || mode == .home)
     }
 
+    /// Whether the tab grid shows the current page, blurred, behind it.
+    /// Not for an empty group, and not for a group given its own colour:
+    /// that one shows its coloured Haze, as its start page does.
+    private var gridShowsPage: Bool {
+        guard mode == .tabs, overviewHasTabs else { return false }
+        // Private tabs on show: only a Private page belongs behind them.
+        if overviewGroup == nil, model.selectedMode != .private { return false }
+        if let id = overviewGroup, model.spaces.space(id)?.tinted == true { return false }
+        // Another group's page doesn't belong behind this group's tabs.
+        if let id = overviewGroup, model.selectedMode == .normal,
+           let selected = model.tabs.selectedID, model.spaces.spaceID(for: selected) != id { return false }
+        return true
+    }
+
     /// Behind a pinched page and the tab grid: the page itself, blurred
     /// and darkened, as Safari does.
     @ViewBuilder private var pageBackdrop: some View {
         let pinching = (model.selectedWebTab?.pinchScale ?? 1) < 1
-        let on = model.selectedWebTab != nil && (mode == .tabs || (mode == .page && pinching))
+        // An empty group in the grid shows the plain background, not
+        // another group's page.
+        let on = model.selectedWebTab != nil && (gridShowsPage || (mode == .page && pinching))
         if let shot = model.selectedWebTab?.snapshot {
             Image(uiImage: shot)
                 .resizable()
                 .scaledToFill()
                 .frame(width: W, height: H)
                 .blur(radius: 34, opaque: true)
+                // Private browsing is black and white only.
+                .saturation(model.selectedMode == .private ? 0 : 1)
                 .overlay(Color.black.opacity(0.32))
                 .clipped()
                 .opacity(on ? 1 : 0)
@@ -713,11 +927,19 @@ struct SpotBrowser: View {
     private var suggestionRows: [SpotSuggestion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty, mode == .search else { return [] }
-        var rows = [SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
-                                   url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18))]
+        var rows: [SpotSuggestion] = []
+        // A sum typed in the bar is worked out as you type.
+        if let value = Calculator.evaluate(needle) {
+            let answer = Calculator.format(value)
+            rows.append(SpotSuggestion(title: "= \(answer)", subtitle: "\(needle) · Tap to copy", url: nil,
+                                       symbol: "equal", color: Color(red: 1, green: 0.62, blue: 0.2).opacity(0.85),
+                                       answer: answer))
+        }
+        rows.append(SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
+                                   url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18)))
         var seen = Set<String>()
         func add(_ title: String, _ url: URL?) {
-            guard let url, rows.count < 4, seen.insert(url.absoluteString).inserted else { return }
+            guard let url, rows.count < 5, seen.insert(url.absoluteString).inserted else { return }
             guard title.localizedCaseInsensitiveContains(needle) || url.absoluteString.localizedCaseInsensitiveContains(needle) else { return }
             rows.append(SpotSuggestion(title: title.isEmpty ? AddressResolver.displayHost(for: url) : title,
                                        subtitle: AddressResolver.displayHost(for: url), url: url, symbol: "link",
@@ -743,7 +965,10 @@ struct SpotBrowser: View {
                 .padding(.bottom, 4)
             ForEach(rows) { row in
                 Button {
-                    if let url = row.url { go(url) } else { submit() }
+                    if let answer = row.answer {
+                        UIPasteboard.general.string = answer
+                        model.showToast("Copied \(answer)")
+                    } else if let url = row.url { go(url) } else { submit() }
                 } label: {
                     HStack(spacing: 12) {
                         SpotIconSquare(symbol: row.symbol, color: row.color)
@@ -809,7 +1034,7 @@ struct SpotBrowser: View {
     }
 
     private var barButtons: some View {
-        let kinds: [ToolbarItemKind] = [.back, .forward, .tabs, .share, .reload, .menu]
+        let kinds = Self.barKinds
         return ZStack(alignment: .topLeading) {
             ForEach(kinds) { kind in
                 let rect = buttonRect(kind)
@@ -896,8 +1121,22 @@ struct SpotBrowser: View {
             }
             .animation(.easeOut(duration: 0.2), value: model.selectedSitePreferences.zoom)
             .foregroundStyle(barInk)
-            .padding(.horizontal, 12)
+            // Room on both sides for the reload button, so the site stays centred.
+            .padding(.horizontal, isCompact ? 12 : 40)
             .opacity(mode == .page || mode == .tabs ? 1 : 0)
+
+            // Reload, inside the bar on the right: a ring fills with the
+            // page's progress around a stop mark while it loads.
+            if let webTab = model.selectedWebTab {
+                let on = mode == .page && !isCompact
+                PillReloadButton(webTab: webTab, ink: barInk) { model.reloadOrStop() }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 4)
+                    .opacity(on ? 1 : 0)
+                    .scaleEffect(on ? 1 : 0.6, anchor: .trailing)
+                    .allowsHitTesting(on)
+                    .accessibilityHidden(!on)
+            }
 
             // Searching: the field.
             HStack(spacing: 10) {
@@ -950,7 +1189,14 @@ struct SpotBrowser: View {
     }
 
     private var pillTap: some Gesture {
-        TapGesture().onEnded {
+        SpatialTapGesture(coordinateSpace: .named("spot")).onEnded { tap in
+            // A tap on a bar button belongs to the button, even if the pill
+            // (drawn above the buttons) was still sliding back over it.
+            if mode == .page, !isCompact,
+               let kind = Self.barKinds.first(where: { buttonRect($0)?.contains(tap.location) == true }) {
+                perform(kind)
+                return
+            }
             switch mode {
             case .home: startSearch()
             case .page:
@@ -959,6 +1205,8 @@ struct SpotBrowser: View {
             }
         }
     }
+
+    private static let barKinds: [ToolbarItemKind] = [.back, .forward, .tabs, .share, .reload, .menu]
 
     private var pillHold: some Gesture {
         LongPressGesture(minimumDuration: 0.55).onEnded { _ in
@@ -970,10 +1218,20 @@ struct SpotBrowser: View {
 
     private var pillDrag: some Gesture {
         DragGesture(minimumDistance: 10)
+            .updating($pillDragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 guard mode == .page, config.sideSwipeAction != .off else { return }
                 let dx = value.translation.width
-                if abs(dx) > abs(value.translation.height) { pillDX = max(-140, min(140, dx)) }
+                guard abs(dx) > abs(value.translation.height) || swipeDX != 0 else { return }
+                if config.sideSwipeAction == .switchTabs {
+                    // The page follows the finger; with nothing that way
+                    // (before the first tab) it only gives a little.
+                    let room = swipeTarget(dx < 0 ? 1 : -1) != nil || dx < 0
+                    swipeDX = room ? dx : dx * 0.25
+                    pillDX = max(-60, min(60, dx * 0.3))
+                } else {
+                    pillDX = max(-140, min(140, dx))
+                }
             }
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
@@ -984,6 +1242,10 @@ struct SpotBrowser: View {
                     return
                 }
                 guard mode == .page else { return }
+                if swipeDX != 0 {
+                    finishSwipe(dx, predicted: value.predictedEndTranslation.width)
+                    return
+                }
                 if abs(dx) > 60, abs(dx) > abs(dy) {
                     switch config.sideSwipeAction {
                     case .switchTabs: switchTab(dx < 0 ? 1 : -1); return
@@ -1043,6 +1305,39 @@ struct SpotBrowser: View {
         }
     }
 
+    /// Hide Distracting Items: a hint and Done, over the bar, as in Safari.
+    @ViewBuilder private var hidingBar: some View {
+        if model.selectedWebTab?.isHidingItems == true {
+            HStack(spacing: 12) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("Tap an item to hide it")
+                    .font(.system(size: 15, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    withAnimation(Spot.motion) { model.setHidingItems(false) }
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 18)
+                        .frame(height: 38)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(SinkButtonStyle())
+            }
+            .padding(.leading, 18)
+            .padding(.trailing, 8)
+            .frame(height: 54)
+            .spotDarkGlass(Capsule())
+            .padding(.horizontal, 14)
+            .frame(width: W)
+            .position(x: W / 2, y: H - insets.bottom - 34)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
     @ViewBuilder private var toastView: some View {
         if let toast = model.toast {
             Text(toast)
@@ -1065,6 +1360,8 @@ struct SpotSuggestion: Identifiable {
     let url: URL?
     let symbol: String
     let color: Color
+    /// A worked-out sum (address bar calculator), copied when tapped.
+    var answer: String? = nil
 }
 
 /// Where the bar's pieces sit, as in the mockup: round 48-point buttons
@@ -1137,6 +1434,8 @@ private struct SpotTabStrip: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tabs: [TabRecord]
+    /// False while the strip is hidden: its drift stops redrawing.
+    var active = true
     let open: (UUID, CGRect) -> Void
     @State private var dragging: UUID?
     @State private var dragY: CGFloat = 0
@@ -1149,7 +1448,7 @@ private struct SpotTabStrip: View {
         let loop = tabs.count >= 3
         let setWidth = CGFloat(tabs.count) * 114
         let duration = Double(tabs.count) * 7
-        TimelineView(.animation(paused: !loop || dragging != nil || reduceMotion)) { context in
+        TimelineView(.animation(paused: !active || !loop || dragging != nil || reduceMotion)) { context in
             let elapsed = context.date.timeIntervalSince(started)
             let shift = loop && !reduceMotion
                 ? CGFloat((elapsed / duration).truncatingRemainder(dividingBy: 1)) * setWidth : 0
@@ -1232,5 +1531,57 @@ private struct SpotScrollWatcher: View {
     var body: some View {
         Color.clear
             .onChange(of: webTab.isScrollingDown) { _, down in onChange(down) }
+    }
+}
+
+/// Where each tab card sits in the grid, kept outside SwiftUI's state so a
+/// scrolling grid doesn't redraw the whole screen on every frame.
+@MainActor
+final class CardFrames {
+    private var frames: [UUID: CGRect] = [:]
+
+    subscript(id: UUID) -> CGRect? {
+        get { frames[id] }
+        set { frames[id] = newValue }
+    }
+}
+
+/// The address bar's reload button. While the page loads it becomes a stop
+/// mark inside a ring that fills with the load's progress; when the page
+/// finishes, the arrow comes back with a turn. Reads the page's progress
+/// itself, so only this button redraws as it ticks.
+private struct PillReloadButton: View {
+    let webTab: WebTab
+    let ink: Color
+    let action: () -> Void
+    @State private var finished = 0
+
+    var body: some View {
+        let loading = webTab.isLoading
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .stroke(ink.opacity(0.18), lineWidth: 2)
+                    .opacity(loading ? 1 : 0)
+                Circle()
+                    .trim(from: 0, to: loading ? max(0.05, webTab.progress) : 1)
+                    .stroke(ink.opacity(0.9), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .opacity(loading ? 1 : 0)
+                    .animation(.easeOut(duration: 0.3), value: webTab.progress)
+                Image(systemName: loading ? "xmark" : "arrow.clockwise")
+                    .font(.system(size: loading ? 9 : 14, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.rotate, value: finished)
+            }
+            .frame(width: 22, height: 22)
+            .frame(width: 40, height: 40)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(ink)
+        .animation(.easeInOut(duration: 0.25), value: loading)
+        .onChange(of: loading) { _, now in if !now { finished += 1 } }
+        .accessibilityLabel(loading ? "Stop loading" : "Reload")
     }
 }

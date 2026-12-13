@@ -10,6 +10,9 @@ struct BrowserView: View {
     @Environment(SyncModel.self) private var sync
     @Environment(ZenPasswordsModel.self) private var passwords
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settingsMounted = false
+    @State private var settingsRisen = false
+    @State private var settingsTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var model = model
@@ -24,15 +27,36 @@ struct BrowserView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(5)
             }
-            if model.isShowingSettings {
+            // "Same sky": Settings has no background of its own. It stays
+            // mounted while its groups sink away on closing.
+            if settingsMounted {
                 SettingsView()
                     .environment(sync)
                     .environment(passwords)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .environment(\.settingsRisen, settingsRisen)
+                    .transition(.identity)
                     .zIndex(6)
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: model.isShowingSettings)
+        .onChange(of: model.isShowingSettings, initial: true) { _, showing in
+            settingsTask?.cancel()
+            if showing {
+                settingsMounted = true
+                // One frame on screen hidden, then rise.
+                settingsTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled else { return }
+                    settingsRisen = true
+                }
+            } else {
+                settingsRisen = false
+                settingsTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled, !model.isShowingSettings else { return }
+                    settingsMounted = false
+                }
+            }
+        }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: model.isShowingLibrary)
         .sensoryFeedback(.selection, trigger: model.tabs.selectedID)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: model.isShowingTabSwitcher)
@@ -43,18 +67,7 @@ struct BrowserView: View {
             new > old ? .success : .impact(weight: .light)
         }
         .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
-        .alert("Passkey Sign-in Isn't Available Here",
-               isPresented: Binding(get: { model.passkeyFallbackURL != nil },
-                                    set: { if !$0 { model.passkeyFallbackURL = nil } }),
-               presenting: model.passkeyFallbackURL) { url in
-            Button("Open in Safari") {
-                model.openInSafari(url)
-                model.passkeyFallbackURL = nil
-            }
-            Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
-        } message: { _ in
-            Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
-        }
+        .modifier(BrowserAlerts())
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()
@@ -62,6 +75,10 @@ struct BrowserView: View {
         }
         .sheet(item: $model.peek, onDismiss: { model.peekDidDismiss() }) { peek in
             PeekView(webTab: peek)
+                .environment(model)
+        }
+        .sheet(isPresented: $model.isEditingSiteStyle) {
+            SiteStyleEditor()
                 .environment(model)
         }
         .sheet(isPresented: $model.isShowingSyncedTabs) {
@@ -117,6 +134,56 @@ struct BrowserView: View {
                    file: model.downloads.pendingPrivateExport?.fileURL) { _ in
             model.downloads.finishPrivateExport()
         }
+    }
+
+}
+
+/// The app-wide alerts, kept apart from BrowserView's body so the compiler
+/// can type-check it in reasonable time.
+private struct BrowserAlerts: ViewModifier {
+    @Environment(BrowserModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .alert("Passkey Sign-in Isn't Available Here",
+                   isPresented: Binding(get: { model.passkeyFallbackURL != nil },
+                                        set: { if !$0 { model.passkeyFallbackURL = nil } }),
+                   presenting: model.passkeyFallbackURL) { url in
+                Button("Open in Safari") {
+                    model.openInSafari(url)
+                    model.passkeyFallbackURL = nil
+                }
+                Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
+            } message: { _ in
+                Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
+            }
+            // HTTPS-only: the site has no working secure version.
+            .alert("Not Secure",
+                   isPresented: Binding(get: { model.insecurePrompt != nil },
+                                        set: { if !$0 { model.insecurePrompt = nil } }),
+                   presenting: model.insecurePrompt) { prompt in
+                Button("Continue to Site", role: .destructive) { model.continueInsecure(prompt) }
+                Button("Go Back", role: .cancel) { model.insecurePrompt = nil }
+            } message: { prompt in
+                Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
+            }
+            // Two-way Zen sync would delete several items in Zen: ask first.
+            .alert("Remove in Zen Too?",
+                   isPresented: Binding(get: { model.zen.pendingDeletion != nil },
+                                        set: { _ in }),
+                   presenting: model.zen.pendingDeletion) { _ in
+                Button("Remove in Zen", role: .destructive) { model.zen.confirmDeletion() }
+                Button("Keep in Zen", role: .cancel) { model.zen.keepInZen() }
+            } message: { pending in
+                Text(Self.zenDeletionMessage(pending))
+            }
+    }
+
+    static func zenDeletionMessage(_ pending: ZenSyncStore.PendingDeletion) -> String {
+        var parts: [String] = []
+        if pending.bookmarks > 0 { parts.append(pending.bookmarks == 1 ? "1 bookmark" : "\(pending.bookmarks) bookmarks") }
+        if pending.essentials > 0 { parts.append(pending.essentials == 1 ? "1 Essential" : "\(pending.essentials) Essentials") }
+        return "\(parts.joined(separator: " and ")) removed here would also be removed in Zen. Keep in Zen puts them back here instead."
     }
 }
 

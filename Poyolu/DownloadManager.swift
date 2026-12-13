@@ -29,6 +29,8 @@ final class DownloadManager: NSObject {
     @ObservationIgnored private var progressObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
     @ObservationIgnored private let stateStore: StateStore
     @ObservationIgnored private let bookmarkKey = "downloadFolderBookmark"
+    @ObservationIgnored private let streams = StreamSaver()
+    @ObservationIgnored private var streamModes: [UUID: BrowsingMode] = [:]
 
     nonisolated static var downloadsFolder: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -49,6 +51,58 @@ final class DownloadManager: NSObject {
         // Leftover private files from a previous run are deleted.
         try? FileManager.default.removeItem(at: Self.privateTempFolder)
         customFolderName = resolveCustomFolder()?.lastPathComponent
+        streams.onProgress = { [weak self] id, value in
+            guard let self, self.streamModes[id] == .normal else { return }
+            self.activeProgress[id] = value
+        }
+        streams.onFinish = { [weak self] id, file in self?.streamFinished(id, file: file) }
+    }
+
+    // MARK: - Video streams
+
+    /// Saves a stream (HLS) as one video file at the bit rate given (the
+    /// highest the stream offers).
+    func startStream(_ url: URL, bitrate: Int, title: String, cookies: [HTTPCookie], headers: [String: String],
+                     mode: BrowsingMode) {
+        let id = UUID()
+        streamModes[id] = mode
+        if mode == .normal {
+            list.add(DownloadRecord(id: id, filename: DownloadNamingForVideo.base(title) + ".mp4", sourceURL: url,
+                                    startedAt: Date()), mode: .normal)
+            activeProgress[id] = 0
+            save()
+        }
+        streams.start(url: url, bitrate: bitrate, title: title, cookies: cookies, headers: headers, id: id)
+    }
+
+    private func streamFinished(_ id: UUID, file: URL?) {
+        guard let mode = streamModes.removeValue(forKey: id) else {
+            if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+            return
+        }
+        activeProgress[id] = nil
+        if mode == .private {
+            if let file { pendingPrivateExport = PrivateExport(fileURL: file) }
+            return
+        }
+        guard let file else {
+            list.update(id) { if $0.state != .cancelled { $0.state = .failed } }
+            save()
+            return
+        }
+        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: Self.downloadsFolder.path)) ?? [])
+        let name = DownloadNaming.unique(file.lastPathComponent, existing: existing)
+        let destination = Self.downloadsFolder.appendingPathComponent(name)
+        let moved = (try? FileManager.default.moveItem(at: file, to: destination)) != nil
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        list.update(id) {
+            guard moved else { $0.state = .failed; return }
+            $0.state = .finished
+            $0.filename = name
+            $0.relativePath = name
+            $0.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+        }
+        save()
     }
 
     func start(_ download: WKDownload, mode: BrowsingMode) {
@@ -75,6 +129,7 @@ final class DownloadManager: NSObject {
         if let entry = downloads.values.first(where: { $0.1 == id }) {
             entry.0.cancel { _ in }
         }
+        if streamModes.removeValue(forKey: id) != nil { streams.cancel(id) }
         list.update(id) { $0.state = .cancelled }
         activeProgress[id] = nil
         save()

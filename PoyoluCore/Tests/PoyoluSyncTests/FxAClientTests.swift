@@ -43,6 +43,7 @@ final class FxAClientTests: XCTestCase {
         let items = Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!
             .queryItems!.map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(url.host, "accounts.firefox.com")
+        XCTAssertEqual(url.path, "/oauth")
         XCTAssertEqual(items["client_id"], FxAConfig.defaultClientID)
         XCTAssertEqual(items["code_challenge"], attempt.pkce.challenge)
         XCTAssertEqual(items["state"], attempt.state)
@@ -51,6 +52,30 @@ final class FxAClientTests: XCTestCase {
         let jwk = try JSONSerialization.jsonObject(with: Base64URL.decode(items["keys_jwk"]!)!) as! [String: String]
         XCTAssertEqual(jwk["kty"], "EC")
         XCTAssertEqual(jwk["crv"], "P-256")
+    }
+
+    /// The rules accounts.firefox.com checks the authorization query
+    /// against (fxa-settings OAuthIntegrationData); one broken rule is a
+    /// "Bad Request: Invalid Query Parameters" page instead of sign-in.
+    func testAuthorizationURLPassesAccountsQueryValidation() {
+        let attempt = FxASignInAttempt()
+        let url = attempt.authorizationURL(config: .production, email: "someone@example.com")
+        let items = Dictionary(uniqueKeysWithValues: URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            .queryItems!.map { ($0.name, $0.value ?? "") })
+        let urlSafe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]+$")
+        func matches(_ text: String) -> Bool {
+            urlSafe.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+        // redirect_uri must be a URL or the pairing URN, so it's left out.
+        XCTAssertNil(items["redirect_uri"])
+        XCTAssertTrue(items["client_id"]!.allSatisfy(\.isHexDigit))
+        XCTAssertTrue(["signin", "signup", "email", "force_auth", "pairing"].contains(items["action"]!))
+        XCTAssertTrue(["offline", "online"].contains(items["access_type"]!))
+        XCTAssertEqual(items["code_challenge_method"], "S256")
+        XCTAssertTrue((43...128).contains(items["code_challenge"]!.count))
+        XCTAssertTrue(matches(items["keys_jwk"]!))
+        XCTAssertFalse(items["scope"]!.isEmpty)
+        XCTAssertEqual(items["email"], "someone@example.com")
     }
 
     func testWebChannelStatusLinkAndLogin() throws {

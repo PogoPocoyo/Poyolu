@@ -9,6 +9,8 @@ struct WebViewHost: UIViewRepresentable {
     /// Room left under the page for the floating bar, so the end of the
     /// page can scroll clear of it.
     var bottomInset: CGFloat = 0
+    /// A pinch to put on the page's holder (see WebTab.pagePinch).
+    var pinch: UIGestureRecognizer? = nil
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -19,6 +21,7 @@ struct WebViewHost: UIViewRepresentable {
 
     func updateUIView(_ container: UIView, context: Context) {
         if webView.superview !== container { attach(to: container) }
+        if let pinch, pinch.view !== container { container.addGestureRecognizer(pinch) }
         applyInset()
     }
 
@@ -28,6 +31,7 @@ struct WebViewHost: UIViewRepresentable {
         webView.frame = container.bounds
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         container.addSubview(webView)
+        if let pinch, pinch.view !== container { container.addGestureRecognizer(pinch) }
         applyInset()
     }
 

@@ -5,14 +5,22 @@ import SwiftUI
 /// with the title and site colour under each, over the dimmed background.
 /// Along the bottom: New Tab, the tab group menu and Done. Scroll up at the
 /// top to show the Settings gear.
-struct SpotOverview: View {
+struct SpotOverview: View, Equatable {
     @Environment(BrowserModel.self) private var model
     let size: CGSize
     let insets: EdgeInsets
-    @Binding var cardFrames: [UUID: CGRect]
+    let cardFrames: CardFrames
     /// The card the live page is flying into (or out of): drawn by the
     /// page itself until it lands.
     let hiddenCard: UUID?
+    /// Called when that card moves, so the flying page follows it.
+    let hiddenCardMoved: () -> Void
+    /// Tells the main screen whether the group on show has any website
+    /// tabs (an empty group shows the plain background, no page picture).
+    let showsTabsChanged: (Bool) -> Void
+    /// Tells the main screen which tab group is on show, so the background
+    /// can take that group's colour.
+    let shownGroupChanged: (UUID?) -> Void
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
@@ -35,10 +43,29 @@ struct SpotOverview: View {
     @State private var dragStart: CGPoint?
     @State private var dragSlot: CGRect = .zero
     @State private var dragHover: TabSection?
-    @State private var segmentFrames: [TabSection: CGRect] = [:]
+    /// Where each group sits in the switcher, for dropping a lifted card on
+    /// it. Not observed: only read while dragging.
+    @State private var segmentFrames = SegmentFrames()
+    /// The switcher's natural width, so it hugs its groups until they
+    /// outgrow the bar and then scrolls.
+    @State private var segmentsWidth: CGFloat = 0
+    /// The group being renamed, and the name being typed.
+    @State private var renaming: UUID?
+    @State private var newName = ""
+    /// The group being named was just made (the alert says New, not Rename).
+    @State private var renamingNew = false
     @State private var menuTab: UUID?
-    /// True while a lifted card is held; drops it however the touch ends.
-    @GestureState private var holding = false
+    /// Safari-style swipe to close: the card being swiped sideways, and how far.
+    @State private var swipeID: UUID?
+    @State private var swipeX: CGFloat = 0
+
+    /// The main screen redraws on every frame of a pinch; the grid only
+    /// needs to when what it's given changes (the closures always point at
+    /// the same screen). What it reads from the model still updates it.
+    nonisolated static func == (lhs: SpotOverview, rhs: SpotOverview) -> Bool {
+        lhs.size == rhs.size && lhs.insets == rhs.insets && lhs.hiddenCard == rhs.hiddenCard
+            && lhs.cardFrames === rhs.cardFrames
+    }
 
     private var W: CGFloat { size.width }
     private var H: CGFloat { size.height }
@@ -102,7 +129,16 @@ struct SpotOverview: View {
             bottomBar
         }
         .frame(width: W, height: H)
-        .onChange(of: holding) { _, held in if !held, dragID != nil { drop() } }
+        .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+                .textInputAutocapitalization(.words)
+            Button(renamingNew ? "Save" : "Rename") {
+                if let id = renaming { model.spaces.rename(id, to: newName) }
+                renaming = nil
+            }
+            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
             if showing {
                 shown = model.overviewSection ?? currentSection
@@ -113,6 +149,18 @@ struct SpotOverview: View {
             }
         }
         .onAppear { shown = currentSection }
+        .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
+        .onChange(of: shown, initial: true) { _, section in
+            if case .space(let id) = section { shownGroupChanged(id) } else { shownGroupChanged(nil) }
+        }
+    }
+
+    /// Notes where a card is. Only the card the page is flying to makes
+    /// the main screen redraw.
+    private func record(_ frame: CGRect, for id: UUID) {
+        guard cardFrames[id] != frame else { return }
+        cardFrames[id] = frame
+        if id == hiddenCard { hiddenCardMoved() }
     }
 
     // MARK: Grid
@@ -187,17 +235,20 @@ struct SpotOverview: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
+                // The current tab's ring sits just outside the card with a
+                // clear gap, its corners concentric with the card's, so it
+                // never merges into a white page as an uneven frame.
                 .overlay {
                     if selected {
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(Color.white.opacity(0.9), lineWidth: 3)
-                            .padding(-1.5)
+                        RoundedRectangle(cornerRadius: 26.5, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.92), lineWidth: 2.5)
+                            .padding(-4.5)
                     }
                 }
-                .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
                 .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .onAppear { cardFrames[tab.id] = proxy.frame(in: .named("spot")) }
-                .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
+                .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
+                .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
                 .overlay(alignment: .topTrailing) {
                     Button {
                         closeTab(tab.id)
@@ -212,7 +263,17 @@ struct SpotOverview: View {
                     }
                     .buttonStyle(SinkButtonStyle())
                     .accessibilityLabel("Close \(tab.displayTitle)")
+                    // Fades in once the page has landed in its card,
+                    // rather than popping in as the card takes over.
+                    .opacity(hiddenCard == tab.id ? 0 : 1)
+                    .transaction(value: hiddenCard == tab.id) { t in
+                        // The hand-over itself is instant; this fade isn't.
+                        t.disablesAnimations = false
+                        t.animation = .easeOut(duration: 0.22)
+                    }
                 }
+                // The card itself swaps with the landed page in one frame:
+                // the two show the same picture, so nothing visibly jumps.
                 .opacity(hiddenCard == tab.id ? 0 : 1)
             }
             .frame(width: width, height: width * 1.372)
@@ -232,9 +293,13 @@ struct SpotOverview: View {
         .shadow(color: .black.opacity(dragID == tab.id ? 0.45 : 0), radius: 24, y: 18)
         .offset(dragID == tab.id ? dragShift(tab.id) : .zero)
         .animation(.spring(response: 0.3, dampingFraction: 0.75), value: dragID == tab.id)
+        // Swiped sideways, the card follows the finger and fades.
+        .offset(x: swipeID == tab.id ? swipeX : 0)
+        .opacity(swipeID == tab.id ? max(0, 1 - abs(swipeX) / (W * 0.8)) : 1)
         .contentShape(Rectangle())
         .onTapGesture { if let frame = cardFrames[tab.id] { open(tab.id, frame) } }
-        .gesture(liftGesture(tab), including: hiddenCard == tab.id ? .none : .all)
+        .gesture(liftGesture(tab))
+        .gesture(swipeGesture(tab, width: width))
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
@@ -339,21 +404,77 @@ struct SpotOverview: View {
                 segment(.space(space.id)) {
                     Text(groupName(space)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 }
+                // Hold a group to rename that group. (A context menu here
+                // could keep the first group's action, so it renamed the
+                // wrong one.)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { shown = .space(space.id) }
+                    model.enterSpace(space.id)
+                    startRenaming(spaceID: space.id)
+                })
             }
+            // A new, empty tab group, at the end of the groups.
+            Button(action: addGroup) {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.55))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Tab Group")
         }
         .padding(4)
-        return ViewThatFits(in: .horizontal) {
-            segments
-                .spotGlass(Capsule())
-            ScrollView(.horizontal) {
-                segments
-            }
-            .scrollIndicators(.hidden)
-            .frame(width: W - 144)
-            .spotGlass(Capsule())
-            .clipShape(Capsule())
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if abs(width - segmentsWidth) > 0.5 { segmentsWidth = width }
         }
-        .frame(maxWidth: W - 144)
+        // One copy of the groups, in a scroll view that only scrolls when
+        // they don't fit. (Two copies, measured against each other, could
+        // keep re-measuring each other and freeze the grid.)
+        return ScrollView(.horizontal) {
+            segments
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(width: max(1, min(segmentsWidth, W - 144)), height: 48)
+        .spotGlass(Capsule())
+        .clipShape(Capsule())
+    }
+
+    private func addGroup() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+            let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
+            shown = .space(space.id)
+            groupsMenu = false
+            // A real Space at once: current, with its own start page.
+            model.enterSpace(space.id)
+            // As in Safari, name it straight away (or keep the default).
+            startRenaming(spaceID: space.id, new: true)
+        }
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    /// Deletes a group. Its tabs aren't lost: they move to the first
+    /// remaining group, which the grid then shows.
+    private func deleteGroup(_ id: UUID) {
+        let hadTabs = !model.tabsInSpace(id).filter { $0.url != nil }.isEmpty
+        model.removeSpace(id)
+        let current = model.spaces.currentID
+        shown = .space(current)
+        model.enterSpace(current)
+        if hadTabs, let space = model.spaces.space(current) {
+            model.showToast("Tabs moved to \(groupName(space))")
+        }
+    }
+
+    /// Asks for a new name for one group, found by its id at that moment.
+    private func startRenaming(spaceID: UUID, new: Bool = false) {
+        guard let space = model.spaces.space(spaceID) else { return }
+        renamingNew = new
+        newName = space.name
+        renaming = spaceID
     }
 
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
@@ -364,6 +485,9 @@ struct SpotOverview: View {
                 shown = section
                 groupsMenu = false
             }
+            // A group is a Space: choosing it makes it the current one, so
+            // the start page, new tabs and the next launch follow it.
+            if case .space(let id) = section { model.enterSpace(id) }
         } label: {
             label()
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
@@ -395,11 +519,13 @@ struct SpotOverview: View {
                 Divider().overlay(Color.white.opacity(0.1))
             }
             groupRow("Done", symbol: "checkmark") { done(shown) }
-            Divider().overlay(Color.white.opacity(0.1))
-            groupRow("New Empty Tab Group", symbol: "plus.square.on.square") {
-                let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
-                shown = .space(space.id)
-                model.showToast("New tab group")
+            if case .space(let id) = shown, let space = model.spaces.space(id) {
+                Divider().overlay(Color.white.opacity(0.1))
+                groupRow("Rename Group", symbol: "pencil") { startRenaming(spaceID: space.id) }
+                if model.spaces.spaces.count > 1 {
+                    Divider().overlay(Color.white.opacity(0.1))
+                    groupRow("Delete Group", symbol: "trash", destructive: true) { deleteGroup(space.id) }
+                }
             }
             if !tabs.isEmpty {
                 Divider().overlay(Color.white.opacity(0.1))
@@ -512,8 +638,8 @@ struct SpotOverview: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { open(tab.id, proxy.frame(in: .named("spot"))) }
-            .onAppear { cardFrames[tab.id] = proxy.frame(in: .named("spot")) }
-            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in cardFrames[tab.id] = frame }
+            .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
+            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
             .opacity(hiddenCard == tab.id ? 0 : 1)
         }
         .frame(height: 74)
@@ -561,27 +687,59 @@ struct SpotOverview: View {
         .animation(Spot.motion, value: searchShown)
     }
 
+    // MARK: Swipe to close
+
+    /// Swipe a card left or right to close its tab, as in Safari: past
+    /// about half a card, or flicked, it flies off and the others close up;
+    /// otherwise it springs back.
+    private func swipeGesture(_ tab: TabRecord, width: CGFloat) -> CardSwipeGesture {
+        CardSwipeGesture { dx in
+            guard dragID == nil, menuTab == nil, hiddenCard != tab.id,
+                  swipeID == nil || swipeID == tab.id else { return }
+            swipeID = tab.id
+            swipeX = dx
+        } ended: { dx, velocity in
+            guard swipeID == tab.id else { return }
+            let flick = dx + velocity * 0.2
+            if abs(dx) > width * 0.45 || (abs(flick) > width * 1.2 && abs(velocity) > 500) {
+                let direction: CGFloat = (abs(flick) > abs(dx) ? flick : dx) < 0 ? -1 : 1
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeOut(duration: 0.2)) { swipeX = direction * W }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    closeTab(tab.id)
+                    // Reset once the card has gone, so it never flashes back.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        if swipeID == tab.id { swipeID = nil; swipeX = 0 }
+                    }
+                }
+            } else {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    swipeX = 0
+                    swipeID = nil
+                }
+            }
+        }
+    }
+
     // MARK: Lift and reorder
 
-    private func liftGesture(_ tab: TabRecord) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.32)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("spot")))
-            .updating($holding) { value, state, _ in
-                if case .second(true, _) = value { state = true }
-            }
-            .onChanged { value in
-                guard case .second(true, let drag) = value else { return }
-                if dragID == nil { lift(tab) }
-                guard let drag, dragID == tab.id else { return }
-                if dragStart == nil {
-                    let slot = dragSlot
-                    dragStart = drag.startLocation
-                    dragGrab = CGSize(width: drag.startLocation.x - slot.minX, height: drag.startLocation.y - slot.minY)
-                }
-                dragPoint = drag.location
-                reorder(at: drag.location)
-            }
-            .onEnded { _ in drop() }
+    private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
+        CardLiftGesture { point in
+            // Not while this tab's page is still landing in its card.
+            guard swipeID == nil, hiddenCard != tab.id else { return }
+            if dragID == nil { lift(tab) }
+            guard dragID == tab.id else { return }
+            let slot = dragSlot
+            dragStart = point
+            dragGrab = CGSize(width: point.x - slot.minX, height: point.y - slot.minY)
+            dragPoint = point
+        } moved: { point in
+            guard dragID == tab.id else { return }
+            dragPoint = point
+            reorder(at: point)
+        } ended: {
+            if dragID == tab.id { drop() }
+        }
     }
 
     private func lift(_ tab: TabRecord) {
@@ -619,7 +777,7 @@ struct SpotOverview: View {
     /// lights a tab group in the pill when it hovers there.
     private func reorder(at point: CGPoint) {
         guard let id = dragID, var order = dragOrder else { return }
-        let hover = segmentFrames.first { $0.value.insetBy(dx: -4, dy: -10).contains(point) }?.key
+        let hover = segmentFrames.section(containing: point)
         if hover != dragHover {
             if hover != nil { UISelectionFeedbackGenerator().selectionChanged() }
             dragHover = hover
@@ -771,5 +929,20 @@ struct IncognitoIcon: View {
             context.stroke(glasses, with: .foreground, lineWidth: 1.9 * k)
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Where each group sits in the switcher (see SpotOverview.segmentFrames).
+@MainActor
+final class SegmentFrames {
+    private var frames: [TabSection: CGRect] = [:]
+
+    subscript(section: TabSection) -> CGRect? {
+        get { frames[section] }
+        set { frames[section] = newValue }
+    }
+
+    func section(containing point: CGPoint) -> TabSection? {
+        frames.first { $0.value.insetBy(dx: -4, dy: -10).contains(point) }?.key
     }
 }
