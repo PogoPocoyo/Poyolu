@@ -1,8 +1,33 @@
+import UIKit
 import Foundation
 import PoyoluCore
 
 /// JavaScript that Poyolu injects into pages. All of it is Poyolu's own.
+/// How dark Dark Page makes a site: true black (best on OLED screens) or
+/// a soft dark grey like the system's own dark mode.
+enum DarkShade: String, CaseIterable, Identifiable {
+    case black, tinted
+
+    static let key = "poyolu.darkShade"
+    static var current: DarkShade {
+        UserDefaults.standard.string(forKey: key).flatMap(DarkShade.init(rawValue:)) ?? .tinted
+    }
+
+    var id: String { rawValue }
+    var title: String { self == .black ? "AMOLED black" : "Tinted black" }
+    /// How far the page's colours are inverted: all the way turns white
+    /// into #000; 0.89 turns it into #1C1C1C, a dark grey.
+    var invert: Double { self == .black ? 1 : 0.89 }
+    /// The page background that results, for the space around the page
+    /// and the navigation bar.
+    var color: UIColor { self == .black ? .black : UIColor(white: 0.11, alpha: 1) }
+}
+
 enum PageScripts {
+    /// 1 when Dark Page's style is on the page now (auto mode may have
+    /// taken it off a page that is dark already).
+    static let darkModeActive = "document.getElementById('poyolu-dark-mode') ? 1 : 0"
+
     static let resourceMessage = "poyoluResources"
     static let passkeyMessage = "poyoluPasskey"
 
@@ -148,17 +173,19 @@ enum PageScripts {
     /// Website dark mode: inverts the page and re-inverts media, so most
     /// light sites read as dark. `auto` (Dark Pages for every site) takes
     /// it off again once the page turns out to have a dark look of its own.
-    static func setDarkMode(_ enabled: Bool, auto: Bool = false) -> String {
+    static func setDarkMode(_ enabled: Bool, auto: Bool = false, shade: DarkShade = .current) -> String {
         """
         (() => {
           const id = 'poyolu-dark-mode';
           let style = document.getElementById(id);
           if (!\(enabled ? "true" : "false")) { if (style) { style.remove(); } return 0; }
+          if (style && style.dataset.shade !== '\(shade.rawValue)') { style.remove(); style = null; }
           if (!style) {
             style = document.createElement('style');
+            style.dataset.shade = '\(shade.rawValue)';
             style.id = id;
             style.textContent = `
-              html { filter: invert(1) hue-rotate(180deg) !important; background: #fff !important; }
+              html { filter: invert(\(shade.invert)) hue-rotate(180deg) !important; background: #fff !important; }
               img, video, picture, canvas, svg image, iframe, embed, object,
               [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
             `;

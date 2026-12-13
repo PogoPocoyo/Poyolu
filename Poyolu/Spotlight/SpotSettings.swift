@@ -378,6 +378,24 @@ private struct WebsitesPane: View {
                               subtitle: "A playing video keeps going in a small window when you leave Poyolu",
                               isOn: model.autoPictureInPicture) { on in model.autoPictureInPicture = on }
             }
+            SpotLabel("Dark page shade")
+            SpotGroup {
+                ForEach(DarkShade.allCases) { shade in
+                    Button {
+                        model.darkShade = shade
+                    } label: {
+                        SpotRow(title: shade.title,
+                                subtitle: shade == .black ? "True black, for OLED screens" : "Dark grey, like the system's dark mode") {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(Spot.accent)
+                                .opacity(model.darkShade == shade ? 1 : 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.darkShade == shade ? .isSelected : [])
+                }
+            }
             Text("Turn Dark Page off (or on) for one site from This Site in a page's ··· menu.")
                 .font(.system(size: 13))
                 .foregroundStyle(Spot.secondary)

@@ -274,7 +274,40 @@ final class WebTab: NSObject, Identifiable {
 
     // MARK: - Site colour
 
+    /// Dark Page's style is on the current page: the space around the page
+    /// and the bar take its dark colour instead of the site's own.
+    private(set) var darkActive = false {
+        didSet {
+            guard darkActive != oldValue else { return }
+            applyDarkSurroundings()
+        }
+    }
+
+    private func applyDarkSurroundings() {
+        // No white strips above and below the page (status bar, overscroll).
+        webView.underPageBackgroundColor = darkActive ? DarkShade.current.color : nil
+        updateSiteColor()
+    }
+
+    /// Asks the page whether Dark Page is on (auto mode decides only once
+    /// the page has loaded).
+    private func refreshDarkActive() {
+        webView.evaluateJavaScript(PageScripts.darkModeActive) { [weak self] result, _ in
+            onMain { self?.darkActive = (result as? Int ?? 0) == 1 }
+        }
+    }
+
+    private func wantsDark(for url: URL?) -> Bool {
+        let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
+        return prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
+    }
+
     private func updateSiteColor() {
+        if darkActive {
+            let dark = DarkShade.current.color
+            if dark != siteColor { siteColor = dark }
+            return
+        }
         let color = webView.themeColor ?? webView.underPageBackgroundColor
         // Ignore fully transparent colours; they'd make the island invisible.
         var alpha: CGFloat = 1
@@ -359,7 +392,13 @@ final class WebTab: NSObject, Identifiable {
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
         webView.pageZoom = prefs.zoom ?? 1.0
         let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
-        webView.evaluateJavaScript(PageScripts.setDarkMode(dark, auto: prefs.darkMode == nil), completionHandler: nil)
+        webView.evaluateJavaScript(PageScripts.setDarkMode(dark, auto: prefs.darkMode == nil)) { [weak self] _, _ in
+            onMain {
+                guard let self else { return }
+                if self.darkActive { self.applyDarkSurroundings() }
+                self.refreshDarkActive()
+            }
+        }
         prepareScripts(for: url)
         if reloadForDesktopChange {
             applyDesktopMode(for: url)
@@ -581,6 +620,9 @@ extension WebTab: WKNavigationDelegate {
         countedResources.removeAll()
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
+        // Dark from the first frame when the page will be darkened (checked
+        // again once it has loaded).
+        darkActive = wantsDark(for: webView.url)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -593,6 +635,7 @@ extension WebTab: WKNavigationDelegate {
         navigationStart = nil
         endRefreshing()
         updateSiteColor()
+        refreshDarkActive()
         host?.webTabDidFinishLoad(self)
         scheduleSnapshot(after: 0.6)
         schedulePageShot()

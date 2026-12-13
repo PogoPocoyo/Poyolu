@@ -285,6 +285,14 @@ final class BrowserModel {
 
     // MARK: - Website settings (Settings › Websites)
 
+    /// How dark Dark Page makes sites (Settings > Websites).
+    var darkShade: DarkShade = DarkShade.current {
+        didSet {
+            UserDefaults.standard.set(darkShade.rawValue, forKey: DarkShade.key)
+            for webTab in webTabs.values { webTab.applySitePreferences(reloadForDesktopChange: false) }
+        }
+    }
+
     /// Darken every site that has no dark look of its own.
     var darkPagesEverywhere: Bool = UserDefaults.standard.bool(forKey: "poyolu.darkPages") {
         didSet {
