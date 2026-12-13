@@ -128,6 +128,8 @@ final class WebTab: NSObject, Identifiable {
         }
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
+        // Look like Mobile Safari to sites, not like an in-app web view.
+        configuration.applicationNameForUserAgent = SafariUserAgent.applicationName
         configuration.preferences.isElementFullscreenEnabled = true
         // Pages can't open windows on their own; only user taps reach
         // createWebViewWith, which opens a new tab.
