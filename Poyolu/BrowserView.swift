@@ -10,6 +10,9 @@ struct BrowserView: View {
     @Environment(SyncModel.self) private var sync
     @Environment(ZenPasswordsModel.self) private var passwords
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settingsMounted = false
+    @State private var settingsRisen = false
+    @State private var settingsTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var model = model
@@ -24,15 +27,36 @@ struct BrowserView: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(5)
             }
-            if model.isShowingSettings {
+            // "Same sky": Settings has no background of its own. It stays
+            // mounted while its groups sink away on closing.
+            if settingsMounted {
                 SettingsView()
                     .environment(sync)
                     .environment(passwords)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .environment(\.settingsRisen, settingsRisen)
+                    .transition(.identity)
                     .zIndex(6)
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: model.isShowingSettings)
+        .onChange(of: model.isShowingSettings, initial: true) { _, showing in
+            settingsTask?.cancel()
+            if showing {
+                settingsMounted = true
+                // One frame on screen hidden, then rise.
+                settingsTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled else { return }
+                    settingsRisen = true
+                }
+            } else {
+                settingsRisen = false
+                settingsTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(700))
+                    guard !Task.isCancelled, !model.isShowingSettings else { return }
+                    settingsMounted = false
+                }
+            }
+        }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: model.isShowingLibrary)
         .sensoryFeedback(.selection, trigger: model.tabs.selectedID)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: model.isShowingTabSwitcher)

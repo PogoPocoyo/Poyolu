@@ -121,6 +121,7 @@ struct SpotLabel: View {
 
 /// Rows on a rounded translucent card, divided by hairlines.
 struct SpotGroup<Content: View>: View {
+    @Environment(\.spotGroupGlass) private var glass
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -134,7 +135,16 @@ struct SpotGroup<Content: View>: View {
                 }
             }
         }
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Spot.groupFill))
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+            if glass {
+                // Frosted glass over the moving background.
+                shape.fill(.ultraThinMaterial).overlay(shape.fill(Spot.groupFill))
+                    .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.6))
+            } else {
+                shape.fill(Spot.groupFill)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }

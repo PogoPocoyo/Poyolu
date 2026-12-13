@@ -102,6 +102,12 @@ struct SpotBrowser: View {
                 Color.black
                     .opacity(backgroundDim)
                     .allowsHitTesting(false)
+                // Settings opens over this same sky, dimmed.
+                Color.black
+                    .opacity(settingsUp ? 0.42 : 0)
+                    .allowsHitTesting(false)
+                    .animation(Spot.motion, value: settingsUp)
+                ZStack(alignment: .topLeading) {
                 pageBackdrop
                 homeLayer
                 SpotOverview(size: size, insets: insets, cardFrames: cardFrames,
@@ -127,6 +133,16 @@ struct SpotBrowser: View {
                 historyPopover
                 toastView
                 SpotShareSheet(size: size)
+                }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                // Settings ("Same sky"): everything but the background
+                // drifts up and fades as Settings floats in over it, and
+                // comes back down once Settings has gone.
+                .offset(y: settingsUp ? -70 : 0)
+                .opacity(settingsUp ? 0 : 1)
+                .blur(radius: settingsUp ? 8 : 0)
+                .allowsHitTesting(!settingsUp)
+                .animation(settingsUp ? Spot.motion : Spot.motion.delay(0.15), value: settingsUp)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .coordinateSpace(.named("spot"))
@@ -218,13 +234,18 @@ struct SpotBrowser: View {
     /// Whether an opaque screen hides the whole background (the page
     /// itself, search over the page, Settings or the Library).
     private var backdropHidden: Bool {
+        // Settings shows this background through its glass: keep it moving.
+        if settingsUp { return false }
         let pinching = model.selectedWebTab?.isPinching == true
         // In the tab grid the page's own blurred picture covers it (when
         // the page has one).
         let gridCovers = gridShowsPage && model.selectedWebTab?.snapshot != nil
         return (mode == .page && !pinching && swipeDX == 0) || (mode == .search && searchFrom == .page) || gridCovers
-            || model.isShowingSettings || model.isShowingLibrary
+            || model.isShowingLibrary
     }
+
+    /// Settings is open: it shows over this screen's own background.
+    private var settingsUp: Bool { model.isShowingSettings }
 
     /// Pauses the background once the covering screen has finished arriving,
     /// and resumes it at once when it starts to leave.

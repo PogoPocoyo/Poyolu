@@ -15,6 +15,7 @@ struct SettingsView: View {
     @Environment(SyncModel.self) private var sync
     @Environment(ZenPasswordsModel.self) private var passwords
     @State private var path: [SettingsPane] = []
+    @Environment(\.settingsRisen) private var risen
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -23,6 +24,10 @@ struct SettingsView: View {
                     destination(pane)
                 }
         }
+        // Opened straight on an inner pane: that pane fades in and out
+        // (the root's groups rise and sink on their own).
+        .opacity(risen || path.isEmpty ? 1 : 0)
+        .animation(Spot.motion, value: risen)
         .tint(.white)
         .preferredColorScheme(.dark)
         .onAppear {
@@ -97,6 +102,7 @@ private struct SpotPane<Content: View>: View {
         ScrollView {
             VStack(spacing: 0) {
                 SpotHeader(title: title, large: large, back: back)
+                    .skyRise(large ? -1 : 0, enabled: large)
                 content
                 Color.clear.frame(height: 40)
             }
@@ -104,7 +110,12 @@ private struct SpotPane<Content: View>: View {
             .foregroundStyle(.white)
         }
         .scrollIndicators(.hidden)
-        .background(Spot.pageBackground.ignoresSafeArea())
+        // The root ("Same sky") is glass over the start page's own moving
+        // background; inner panes sit on a dark, almost opaque page so
+        // they read cleanly as they slide over it.
+        .background((large ? Color.clear : Spot.pageBackground.opacity(0.92)).ignoresSafeArea())
+        .containerBackground(Color.clear, for: .navigation)
+        .environment(\.spotGroupGlass, large)
         .toolbar(.hidden, for: .navigationBar)
         // The bar is hidden, so swiping from the edge goes back by hand.
         .simultaneousGesture(
@@ -149,6 +160,7 @@ private struct SettingsRootPane: View {
                 }
                 .buttonStyle(.plain)
             }
+            .skyRise(0)
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
@@ -156,21 +168,25 @@ private struct SettingsRootPane: View {
                             value: model.settings.contentBlocking ? "On" : "Off") { open(.privacy) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
+            .skyRise(1)
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Tabs", value: model.archiveAfter == .never ? "Keep open"
                             : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
                 SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
             }
+            .skyRise(2)
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Sync", value: sync.isSignedIn ? (sync.email ?? "On") : "Off") { open(.sync) }
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
             }
+            .skyRise(3)
             Text("Poyolu for iPhone")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.vertical, 22)
+                .skyRise(4)
         }
     }
 
@@ -785,5 +801,57 @@ private struct NavigationBarPane: View {
         default:
             Image(systemName: kind.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
         }
+    }
+}
+
+// MARK: - "Same sky" opening
+
+private struct SettingsRisenKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+private struct SpotGroupGlassKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// False while Settings is arriving or leaving: its groups wait below,
+    /// faded, and rise into place when this turns true.
+    var settingsRisen: Bool {
+        get { self[SettingsRisenKey.self] }
+        set { self[SettingsRisenKey.self] = newValue }
+    }
+
+    /// Groups drawn as frosted glass (Settings over the moving background).
+    var spotGroupGlass: Bool {
+        get { self[SpotGroupGlassKey.self] }
+        set { self[SpotGroupGlassKey.self] = newValue }
+    }
+}
+
+/// One piece of the Settings root floating up into place, each a little
+/// later and from a little further down than the one above it; leaving,
+/// they sink away in the opposite order.
+private struct SkyRise: ViewModifier {
+    @Environment(\.settingsRisen) private var risen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let index: Int
+    let enabled: Bool
+    private static let count = 5
+
+    func body(content: Content) -> some View {
+        let lift: CGFloat = index < 0 ? 40 : 90 + CGFloat(index) * 30
+        let shown = risen || !enabled
+        let delay = risen ? 0.12 + 0.06 * Double(index + 1) : 0.03 * Double(Self.count - index)
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : lift)
+            .animation(.timingCurve(0.22, 0.9, 0.24, 1, duration: 0.62).delay(delay), value: risen)
+    }
+}
+
+private extension View {
+    func skyRise(_ index: Int, enabled: Bool = true) -> some View {
+        modifier(SkyRise(index: index, enabled: enabled))
     }
 }
