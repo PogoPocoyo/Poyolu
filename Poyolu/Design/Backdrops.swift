@@ -74,25 +74,29 @@ struct StartBackdrop: View {
     var forcePrivate = false
 
     var body: some View {
+        let isPrivate = model.selectedMode == .private || forcePrivate
         Group {
-            if model.selectedMode == .private || forcePrivate {
-                // Private: the same drift, drained of colour, dark and dull.
-                HazeBackdrop(colors: (UIColor(white: 0.30, alpha: 1), UIColor(white: 0.40, alpha: 1),
-                                      UIColor(white: 0.14, alpha: 1)), drift: drift, active: active,
-                             monochrome: true)
-                    .saturation(0)
-                    .overlay(Color.black.opacity(0.35))
-            } else if background == StartBackground.spotlight.rawValue {
+            if background == StartBackground.spotlight.rawValue && !isPrivate {
                 SpotlightBackdrop()
             } else {
-                HazeBackdrop(colors: hazeColors, drift: drift, active: active)
+                // One drift for normal and Private, so switching to Private
+                // never shows the old colours fading out: its output turns
+                // black and white at once (the picture then eases to grey).
+                HazeBackdrop(colors: isPrivate ? Self.privateColors : hazeColors, drift: drift, active: active,
+                             monochrome: isPrivate)
+                    .overlay(Color.black.opacity(isPrivate ? 0.35 : 0))
             }
         }
+        .transaction { $0.animation = nil }
         .overlay { if grain { FilmGrain(active: active) } }
         .clipped()
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }
+
+    /// Private: the same drift, drained of colour, dark and dull.
+    static let privateColors = (UIColor(white: 0.30, alpha: 1), UIColor(white: 0.40, alpha: 1),
+                                UIColor(white: 0.14, alpha: 1))
 
     /// The tab group's chosen colour, the most recent page's colour, or the
     /// chosen palette.
