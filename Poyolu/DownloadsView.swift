@@ -10,6 +10,8 @@ struct DownloadsView: View {
     /// Set when shown inside the Library, which closes as a whole.
     var onDone: (() -> Void)? = nil
     @State private var previewURL: URL?
+    @State private var previewAccess: DownloadManager.FileAccess?
+    @State private var pendingFileDeletion: DownloadRecord?
 
     var body: some View {
         let downloads = model.downloads
@@ -17,9 +19,17 @@ struct DownloadsView: View {
             List {
                 ForEach(downloads.list.records) { record in
                     row(record)
-                        .swipeActions {
-                            Button(role: .destructive) { downloads.remove(record.id) } label: {
-                                Label("Delete", systemImage: "trash")
+                        .swipeActions(allowsFullSwipe: false) {
+                            if record.state != .inProgress {
+                                Button { downloads.removeEntry(record.id) } label: {
+                                    Label("Remove from List", systemImage: "minus.circle")
+                                }
+                                if record.state == .finished,
+                                   record.savedToFolder == nil || record.externalFolderBookmark != nil {
+                                    Button(role: .destructive) { pendingFileDeletion = record } label: {
+                                        Label("Delete File…", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                 }
@@ -49,13 +59,26 @@ struct DownloadsView: View {
                 }
             }
             .quickLookPreview($previewURL)
+            .onChange(of: previewURL) { _, url in if url == nil { previewAccess = nil } }
+            .confirmationDialog("Delete downloaded file?",
+                                isPresented: Binding(get: { pendingFileDeletion != nil },
+                                                     set: { if !$0 { pendingFileDeletion = nil } }),
+                                titleVisibility: .visible, presenting: pendingFileDeletion) { record in
+                Button("Delete File", role: .destructive) {
+                    if !downloads.deleteFile(record.id) { model.showToast("Couldn’t delete the file. Check Files.") }
+                    pendingFileDeletion = nil
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { record in
+                Text("“\(record.filename)” will be deleted from storage, not just removed from the list.")
+            }
         }
     }
 
     @ViewBuilder
     private func row(_ record: DownloadRecord) -> some View {
         let downloads = model.downloads
-        let fileURL = downloads.fileURL(for: record)
+        let localURL = record.savedToFolder == nil ? downloads.previewFile(for: record)?.url : nil
         HStack(spacing: 12) {
             Image(systemName: icon(for: record))
                 .font(.title2)
@@ -89,14 +112,22 @@ struct DownloadsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel download")
-            } else if let fileURL {
-                ShareLink(item: fileURL) { Image(systemName: "square.and.arrow.up") }
+            } else if let localURL {
+                ShareLink(item: localURL) { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Share \(record.filename)")
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { if let fileURL { previewURL = fileURL } }
+        .onTapGesture {
+            guard record.state == .finished else { return }
+            if let file = downloads.previewFile(for: record) {
+                previewAccess = file
+                previewURL = file.url
+            } else {
+                model.showToast("File unavailable. Check Files.")
+            }
+        }
     }
 
     private func icon(for record: DownloadRecord) -> String {

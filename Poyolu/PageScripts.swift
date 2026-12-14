@@ -137,7 +137,7 @@ enum PageScripts {
     /// Picture in Picture for the page's video: the one playing, else the
     /// largest one on screen. "enter" (auto, on leaving the app) only
     /// takes a playing video; "toggle" (the menu) also leaves PiP.
-    /// Returns "pip", "inline" or "none".
+    /// "available" checks eligibility without changing playback.
     static func pictureInPicture(_ action: String) -> String {
         """
         (() => {
@@ -155,6 +155,7 @@ enum PageScripts {
           const area = v => { const r = v.getBoundingClientRect(); return Math.max(0, r.width) * Math.max(0, r.height); };
           const usable = videos.filter(v => v.readyState >= 2 && !v.disablePictureInPicture
             && v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture'));
+          if (action === 'available') return usable.length ? 'available' : 'none';
           const playing = usable.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
           let video = playing[0];
           if (!video && action === 'toggle') video = usable.sort((a, b) => area(b) - area(a))[0];

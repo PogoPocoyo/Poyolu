@@ -25,6 +25,7 @@ final class DownloadManager: NSObject {
     }
 
     @ObservationIgnored private var downloads: [ObjectIdentifier: (WKDownload, UUID?, BrowsingMode, URL)] = [:]
+    @ObservationIgnored private var normalDestinations: [ObjectIdentifier: URL] = [:]
     @ObservationIgnored private var privateDestinations: [ObjectIdentifier: URL] = [:]
     @ObservationIgnored private var progressObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
     @ObservationIgnored private let stateStore: StateStore
@@ -35,6 +36,10 @@ final class DownloadManager: NSObject {
     nonisolated static var downloadsFolder: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return documents.appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    nonisolated static var normalTempFolder: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("NormalDownloads", isDirectory: true)
     }
 
     nonisolated static var privateTempFolder: URL {
@@ -50,6 +55,7 @@ final class DownloadManager: NSObject {
         try? FileManager.default.createDirectory(at: Self.downloadsFolder, withIntermediateDirectories: true)
         // Leftover private files from a previous run are deleted.
         try? FileManager.default.removeItem(at: Self.privateTempFolder)
+        try? FileManager.default.removeItem(at: Self.normalTempFolder)
         customFolderName = resolveCustomFolder()?.lastPathComponent
         streams.onProgress = { [weak self] id, value in
             guard let self, self.streamModes[id] == .normal else { return }
@@ -90,17 +96,31 @@ final class DownloadManager: NSObject {
             save()
             return
         }
-        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: Self.downloadsFolder.path)) ?? [])
-        let name = DownloadNaming.unique(file.lastPathComponent, existing: existing)
-        let destination = Self.downloadsFolder.appendingPathComponent(name)
-        let moved = (try? FileManager.default.moveItem(at: file, to: destination)) != nil
-        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        list.update(id) {
-            guard moved else { $0.state = .failed; return }
-            $0.state = .finished
-            $0.filename = name
-            $0.relativePath = name
-            $0.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+        finishNormal(id, stagingFile: file)
+    }
+
+    private func finishNormal(_ id: UUID, stagingFile: URL) {
+        defer { try? FileManager.default.removeItem(at: stagingFile.deletingLastPathComponent()) }
+        guard list.records.contains(where: { $0.id == id && $0.state == .inProgress }) else { return }
+        let folder = resolveCustomFolder()
+        let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+        defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
+        let bookmark = folder == nil ? nil : UserDefaults.standard.data(forKey: bookmarkKey)
+        do {
+            let result = try DownloadPlacement.move(stagingFile, named: stagingFile.lastPathComponent,
+                                                    localFolder: Self.downloadsFolder,
+                                                    preferredFolder: bookmark == nil ? nil : folder)
+            let size = (try? result.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            list.update(id) {
+                $0.state = .finished
+                $0.filename = result.url.lastPathComponent
+                $0.relativePath = result.url.lastPathComponent
+                $0.bytes = Int64(size)
+                $0.savedToFolder = result.usedPreferredFolder ? folder?.lastPathComponent : nil
+                $0.externalFolderBookmark = result.usedPreferredFolder ? bookmark : nil
+            }
+        } catch {
+            list.update(id) { $0.state = .failed }
         }
         save()
     }
@@ -120,27 +140,55 @@ final class DownloadManager: NSObject {
         if let recordID {
             progressObservations[key] = download.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
                 let value = progress.fractionCompleted
-                Task { @MainActor in self?.activeProgress[recordID] = value }
+                Task { @MainActor in
+                    guard let self, self.list.records.contains(where: {
+                        $0.id == recordID && $0.state == .inProgress
+                    }) else { return }
+                    self.activeProgress[recordID] = value
+                }
             }
         }
     }
 
     func cancel(_ id: UUID) {
-        if let entry = downloads.values.first(where: { $0.1 == id }) {
-            entry.0.cancel { _ in }
-        }
-        if streamModes.removeValue(forKey: id) != nil { streams.cancel(id) }
+        guard list.records.contains(where: { $0.id == id && $0.state == .inProgress }) else { return }
         list.update(id) { $0.state = .cancelled }
         activeProgress[id] = nil
+        if let (key, entry) = downloads.first(where: { $0.value.1 == id }) {
+            downloads.removeValue(forKey: key)
+            progressObservations[key] = nil
+            let staging = normalDestinations.removeValue(forKey: key)
+            entry.0.cancel { _ in
+                if let staging { try? FileManager.default.removeItem(at: staging.deletingLastPathComponent()) }
+            }
+        }
+        if streamModes.removeValue(forKey: id) != nil { streams.cancel(id) }
         save()
     }
 
-    func remove(_ id: UUID) {
-        if let record = list.records.first(where: { $0.id == id }), let path = record.relativePath {
-            try? FileManager.default.removeItem(at: Self.downloadsFolder.appendingPathComponent(path))
-        }
+    func removeEntry(_ id: UUID) {
+        guard list.records.contains(where: { $0.id == id && $0.state != .inProgress }) else { return }
         list.remove(id)
         save()
+    }
+
+    func deleteFile(_ id: UUID) -> Bool {
+        guard let record = list.records.first(where: { $0.id == id }),
+              let file = previewFile(for: record) else { return false }
+        var deleted = false
+        if file.isExternal {
+            var error: NSError?
+            NSFileCoordinator().coordinate(writingItemAt: file.url, options: .forDeleting, error: &error) { url in
+                do { try FileManager.default.removeItem(at: url); deleted = true }
+                catch {}
+            }
+        } else {
+            do { try FileManager.default.removeItem(at: file.url); deleted = true }
+            catch {}
+        }
+        guard deleted else { return false }
+        removeEntry(id)
+        return true
     }
 
     func clearFinished() {
@@ -148,10 +196,44 @@ final class DownloadManager: NSObject {
         save()
     }
 
-    func fileURL(for record: DownloadRecord) -> URL? {
-        guard record.state == .finished, record.savedToFolder == nil, let path = record.relativePath else { return nil }
-        let url = Self.downloadsFolder.appendingPathComponent(path)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    /// Holds the folder's file-provider access until Quick Look closes.
+    final class FileAccess {
+        let url: URL
+        let isExternal: Bool
+        private let scopedFolder: URL?
+
+        init(url: URL, isExternal: Bool, scopedFolder: URL?) {
+            self.url = url
+            self.isExternal = isExternal
+            self.scopedFolder = scopedFolder
+        }
+
+        deinit { scopedFolder?.stopAccessingSecurityScopedResource() }
+    }
+
+    func previewFile(for record: DownloadRecord) -> FileAccess? {
+        guard record.state == .finished, let name = record.relativePath,
+              !name.isEmpty, name != ".", name != "..",
+              !name.contains("/"), !name.contains("\\") else { return nil }
+        // Legacy external records kept the old local filename and only a
+        // folder label. Never guess which external file they describe.
+        var folder = Self.downloadsFolder
+        var stale = false
+        if record.savedToFolder != nil {
+            guard let data = record.externalFolderBookmark,
+                  let external = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil,
+                                          bookmarkDataIsStale: &stale) else { return nil }
+            folder = external
+        }
+        let external = record.savedToFolder != nil
+        let scope = external && folder.startAccessingSecurityScopedResource() ? folder : nil
+        let url = folder.appendingPathComponent(name, isDirectory: false)
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true else {
+            scope?.stopAccessingSecurityScopedResource()
+            return nil
+        }
+        return FileAccess(url: url, isExternal: external, scopedFolder: scope)
     }
 
     /// Called after the Files export sheet closes, whatever the user chose.
@@ -184,8 +266,12 @@ final class DownloadManager: NSObject {
         guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else {
             return nil
         }
-        if stale, let refreshed = try? url.bookmarkData() {
-            UserDefaults.standard.set(refreshed, forKey: bookmarkKey)
+        if stale {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let refreshed = try? url.bookmarkData() {
+                UserDefaults.standard.set(refreshed, forKey: bookmarkKey)
+            }
         }
         return url
     }
@@ -206,17 +292,20 @@ extension DownloadManager: WKDownloadDelegate {
             privateDestinations[ObjectIdentifier(download)] = destination
             return destination
         }
-        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: Self.downloadsFolder.path)) ?? [])
-        let unique = DownloadNaming.unique(name, existing: existing)
+        let key = ObjectIdentifier(download)
+        let folder = Self.normalTempFolder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        catch { return nil }
+        let destination = folder.appendingPathComponent(name)
+        normalDestinations[key] = destination
         if let id = entry.1 {
             list.update(id) {
-                $0.filename = unique
-                $0.relativePath = unique
+                $0.filename = name
                 $0.bytes = max(0, response.expectedContentLength)
             }
             save()
         }
-        return Self.downloadsFolder.appendingPathComponent(unique)
+        return destination
     }
 
     func downloadDidFinish(_ download: WKDownload) {
@@ -232,27 +321,12 @@ extension DownloadManager: WKDownloadDelegate {
         }
         guard let id = entry.1 else { return }
         activeProgress[id] = nil
-        var movedTo: String?
-        if let record = list.records.first(where: { $0.id == id }), let path = record.relativePath,
-           let folder = resolveCustomFolder() {
-            let source = Self.downloadsFolder.appendingPathComponent(path)
-            let scoped = folder.startAccessingSecurityScopedResource()
-            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-            let destination = folder.appendingPathComponent(DownloadNaming.unique(record.filename, existing: existing))
-            if (try? FileManager.default.moveItem(at: source, to: destination)) != nil {
-                movedTo = folder.lastPathComponent
-            }
+        guard let staging = normalDestinations.removeValue(forKey: key) else {
+            list.update(id) { $0.state = .failed }
+            save()
+            return
         }
-        list.update(id) {
-            $0.state = .finished
-            $0.savedToFolder = movedTo
-            if let path = $0.relativePath,
-               let size = try? FileManager.default.attributesOfItem(atPath: Self.downloadsFolder.appendingPathComponent(path).path)[.size] as? Int64 {
-                $0.bytes = size
-            }
-        }
-        save()
+        finishNormal(id, stagingFile: staging)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -264,6 +338,9 @@ extension DownloadManager: WKDownloadDelegate {
                 try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
             }
             return
+        }
+        if let staging = normalDestinations.removeValue(forKey: key) {
+            try? FileManager.default.removeItem(at: staging.deletingLastPathComponent())
         }
         if let id = entry.1 {
             activeProgress[id] = nil

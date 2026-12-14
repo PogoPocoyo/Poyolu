@@ -11,7 +11,11 @@ import WebKit
 @MainActor
 @Observable
 final class BrowserModel {
-    private(set) var tabs: TabStore
+    private(set) var tabs: TabStore {
+        didSet {
+            if tabs.selectedID != oldValue.selectedID { readerRequest = nil }
+        }
+    }
     private(set) var essentials: Essentials
     private(set) var settings: BrowserSettings
     private(set) var history: History
@@ -108,6 +112,7 @@ final class BrowserModel {
     /// A page whose passkey sign-in failed because this build can't use passkeys.
     var passkeyFallbackURL: URL?
     var readerArticle: ReaderArticle?
+    @ObservationIgnored private var readerRequest: UUID?
     /// A non-web link a page asked to open, waiting for the user's answer.
     var pendingExternalURL: URL?
     var pendingPrivateDownload: PendingPrivateDownload?
@@ -1108,8 +1113,18 @@ final class BrowserModel {
 
     func showReader() {
         guard let webTab = selectedWebTab else { return }
+        let request = UUID()
+        readerRequest = request
+        let revision = webTab.readerNavigationRevision
+        let url = webTab.webView.url
         Task {
-            if let article = await webTab.extractReaderArticle(), !article.html.isEmpty {
+            let article = await webTab.extractReaderArticle()
+            guard readerRequest == request else { return }
+            readerRequest = nil
+            guard selectedWebTab === webTab,
+                  webTab.readerNavigationRevision == revision,
+                  webTab.webView.url == url else { return }
+            if let article, !article.html.isEmpty {
                 readerArticle = article
             } else {
                 showToast("Reader isn't available for this page")

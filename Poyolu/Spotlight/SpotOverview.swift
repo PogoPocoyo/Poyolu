@@ -28,6 +28,8 @@ struct SpotOverview: View, Equatable {
     @State private var shown: TabSection = .privateTabs
     @State private var groupsMenu = false
     @Namespace private var groupSpace
+    @State private var pillOffset: CGFloat = 0
+    @State private var groupPickerFrame: CGRect = .zero
     @State private var gearShown = false
     /// Pull down at the top of the grid for a search field that filters
     /// the tabs by title or address.
@@ -143,6 +145,7 @@ struct SpotOverview: View, Equatable {
             if showing {
                 shown = model.overviewSection ?? currentSection
                 groupsMenu = false
+                pillOffset = 0
                 gearShown = false
                 query = ""
                 searching = false
@@ -439,6 +442,7 @@ struct SpotOverview: View, Equatable {
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .frame(width: max(1, min(segmentsWidth, W - 144)), height: 48)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { groupPickerFrame = $0 }
         .spotGlass(Capsule())
         .clipShape(Capsule())
     }
@@ -477,18 +481,39 @@ struct SpotOverview: View, Equatable {
         renaming = spaceID
     }
 
+    private func selectGroup(_ section: TabSection) {
+        if shown != section { UISelectionFeedbackGenerator().selectionChanged() }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+            pillOffset = 0
+            shown = section
+            groupsMenu = false
+        }
+        // Use the same path for a tap and a drop, including the existing
+        // Private grid and its lock. Only a normal group changes the Space.
+        if case .space(let id) = section { model.enterSpace(id) }
+    }
+
+    private func dragGroupPill(_ section: TabSection, by distance: CGFloat) {
+        guard shown == section, let frame = segmentFrames[section], !groupPickerFrame.isEmpty else { return }
+        let left = min(0, groupPickerFrame.minX + 4 - frame.minX)
+        let right = max(0, groupPickerFrame.maxX - 4 - frame.maxX)
+        pillOffset = min(max(distance, left), right)
+    }
+
+    private func dropGroupPill(_ section: TabSection, at point: CGPoint?) {
+        if let point, shown == section, groupPickerFrame.contains(point),
+           let target = segmentFrames.exactSection(containing: point),
+           target != section,
+           model.spaces.spaces.contains(where: { target == .space($0.id) }) || target == .privateTabs {
+            selectGroup(target)
+        } else {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { pillOffset = 0 }
+        }
+    }
+
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
         let on = shown == section
-        return Button {
-            if shown != section { UISelectionFeedbackGenerator().selectionChanged() }
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
-                shown = section
-                groupsMenu = false
-            }
-            // A group is a Space: choosing it makes it the current one, so
-            // the start page, new tabs and the next launch follow it.
-            if case .space(let id) = section { model.enterSpace(id) }
-        } label: {
+        return Button { selectGroup(section) } label: {
             label()
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
                 .padding(.horizontal, 14)
@@ -500,11 +525,17 @@ struct SpotOverview: View, Equatable {
                             .fill(Color.white.opacity(0.2))
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
                             .matchedGeometryEffect(id: "groupHighlight", in: groupSpace)
+                            .offset(x: pillOffset)
+                            .allowsHitTesting(false)
                     }
                 }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .gesture(SpacePillDrag(
+            changed: { dragGroupPill(section, by: $0) },
+            finished: { dropGroupPill(section, at: $0) }
+        ), including: on ? .all : .subviews)
         .scaleEffect(dragHover == section ? 1.12 : 1)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: dragHover == section)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { segmentFrames[section] = $0 }
@@ -940,6 +971,10 @@ final class SegmentFrames {
     subscript(section: TabSection) -> CGRect? {
         get { frames[section] }
         set { frames[section] = newValue }
+    }
+
+    func exactSection(containing point: CGPoint) -> TabSection? {
+        frames.first { $0.value.contains(point) }?.key
     }
 
     func section(containing point: CGPoint) -> TabSection? {

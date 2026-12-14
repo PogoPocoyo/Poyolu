@@ -21,6 +21,18 @@ struct SpotPageMenu: View {
     var tint: Color? = nil
     var ink: Color = .white
     @State private var siteOpen = false
+    @State private var eligiblePiPPage: PiPPage?
+
+    private struct PiPPage: Equatable {
+        let tab: ObjectIdentifier
+        let url: URL?
+        let revision: UInt64
+    }
+
+    private var pipPage: PiPPage? {
+        guard shown, let webTab, !webTab.isLoading else { return nil }
+        return PiPPage(tab: ObjectIdentifier(webTab), url: webTab.url, revision: webTab.readerNavigationRevision)
+    }
 
     private var shown: Bool { model.isShowingPageMenu }
     private var webTab: WebTab? { model.selectedWebTab }
@@ -57,6 +69,19 @@ struct SpotPageMenu: View {
         .animation(shown ? .spring(response: 0.42, dampingFraction: 0.8) : .spring(response: 0.3, dampingFraction: 0.95),
                    value: shown)
         .accessibilityHidden(!shown)
+        .task(id: pipPage) {
+            eligiblePiPPage = nil
+            guard let page = pipPage, let webTab else { return }
+            // Check only while the menu is open, including media that
+            // becomes ready after the first check. Never start playback here.
+            while !Task.isCancelled {
+                let result = await webTab.pictureInPicture("available")
+                guard !Task.isCancelled, pipPage == page else { return }
+                eligiblePiPPage = (result == "available" || result == "pip") ? page : nil
+                do { try await Task.sleep(for: .milliseconds(800)) }
+                catch { return }
+            }
+        }
     }
 
     /// The ··· button's spot on screen, as a unit point.
@@ -352,9 +377,10 @@ struct SpotPageMenu: View {
             listRow(webTab?.isLoading == true ? "Stop Loading" : "Reload",
                     symbol: webTab?.isLoading == true ? "xmark" : "arrow.clockwise") { then { model.reloadOrStop() } }
                 .disabled(webTab == nil)
-            divider
-            listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
-                .disabled(webTab == nil)
+            if let page = pipPage, eligiblePiPPage == page {
+                divider
+                listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
+            }
             divider
             listRow("Hide Distracting Items", symbol: "eye.slash") { then { model.setHidingItems(true) } }
                 .disabled(webTab == nil)

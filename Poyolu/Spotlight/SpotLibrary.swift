@@ -14,6 +14,8 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 struct LibraryView: View {
     @Environment(BrowserModel.self) private var model
     @State private var preview: URL?
+    @State private var previewAccess: DownloadManager.FileAccess?
+    @State private var pendingFileDeletion: DownloadRecord?
     @State private var confirmClear = false
 
     var body: some View {
@@ -50,6 +52,19 @@ struct LibraryView: View {
         .background(Spot.pageBackground.ignoresSafeArea())
         .gesture(edgeBack)
         .quickLookPreview($preview)
+        .onChange(of: preview) { _, url in if url == nil { previewAccess = nil } }
+        .confirmationDialog("Delete downloaded file?",
+                            isPresented: Binding(get: { pendingFileDeletion != nil },
+                                                 set: { if !$0 { pendingFileDeletion = nil } }),
+                            titleVisibility: .visible, presenting: pendingFileDeletion) { record in
+            Button("Delete File", role: .destructive) {
+                if !model.downloads.deleteFile(record.id) { model.showToast("Couldn’t delete the file. Check Files.") }
+                pendingFileDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { record in
+            Text("“\(record.filename)” will be deleted from storage, not just removed from the list.")
+        }
         .confirmationDialog("Clear all history?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) {
                 model.clearHistory(since: nil)
@@ -83,22 +98,22 @@ struct LibraryView: View {
     @ViewBuilder private var list: some View {
         switch model.librarySection {
         case .history:
+            if !model.recentlyClosed.isEmpty {
+                SpotGroup {
+                    ForEach(model.recentlyClosed.prefix(5)) { closed in
+                        row(title: closed.title.isEmpty ? AddressResolver.displayHost(for: closed.url) : closed.title,
+                            subtitle: AddressResolver.displayHost(for: closed.url), meta: "Closed",
+                            symbol: "arrow.uturn.backward", color: spotSiteColor(closed.url)) {
+                            withAnimation(Spot.motion) { model.isShowingLibrary = false }
+                            model.reopen(closed)
+                        }
+                    }
+                }
+                if !historyEntries.isEmpty { SpotLabel("Earlier") }
+            }
             if historyEntries.isEmpty {
                 empty("No history yet", "Pages you visit in normal tabs show up here.")
             } else {
-                if !model.recentlyClosed.isEmpty {
-                    SpotGroup {
-                        ForEach(model.recentlyClosed.prefix(5)) { closed in
-                            row(title: closed.title.isEmpty ? AddressResolver.displayHost(for: closed.url) : closed.title,
-                                subtitle: AddressResolver.displayHost(for: closed.url), meta: "Closed",
-                                symbol: "arrow.uturn.backward", color: spotSiteColor(closed.url)) {
-                                withAnimation(Spot.motion) { model.isShowingLibrary = false }
-                                model.reopen(closed)
-                            }
-                        }
-                    }
-                    SpotLabel("Earlier")
-                }
                 SpotGroup {
                     ForEach(historyEntries) { entry in
                         row(title: entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title,
@@ -124,13 +139,44 @@ struct LibraryView: View {
                     ForEach(records) { record in
                         row(title: record.filename, subtitle: AddressResolver.displayHost(for: record.sourceURL),
                             meta: meta(record), symbol: record.filename.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc",
-                            color: Color.white.opacity(0.16)) {
-                            preview = model.downloads.fileURL(for: record)
-                            if preview == nil, record.savedToFolder != nil { model.showToast("Saved in Files") }
+                            color: Color.white.opacity(0.16), trailingSpace: record.state == .inProgress ? 38 : 0) {
+                            guard record.state == .finished else { return }
+                            if let file = model.downloads.previewFile(for: record) {
+                                previewAccess = file
+                                preview = file.url
+                            } else if let folder = record.savedToFolder {
+                                model.showToast("File unavailable here. Check “\(folder)” in Files.")
+                            } else {
+                                model.showToast("File unavailable. Check Poyolu’s Downloads folder in Files.")
+                            }
                         }
                         .contextMenu {
-                            Button(role: .destructive) { model.downloads.remove(record.id) } label: {
-                                Label("Remove from List", systemImage: "trash")
+                            if record.state == .inProgress {
+                                Button(role: .destructive) { model.downloads.cancel(record.id) } label: {
+                                    Label("Cancel Download", systemImage: "xmark.circle")
+                                }
+                            } else {
+                                Button { model.downloads.removeEntry(record.id) } label: {
+                                    Label("Remove from List", systemImage: "minus.circle")
+                                }
+                                if record.state == .finished,
+                                   record.savedToFolder == nil || record.externalFolderBookmark != nil {
+                                    Button(role: .destructive) { pendingFileDeletion = record } label: {
+                                        Label("Delete File…", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                        .overlay(alignment: .trailing) {
+                            if record.state == .inProgress {
+                                Button { model.downloads.cancel(record.id) } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(Spot.secondary)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Cancel download")
+                                .padding(.trailing, 4)
                             }
                         }
                     }
@@ -144,7 +190,7 @@ struct LibraryView: View {
         model.load(url)
     }
 
-    private func row(title: String, subtitle: String, meta: String, symbol: String, color: Color,
+    private func row(title: String, subtitle: String, meta: String, symbol: String, color: Color, trailingSpace: CGFloat = 0,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
@@ -157,6 +203,7 @@ struct LibraryView: View {
                 Text(meta).font(.system(size: 13)).foregroundStyle(Spot.secondary)
             }
             .padding(.horizontal, 16)
+            .padding(.trailing, trailingSpace)
             .frame(minHeight: 60)
             .contentShape(Rectangle())
         }

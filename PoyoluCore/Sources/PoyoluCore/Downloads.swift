@@ -12,13 +12,15 @@ public struct DownloadRecord: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var filename: String
     public var sourceURL: URL?
-    /// Path relative to the downloads folder, once finished.
+    /// Exact filename in the local or bookmarked external folder, once finished.
     public var relativePath: String?
     public var bytes: Int64
     public var startedAt: Date
     public var state: DownloadState
     /// Name of the user-chosen folder the file was moved to, if any.
     public var savedToFolder: String?
+    /// Folder chosen when this file was saved, not the current preference.
+    public var externalFolderBookmark: Data?
 
     public init(id: UUID = UUID(), filename: String, sourceURL: URL?, relativePath: String? = nil,
                 bytes: Int64 = 0, startedAt: Date, state: DownloadState = .inProgress) {
@@ -97,5 +99,31 @@ public enum DownloadNaming {
             if !existing.contains(candidate) { return candidate }
             counter += 1
         }
+    }
+}
+
+/// Shared final placement for ordinary and streamed downloads. A preferred
+/// directory may be unavailable; a failed move there keeps the staging file
+/// available for the app's local fallback. Never replaces an existing file.
+public enum DownloadPlacement {
+    public struct Result {
+        public let url: URL
+        public let usedPreferredFolder: Bool
+    }
+
+    public static func move(_ source: URL, named filename: String, localFolder: URL,
+                            preferredFolder: URL?) throws -> Result {
+        let fm = FileManager.default
+        let name = DownloadNaming.sanitize(filename, fallbackURL: nil)
+        func place(in folder: URL) throws -> URL {
+            let names = Set(try fm.contentsOfDirectory(atPath: folder.path))
+            let target = folder.appendingPathComponent(DownloadNaming.unique(name, existing: names))
+            try fm.moveItem(at: source, to: target)
+            return target
+        }
+        if let preferredFolder, let url = try? place(in: preferredFolder) {
+            return Result(url: url, usedPreferredFolder: true)
+        }
+        return Result(url: try place(in: localFolder), usedPreferredFolder: false)
     }
 }

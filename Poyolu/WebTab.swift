@@ -117,6 +117,7 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var contentProcessEnded = false
     /// When the current main-frame navigation started, for Settings › Performance.
     @ObservationIgnored private var navigationStart: CFTimeInterval?
+    @ObservationIgnored private(set) var readerNavigationRevision: UInt64 = 0
 
     init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
@@ -798,10 +799,12 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        readerNavigationRevision &+= 1
         navigationStart = CACurrentMediaTime()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        readerNavigationRevision &+= 1
         pageFinishedLoading = false
         if isHidingItems { isHidingItems = false }
         countedResources.removeAll()
