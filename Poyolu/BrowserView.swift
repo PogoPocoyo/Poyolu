@@ -1,5 +1,4 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UIKit
 
@@ -7,8 +6,6 @@ import UIKit
 /// as full pages pushed in over it, and the app's alerts and sheets.
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
-    @Environment(ZenPasswordsModel.self) private var passwords
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settingsMounted = false
     @State private var settingsRisen = false
@@ -16,12 +13,10 @@ struct BrowserView: View {
 
     var body: some View {
         @Bindable var model = model
-        @Bindable var sync = sync
         ZStack {
             Color.black.ignoresSafeArea()
             // One screen: start page, page, tab grid, search and menus.
             SpotBrowser()
-                .environment(sync)
             if model.isShowingLibrary {
                 LibraryView()
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
@@ -31,8 +26,6 @@ struct BrowserView: View {
             // mounted while its groups sink away on closing.
             if settingsMounted {
                 SettingsView()
-                    .environment(sync)
-                    .environment(passwords)
                     .environment(\.settingsRisen, settingsRisen)
                     .transition(.identity)
                     .zIndex(6)
@@ -80,14 +73,6 @@ struct BrowserView: View {
         .sheet(isPresented: $model.isEditingSiteStyle) {
             SiteStyleEditor()
                 .environment(model)
-        }
-        .sheet(isPresented: $model.isShowingSyncedTabs) {
-            SyncedTabsView { url in model.openSyncedURL(url) }
-                .environment(sync)
-        }
-        .sheet(item: $sync.signInAttempt) { attempt in
-            SignInView(attempt: attempt)
-                .environment(sync)
         }
         .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
@@ -167,23 +152,6 @@ private struct BrowserAlerts: ViewModifier {
             } message: { prompt in
                 Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
             }
-            // Two-way Zen sync would delete several items in Zen: ask first.
-            .alert("Remove in Zen Too?",
-                   isPresented: Binding(get: { model.zen.pendingDeletion != nil },
-                                        set: { _ in }),
-                   presenting: model.zen.pendingDeletion) { _ in
-                Button("Remove in Zen", role: .destructive) { model.zen.confirmDeletion() }
-                Button("Keep in Zen", role: .cancel) { model.zen.keepInZen() }
-            } message: { pending in
-                Text(Self.zenDeletionMessage(pending))
-            }
-    }
-
-    static func zenDeletionMessage(_ pending: ZenSyncStore.PendingDeletion) -> String {
-        var parts: [String] = []
-        if pending.bookmarks > 0 { parts.append(pending.bookmarks == 1 ? "1 bookmark" : "\(pending.bookmarks) bookmarks") }
-        if pending.essentials > 0 { parts.append(pending.essentials == 1 ? "1 Essential" : "\(pending.essentials) Essentials") }
-        return "\(parts.joined(separator: " and ")) removed here would also be removed in Zen. Keep in Zen puts them back here instead."
     }
 }
 

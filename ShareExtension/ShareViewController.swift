@@ -1,9 +1,7 @@
-import PoyoluSync
 import UIKit
 import UniformTypeIdentifiers
 
-/// "Poyolu" in the share sheet: open the shared link in Poyolu, or send it
-/// to another device on the Mozilla account (such as Zen on a computer).
+/// "Open in Poyolu" receives a web link through the iOS share sheet.
 final class ShareViewController: UIViewController {
     private let stack = UIStackView()
     private let label = UILabel()
@@ -39,13 +37,6 @@ final class ShareViewController: UIViewController {
             self?.finish(SharedQueue.add(url) ? "Sent to Poyolu.\nOpen Poyolu to see it in a new tab."
                                                : "Poyolu couldn't receive the link. Its app group isn't available in this build.")
         }
-        if let account = Keychain.shared().value(FxAAccountState.self, for: "fxa.account") {
-            for target in SharedQueue.sendTargets() {
-                addButton("Send to \(target.name)", style: .bordered) { [weak self] in
-                    self?.send(url, to: target, account: account)
-                }
-            }
-        }
         addButton("Cancel", style: .borderless) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil)
         }
@@ -55,7 +46,6 @@ final class ShareViewController: UIViewController {
         var configuration: UIButton.Configuration
         switch style {
         case .borderedProminent: configuration = .borderedProminent()
-        case .bordered: configuration = .bordered()
         case .borderless: configuration = .borderless()
         }
         configuration.title = title
@@ -63,22 +53,7 @@ final class ShareViewController: UIViewController {
         stack.addArrangedSubview(UIButton(configuration: configuration, primaryAction: UIAction { _ in action() }))
     }
 
-    private enum ButtonStyle { case borderedProminent, bordered, borderless }
-
-    private func send(_ url: URL, to target: SharedQueue.Target, account: FxAAccountState) {
-        for case let button as UIButton in stack.arrangedSubviews { button.isEnabled = false }
-        label.text = "Sending to \(target.name)…"
-        Task {
-            let device = FxAClient.Device(id: target.id, name: target.name, type: "desktop", isCurrentDevice: false,
-                                          lastAccess: nil, sendTabKeys: target.keys)
-            do {
-                try await FxAClient(transport: URLSessionTransport()).sendTab(title: "", url: url, to: device, account: account)
-                finish("Sent to \(target.name).")
-            } catch {
-                finish("Couldn't send to \(target.name). Try again from Poyolu.")
-            }
-        }
-    }
+    private enum ButtonStyle { case borderedProminent, borderless }
 
     private func finish(_ message: String) {
         for view in stack.arrangedSubviews where view !== label { view.removeFromSuperview() }
@@ -109,15 +84,9 @@ final class ShareViewController: UIViewController {
     }
 }
 
-/// Same storage as the app's SharedInbox and SharedSendTargets.
+/// Same storage as the app's SharedInbox.
 enum SharedQueue {
     static let appGroup = "group.com.pogopocoyo.Poyolu"
-
-    struct Target: Codable {
-        var id: String
-        var name: String
-        var keys: String
-    }
 
     static func add(_ url: URL) -> Bool {
         guard let defaults = UserDefaults(suiteName: appGroup) else { return false }
@@ -125,10 +94,5 @@ enum SharedQueue {
         pending.append(url.absoluteString)
         defaults.set(Array(pending.suffix(50)), forKey: "pendingSharedURLs")
         return true
-    }
-
-    static func sendTargets() -> [Target] {
-        guard let data = UserDefaults(suiteName: appGroup)?.data(forKey: "sendTabDevices") else { return [] }
-        return (try? JSONDecoder().decode([Target].self, from: data)) ?? []
     }
 }

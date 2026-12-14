@@ -1,5 +1,4 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UniformTypeIdentifiers
 

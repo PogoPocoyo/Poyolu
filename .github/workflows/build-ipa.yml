@@ -34,7 +34,6 @@ concurrency:
 
 jobs:
   build:
-    # Xcode 27 image (Apple Silicon), the Xcode Mozilla's components are built with.
     runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 60
     steps:
@@ -53,9 +52,6 @@ jobs:
 
       - name: Test PoyoluCore
         run: swift test --package-path PoyoluCore
-
-      - name: Fetch Mozilla components (Zen Passwords)
-        run: ./scripts/fetch-mozilla-components.sh
 
       - name: Build app (unsigned, iphoneos)
         run: |

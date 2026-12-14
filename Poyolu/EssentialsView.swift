@@ -90,7 +90,6 @@ struct EssentialsView: View {
     private var topBar: some View {
         ZStack {
             HStack {
-                glassIconButton("laptopcomputer.and.iphone", "Synced Tabs", size: 44) { model.isShowingSyncedTabs = true }
                 Spacer()
                 glassIconButton("gearshape", "Settings", size: 44) { model.isShowingSettings = true }
             }

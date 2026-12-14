@@ -1,13 +1,10 @@
 import AVFoundation
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 
 @main
 struct PoyoluApp: App {
     @State private var model: BrowserModel
-    @State private var sync: SyncModel
-    @State private var passwords: ZenPasswordsModel
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -18,9 +15,6 @@ struct PoyoluApp: App {
         // Page video and audio play like a media app: through the silent
         // switch, on in the background and in Picture in Picture.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        let sync = SyncModel()
-        _sync = State(initialValue: sync)
-        _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
         _model = State(initialValue: BrowserModel())
     }
 
@@ -28,8 +22,6 @@ struct PoyoluApp: App {
         WindowGroup {
             BrowserView()
                 .environment(model)
-                .environment(sync)
-                .environment(passwords)
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
                     if scenePhase != .active && model.selectedMode == .private {
@@ -44,29 +36,12 @@ struct PoyoluApp: App {
                     DispatchQueue.main.async { PerformanceLog.shared.mark(.firstFrame) }
                 }
                 .onOpenURL { url in model.openExternally(url) }
-                .task {
-                    sync.onReceivedTabs = { [model] entries in
-                        model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
-                    }
-                    sync.onSignOut = { [passwords, model] in
-                        passwords.signedOut()
-                        model.zen.signedOut()
-                    }
-                    sync.afterRefresh = { [model] session in
-                        await model.zen.sync(session: session, browser: model)
-                    }
-                    model.zen.requestSync = { [sync] in
-                        Task { await sync.refresh() }
-                    }
-                    await sync.receiveTabs()
-                    await sync.refreshIfStale()
-                }
+                .task { await LegacyAccountCleanup.run() }
                 .onChange(of: scenePhase) { old, phase in
                     let previousPhase = old
                     switch phase {
                     case .background:
                         model.appDidEnterBackground()
-                        passwords.lock()
                     case .inactive:
                         model.saveNow()
                         if previousPhase == .active { model.appWillResignActive() }
@@ -74,10 +49,6 @@ struct PoyoluApp: App {
                         model.appDidBecomeActive()
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()
-                        Task {
-                            await sync.receiveTabs()
-                            await sync.refreshIfStale()
-                        }
                     @unknown default: break
                     }
                 }

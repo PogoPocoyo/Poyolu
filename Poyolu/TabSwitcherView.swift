@@ -357,9 +357,6 @@ struct TabSwitcherView: View {
                     .disabled(model.tabs.tabs(in: .private).isEmpty || model.isPrivateLocked)
                 }
             }
-            Button { model.isShowingSyncedTabs = true } label: {
-                Label("Tabs on Other Devices", systemImage: "laptopcomputer.and.iphone")
-            }
         } label: {
             HStack(spacing: 6) {
                 if shown == .privateTabs {

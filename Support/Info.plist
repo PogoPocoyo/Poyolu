@@ -20,7 +20,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Poyolu uses Face ID to unlock your Private tabs and saved passwords.</string>
+	<string>Poyolu uses Face ID to unlock your Private tabs.</string>
 	<!-- poyolu://open?url=... opens a link in Poyolu (used by Shortcuts and other apps). -->
 	<key>CFBundleURLTypes</key>
 	<array>

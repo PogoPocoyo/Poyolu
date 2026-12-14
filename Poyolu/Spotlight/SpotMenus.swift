@@ -1,5 +1,4 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UIKit
 
@@ -411,7 +410,6 @@ struct SpotPageMenu: View {
 /// it, and actions. "More" opens the system share sheet for every app.
 struct SpotShareSheet: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
     @Environment(\.openURL) private var openURL
     let size: CGSize
 
@@ -498,18 +496,6 @@ struct SpotShareSheet: View {
                         let pinned = model.isSelectedPageBookmarked
                         model.toggleBookmarkForSelectedPage()
                         done(pinned ? "Bookmark removed" : "Bookmarked")
-                    }
-                    if model.selectedMode == .normal {
-                        ForEach(sync.sendTargets) { device in
-                            action("Send to \(device.name)", symbol: "paperplane") {
-                                let isPrivate = model.selectedMode == .private
-                                close()
-                                Task {
-                                    let message = await sync.send(url: url, title: title, isPrivate: isPrivate, to: device)
-                                    model.showToast(message)
-                                }
-                            }
-                        }
                     }
                 }
                 .padding(.horizontal, 12)

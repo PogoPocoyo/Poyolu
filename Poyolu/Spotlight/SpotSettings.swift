@@ -1,11 +1,10 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UIKit
 
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
-    case root, custom, toolbar, engine, privacy, passwords, sync, advanced, tabs, websites
+    case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
     case privacyReport, secureDNS
 }
 
@@ -13,8 +12,6 @@ enum SettingsPane: Hashable {
 /// Customize card, two short groups of rows and the version.
 struct SettingsView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
-    @Environment(ZenPasswordsModel.self) private var passwords
     @State private var path: [SettingsPane] = []
     @Environment(\.settingsRisen) private var risen
 
@@ -63,20 +60,9 @@ struct SettingsView: View {
             WebsitesPane(back: back)
         case .passwords:
             PasswordsSettingsView()
-                .environment(model).environment(sync).environment(passwords)
+                .environment(model)
                 .scrollContentBackground(.hidden)
                 .background(Spot.pageBackground.ignoresSafeArea())
-        case .sync:
-            AccountView {
-                close()
-                Task {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    model.isShowingSyncedTabs = true
-                }
-            }
-            .environment(sync)
-            .scrollContentBackground(.hidden)
-            .background(Spot.pageBackground.ignoresSafeArea())
         case .advanced:
             AdvancedSettingsView()
                 .environment(model)
@@ -136,7 +122,6 @@ private struct SpotPane<Content: View>: View {
 
 private struct SettingsRootPane: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
     @AppStorage(StartLook.backgroundKey) private var background = StartBackground.haze.rawValue
     @AppStorage(StartLook.followTabKey) private var followTab = true
     let open: (SettingsPane) -> Void
@@ -183,7 +168,6 @@ private struct SettingsRootPane: View {
             .skyRise(2)
             Color.clear.frame(height: 14)
             SpotGroup {
-                SpotLinkRow(title: "Sync", value: sync.isSignedIn ? (sync.email ?? "On") : "Off") { open(.sync) }
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
             }
             .skyRise(3)
