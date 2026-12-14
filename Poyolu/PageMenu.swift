@@ -92,7 +92,7 @@ struct PageMenuContent: View {
         }
         Section {
             if sync.isSignedIn {
-                Button { model.isShowingSyncedTabs = true } label: { Label("Synced Tabs", systemImage: "laptopcomputer") }
+                Button { model.isShowingSyncedTabs = true } label: { Label("Desktop Tabs", systemImage: "laptopcomputer") }
             }
             Button { model.isShowingHistory = true } label: { Label("History", systemImage: "clock") }
             Button { model.isShowingDownloads = true } label: { Label("Downloads", systemImage: "arrow.down.circle") }

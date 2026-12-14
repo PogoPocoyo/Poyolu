@@ -6,8 +6,7 @@ Zen and Z Browser are behaviour references only; no code or assets come from the
 > **Personal use only.** This repository is public so its builds can run on
 > GitHub Actions, but Poyolu is a personal project for its owner. It is not a
 > product: there are no releases, no support, and no permission to redistribute
-> or publish builds. It signs in to Mozilla using Firefox's public client ID,
-> which is only acceptable for one person's own use, and Mozilla may block it.
+> or publish builds.
 
 - **App:** SwiftUI + WKWebView, iPhone first, with an adaptive iPad layout (iOS 18+).
 - **PoyoluCore** (`PoyoluCore/Sources/PoyoluCore`): Foundation-only pure logic
@@ -19,9 +18,8 @@ Zen and Z Browser are behaviour references only; no code or assets come from the
 - **Mozilla's logins component** (Zen Passwords only): fetched at build time from
   Mozilla's `firefox-ios` repository (MPL-2.0) by `scripts/fetch-mozilla-components.sh`.
 
-The whole app is built, but **none of the iOS app code has been compiled yet**:
-there's no Mac in the loop until the IPA workflow runs. The Linux tests below
-are the only things that have actually run.
+The Swift packages can be tested on Linux. The iPhone app requires the macOS
+IPA workflow and device testing.
 
 ## Features
 
@@ -41,29 +39,15 @@ are the only things that have actually run.
 - Content blocking: EasyList, EasyPrivacy, cookie-banner and uBO lists compiled to WebKit content rules, plus cosmetic filters and a set of Poyolu's own scriptlets; list updates, per-site off switch and approximate per-page counts. Unsolicited popups and redirects are blocked; links to other apps ask first (setting for links you tapped). This is not uBlock Origin parity: WebKit rules can't do everything uBO does.
 - Private: normal tabs share one persistent store; each Private tab has its own in-memory store. Optional Face ID/passcode lock. Per-site Stay Signed In, and Forget Private Sign-ins.
 
-### Phase 3: Zen sync and Send Tab
-- Settings → Mozilla Account: sign in on Mozilla's own page (WebChannel, OAuth with PKCE, Sync key delivered encrypted to the app).
-- Synced Tabs (⋯ menu): your computer appears as a device. Open it to see Zen spaces; open a space to see that computer's tabs in it. Tapping a tab opens a local tab.
-- Zen Essentials appear in their own section and never mix with Poyolu's Essentials.
-- Sync status and last-updated time.
-- Read-only: Poyolu never writes to the tabs, clients or spaces collections, so it can't close, move or overwrite desktop tabs.
-- Space membership comes only from Zen's own Spaces records. Zen syncs pinned/Essential tabs per space (and open tabs only if `zen.spaces-sync.normal-tabs` is on). Firefox's open-tabs data has no space information, so an open tab is placed in a space only when its URL matches exactly one space's synced tabs. Everything else is listed under the device, not guessed.
-- Send Tab both ways: ⋯ → Send to Device, the share sheet's Poyolu extension (Send to <device>), and tabs sent to Poyolu open when you return to the app. Private tabs are never sent or synced.
-
-Poyolu signs in with Firefox desktop's public OAuth client ID (one constant,
-`FxAConfig.defaultClientID` in `PoyoluSync/FxAClient.swift`), because Mozilla
-only issues sync-capable IDs to approved apps. Mozilla sees these sign-ins as
-Firefox and **could block them at any time**. Personal use only.
+### Phase 3: read-only desktop Zen sync
+- **Settings → Sync → Open Desktop Tabs** displays the tabs, Spaces and Essentials from a file exported on your desktop. Tapping a tab opens a local tab.
+- The snapshot can be refreshed from Files. Poyolu does not write back to Zen.
+- See the [desktop exporter setup](docs/desktop-sync.md). The legacy Mozilla sign-in, two-way bookmark sync and Send Tab aren't active in this build.
 
 ### Phase 4: passwords and passkeys
 - **Apple Passwords:** native iOS AutoFill in web forms. Poyolu never reads or copies credentials from Apple Passwords.
 - **Passkeys:** iOS allows passkeys in a WKWebView browser only with Apple's `com.apple.developer.web-browser.public-key-credential` entitlement, which Apple grants to approved browsers. A sideloaded build can't have it. Poyolu reads its provisioning profile and shows whether passkeys are available (Settings → Passwords & Passkeys). When they aren't and a site's passkey request fails, Poyolu offers **Open in Safari**. There's no substitute passkey provider.
-- **Zen Passwords** (opt-in, Settings → Passwords & Passkeys): the logins Zen syncs, through Mozilla's own logins and sync-manager component (the one Firefox for iOS uses).
-  - Face ID/passcode before any password is shown; locks again when Poyolu goes to the background.
-  - Copy only when you tap Copy, to this device's clipboard only, expiring after one minute. Nothing is logged or backed up; pending edits are kept in the Keychain.
-  - **Read-only until a two-way check passes:** Poyolu adds a test login for `poyolu-sync-check.invalid`, you change its password in Zen to a code Poyolu shows, Poyolu sees it and changes it to a second code, and you confirm Zen shows that. Only then do Edit/Add/Delete appear, and the test login is deleted.
-  - Edits wait as "pending" until synced. Before applying one, Poyolu pulls the latest logins; if the login changed on another device since you started editing, nothing is overwritten and you choose which version to keep.
-  - Edit screens say plainly that changing a saved password doesn't change the password on the website.
+- **Zen Passwords** are unavailable while the Mozilla account integration is disabled.
 
 Deferred: the browser-only WireGuard VPN (not implemented).
 
@@ -72,9 +56,9 @@ Deferred: the browser-only WireGuard VPN (not implemented).
 ```
 PoyoluCore/                 Swift package: PoyoluCore + PoyoluSync, with XCTest tests
 Poyolu/                     SwiftUI app (synchronized folder: new files need no project edits)
-  Sync/                     Mozilla account, Synced Tabs, sign-in
+  Sync/                     Desktop tab mirror and dormant Mozilla sync code
   Passwords/                Passkey detection, Zen Passwords (Mozilla's logins component)
-ShareExtension/             Share-sheet extension: open in Poyolu or send to a device
+ShareExtension/             Share-sheet extension: open in Poyolu
 Support/                    Info.plists and entitlements
 scripts/                    fetch-mozilla-components.sh
 Vendor/                     (git-ignored) Mozilla's Swift package, fetched by the script
@@ -140,11 +124,8 @@ An unsigned IPA needs signing for your device:
   `group.com.pogopocoyo.Poyolu` and Keychain Sharing, make development profiles,
   and sign both the app and the `.appex` with a tool such as `zsign`.
 
-The share extension and the app talk through the App Group (shared links) and
-a shared Keychain group (`<TEAMID>.com.pogopocoyo.Poyolu.shared`, so the
-extension can send tabs). Sideloading tools that rename bundle IDs or groups
-break that link: the extension then says it can't reach Poyolu, and Send to
-Device from the share sheet is hidden. Everything else still works.
+The share extension and the app use the App Group to pass shared links.
+Sideloading tools that rename the groups can break that link.
 
 Turn on **Settings → Privacy & Security → Developer Mode** on the iPhone.
 Never commit certificates, profiles or Apple ID credentials.
@@ -155,8 +136,6 @@ Nothing below has been verified yet.
 
 - The workflow builds (fix compile errors first).
 - Phase 1 and 2 behaviours listed above, especially Quick Peek, no reload on tab switch, Private isolation, downloads in Private tabs, blocking on real sites.
-- **Mozilla sign-in** completes (Mozilla may reject the Firefox client ID from Poyolu).
-- **Zen test profile:** with a throwaway Zen profile signed into the same account, check the PC appears as a device, its spaces and Essentials show, tabs land in the right space or under the device, tapping opens a local tab, and nothing changes on the PC.
-- **Send Tab** from Poyolu to Zen and from Zen to Poyolu, plus from the share sheet.
-- **Zen Passwords:** turn it on, run the two-way check with the test login, then edit a dummy login (not a real one) both ways before trusting it. Try a conflict: edit the same dummy login in Zen while a Poyolu edit is pending.
+- **Desktop Tabs:** connect a Files folder, tap a mirrored tab, update the snapshot on desktop, refresh on iPhone, then disconnect and confirm the preview clears.
+- **Downloads:** send a normal file and a saved video to the same configured folder; Private downloads must still use explicit export.
 - **Passkeys:** the settings screen should say "Not available in this build" when sideloaded, and a passkey sign-in should offer Open in Safari.

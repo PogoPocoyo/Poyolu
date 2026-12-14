@@ -6,6 +6,7 @@ import SwiftUI
 @main
 struct PoyoluApp: App {
     @State private var model: BrowserModel
+    @State private var desktopMirror = DesktopMirrorStore()
     @State private var sync: SyncModel
     @State private var passwords: ZenPasswordsModel
     @Environment(\.scenePhase) private var scenePhase
@@ -29,6 +30,7 @@ struct PoyoluApp: App {
             BrowserView()
                 .environment(model)
                 .environment(sync)
+                .environment(desktopMirror)
                 .environment(passwords)
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
@@ -44,23 +46,7 @@ struct PoyoluApp: App {
                     DispatchQueue.main.async { PerformanceLog.shared.mark(.firstFrame) }
                 }
                 .onOpenURL { url in model.openExternally(url) }
-                .task {
-                    sync.onReceivedTabs = { [model] entries in
-                        model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
-                    }
-                    sync.onSignOut = { [passwords, model] in
-                        passwords.signedOut()
-                        model.zen.signedOut()
-                    }
-                    sync.afterRefresh = { [model] session in
-                        await model.zen.sync(session: session, browser: model)
-                    }
-                    model.zen.requestSync = { [sync] in
-                        Task { await sync.refresh() }
-                    }
-                    await sync.receiveTabs()
-                    await sync.refreshIfStale()
-                }
+                .task { await desktopMirror.refresh() }
                 .onChange(of: scenePhase) { old, phase in
                     let previousPhase = old
                     switch phase {
@@ -74,10 +60,7 @@ struct PoyoluApp: App {
                         model.appDidBecomeActive()
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()
-                        Task {
-                            await sync.receiveTabs()
-                            await sync.refreshIfStale()
-                        }
+                        Task { await desktopMirror.refresh() }
                     @unknown default: break
                     }
                 }

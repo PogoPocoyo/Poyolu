@@ -82,12 +82,7 @@ struct BrowserView: View {
                 .environment(model)
         }
         .sheet(isPresented: $model.isShowingSyncedTabs) {
-            SyncedTabsView { url in model.openSyncedURL(url) }
-                .environment(sync)
-        }
-        .sheet(item: $sync.signInAttempt) { attempt in
-            SignInView(attempt: attempt)
-                .environment(sync)
+            DesktopMirrorView { url in model.openSyncedURL(url) }
         }
         .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)

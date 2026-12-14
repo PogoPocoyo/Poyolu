@@ -95,12 +95,37 @@ final class DownloadManager: NSObject {
         let destination = Self.downloadsFolder.appendingPathComponent(name)
         let moved = (try? FileManager.default.moveItem(at: file, to: destination)) != nil
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+        guard moved else {
+            list.update(id) { $0.state = .failed }
+            save()
+            return
+        }
+        finishNormalDownload(id, at: destination)
+    }
+
+    /// One finalization path for WebKit files and exported video.
+    /// If the external folder can't be written, keep the completed local file.
+    private func finishNormalDownload(_ id: UUID, at source: URL) {
+        let fm = FileManager.default
+        let bytes = (try? fm.attributesOfItem(atPath: source.path)[.size] as? Int64)
+        var name = source.lastPathComponent
+        var savedToFolder: String?
+        if let folder = resolveCustomFolder() {
+            let scoped = folder.startAccessingSecurityScopedResource()
+            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+            let existing = Set((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+            let dest = folder.appendingPathComponent(DownloadNaming.unique(name, existing: existing))
+            if (try? fm.moveItem(at: source, to: dest)) != nil {
+                name = dest.lastPathComponent
+                savedToFolder = folder.lastPathComponent
+            }
+        }
         list.update(id) {
-            guard moved else { $0.state = .failed; return }
             $0.state = .finished
             $0.filename = name
-            $0.relativePath = name
-            $0.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
+            $0.relativePath = savedToFolder == nil ? source.lastPathComponent : nil
+            $0.savedToFolder = savedToFolder
+            if let bytes { $0.bytes = bytes }
         }
         save()
     }
@@ -136,7 +161,7 @@ final class DownloadManager: NSObject {
     }
 
     func remove(_ id: UUID) {
-        if let record = list.records.first(where: { $0.id == id }), let path = record.relativePath {
+        if let record = list.records.first(where: { $0.id == id }), record.savedToFolder == nil, let path = record.relativePath {
             try? FileManager.default.removeItem(at: Self.downloadsFolder.appendingPathComponent(path))
         }
         list.remove(id)
@@ -232,27 +257,8 @@ extension DownloadManager: WKDownloadDelegate {
         }
         guard let id = entry.1 else { return }
         activeProgress[id] = nil
-        var movedTo: String?
-        if let record = list.records.first(where: { $0.id == id }), let path = record.relativePath,
-           let folder = resolveCustomFolder() {
-            let source = Self.downloadsFolder.appendingPathComponent(path)
-            let scoped = folder.startAccessingSecurityScopedResource()
-            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-            let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-            let destination = folder.appendingPathComponent(DownloadNaming.unique(record.filename, existing: existing))
-            if (try? FileManager.default.moveItem(at: source, to: destination)) != nil {
-                movedTo = folder.lastPathComponent
-            }
-        }
-        list.update(id) {
-            $0.state = .finished
-            $0.savedToFolder = movedTo
-            if let path = $0.relativePath,
-               let size = try? FileManager.default.attributesOfItem(atPath: Self.downloadsFolder.appendingPathComponent(path).path)[.size] as? Int64 {
-                $0.bytes = size
-            }
-        }
-        save()
+        guard let path = list.records.first(where: { $0.id == id })?.relativePath else { return }
+        finishNormalDownload(id, at: Self.downloadsFolder.appendingPathComponent(path))
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {

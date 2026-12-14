@@ -50,22 +50,22 @@ public enum Calculator {
         }
 
         mutating func term() -> Double? {
-            guard var value = power() else { return nil }
+            guard var value = unary() else { return nil }
             while let op = peek, op == "*" || op == "/" {
                 index += 1
                 operators += 1
-                guard let rhs = power() else { return nil }
+                guard let rhs = unary() else { return nil }
                 value = op == "*" ? value * rhs : value / rhs
             }
             return value
         }
 
         mutating func power() -> Double? {
-            guard let base = unary() else { return nil }
+            guard let base = postfix() else { return nil }
             if peek == "^" {
                 index += 1
                 operators += 1
-                guard let exponent = power() else { return nil }
+                guard let exponent = unary() else { return nil }
                 return pow(base, exponent)
             }
             return base
@@ -74,6 +74,10 @@ public enum Calculator {
         mutating func unary() -> Double? {
             if peek == "-" { index += 1; return unary().map { -$0 } }
             if peek == "+" { index += 1; return unary() }
+            return power()
+        }
+
+        mutating func postfix() -> Double? {
             guard var value = primary() else { return nil }
             while peek == "%" {
                 index += 1

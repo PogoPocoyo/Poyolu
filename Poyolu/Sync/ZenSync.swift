@@ -24,6 +24,8 @@ final class ZenSyncStore {
     @ObservationIgnored private var mirror: [String: BookmarkNode] = [:]
     @ObservationIgnored private var changed: Set<String> = []
     @ObservationIgnored private var deleted: Set<String> = []
+    @ObservationIgnored private var editRevisions: [String: UUID] = [:]
+    @ObservationIgnored private var accountGeneration = UUID()
 
     // MARK: Essentials state
 
@@ -92,6 +94,10 @@ final class ZenSyncStore {
 
     /// Forgets everything from the account (on sign-out).
     func signedOut() {
+        accountGeneration = UUID()
+        editRevisions.removeAll()
+        allowDeletesOnce = false
+        debounce?.cancel()
         nodes = [:]
         mirror = [:]
         changed = []
@@ -224,12 +230,14 @@ final class ZenSyncStore {
             nodes[item] = nil
             changed.remove(item)
             deleted.insert(item)
+            editRevisions[item] = UUID()
         }
         markChanged([node.parentID])
     }
 
     private func markChanged(_ ids: [String]) {
         changed.formUnion(ids)
+        for id in ids { editRevisions[id] = UUID() }
         save()
         localChanged()
     }
@@ -280,21 +288,27 @@ final class ZenSyncStore {
     func sync(session: SyncSession, browser: BrowserModel) async {
         guard !isSyncing else { return }
         isSyncing = true
+        let generation = accountGeneration
         defer { isSyncing = false }
         let allowDeletes = allowDeletesOnce
         allowDeletesOnce = false
         do {
             var pending = PendingDeletion(bookmarks: 0, essentials: 0)
-            pending.bookmarks = try await syncBookmarks(session, allowDeletes: allowDeletes)
-            pending.essentials = try await syncEssentials(session, browser: browser, allowDeletes: allowDeletes)
+            pending.bookmarks = try await syncBookmarks(session, allowDeletes: allowDeletes, generation: generation)
+            pending.essentials = try await syncEssentials(session, browser: browser, allowDeletes: allowDeletes, generation: generation)
+            try checkCurrent(generation)
             pendingDeletion = pending.bookmarks + pending.essentials > 0 ? pending : nil
             lastSynced = Date()
             lastError = nil
+        } catch is CancellationError {
+            return
         } catch SyncStorageError.modifiedOnServer {
+            guard accountGeneration == generation, !Task.isCancelled else { return }
             // Zen wrote while Poyolu was merging: nothing was overwritten;
             // the next refresh merges again.
             lastError = nil
         } catch {
+            guard accountGeneration == generation else { return }
             lastError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
         }
         save()
@@ -302,10 +316,16 @@ final class ZenSyncStore {
         if lastError == nil, pendingDeletion == nil, !changed.isEmpty || !deleted.isEmpty { localChanged() }
     }
 
+    private func checkCurrent(_ generation: UUID) throws {
+        try Task.checkCancellation()
+        guard accountGeneration == generation else { throw CancellationError() }
+    }
+
     /// Returns how many deletions are waiting for a yes (0 if none).
-    private func syncBookmarks(_ session: SyncSession, allowDeletes: Bool) async throws -> Int {
+    private func syncBookmarks(_ session: SyncSession, allowDeletes: Bool, generation: UUID) async throws -> Int {
         let fetched = try await session.fetchBookmarks()
-        let changedNow = changed, deletedNow = deleted
+        try checkCurrent(generation)
+        let changedNow = changed, deletedNow = deleted, sentRevisions = editRevisions
         let result = BookmarkMerge.merge(local: nodes, changed: changedNow, deleted: deletedNow,
                                          server: fetched.nodes, mirror: mirror)
         if result.tombstones.count > Self.deleteLimit && !allowDeletes { return result.tombstones.count }
@@ -315,8 +335,9 @@ final class ZenSyncStore {
             _ = try await session.writeBookmarks(result, since: fetched.modified)
         }
         // Keep edits made while this sync was running for the next one.
-        let editedMeanwhile = changed.subtracting(changedNow)
-        let deletedMeanwhile = deleted.subtracting(deletedNow)
+        try checkCurrent(generation)
+        let editedMeanwhile = SyncEditRevisions.remaining(changed, sent: changedNow, current: editRevisions, captured: sentRevisions)
+        let deletedMeanwhile = SyncEditRevisions.remaining(deleted, sent: deletedNow, current: editRevisions, captured: sentRevisions)
         let current = nodes
         var merged = result.merged
         for id in editedMeanwhile { merged[id] = current[id] }
@@ -327,11 +348,13 @@ final class ZenSyncStore {
         mirror = result.merged
         changed = editedMeanwhile
         deleted = deletedMeanwhile
+        editRevisions = editRevisions.filter { editedMeanwhile.contains($0.key) || deletedMeanwhile.contains($0.key) }
         return 0
     }
 
-    private func syncEssentials(_ session: SyncSession, browser: BrowserModel, allowDeletes: Bool) async throws -> Int {
+    private func syncEssentials(_ session: SyncSession, browser: BrowserModel, allowDeletes: Bool, generation: UUID) async throws -> Int {
         let fetched = try await session.fetchEssentials()
+        try checkCurrent(generation)
         // Pinned tabs that no longer exist lose their link.
         let pinned = browser.pinnedTabs
         links = links.filter { id, _ in pinned.contains { $0.id == id } }
@@ -345,6 +368,7 @@ final class ZenSyncStore {
             try backUpIfNeeded(essentials: fetched.essentials)
             _ = try await session.writeEssentials(result, layout: fetched.layout, since: fetched.modified)
         }
+        try checkCurrent(generation)
         applyingRemote = true
         defer { applyingRemote = false }
         // Zen removed these: unpin and close them here.

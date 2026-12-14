@@ -30,7 +30,7 @@ struct PasswordsSettingsView: View {
 
             Section {
                 if !sync.isSignedIn {
-                    Text("Sign in to your Mozilla account first (Settings → Mozilla Account).")
+                    Text("Zen password sync is unavailable without an approved Mozilla sign-in. Apple Passwords is unchanged.")
                         .foregroundStyle(.secondary)
                 } else if passwords.isEnabled {
                     NavigationLink("Zen Passwords") {

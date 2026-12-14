@@ -183,7 +183,7 @@ private struct SettingsRootPane: View {
             .skyRise(2)
             Color.clear.frame(height: 14)
             SpotGroup {
-                SpotLinkRow(title: "Sync", value: sync.isSignedIn ? (sync.email ?? "On") : "Off") { open(.sync) }
+                SpotLinkRow(title: "Sync", value: "Desktop Tabs") { open(.sync) }
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
             }
             .skyRise(3)

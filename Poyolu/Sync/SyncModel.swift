@@ -16,11 +16,6 @@ final class SyncModel {
     private(set) var snapshot: SyncSnapshot?
     /// Other devices on the account that can receive tabs.
     private(set) var sendTargets: [FxAClient.Device] = []
-    /// Set while the sign-in sheet is open.
-    var signInAttempt: FxASignInAttempt?
-    private(set) var isCompletingSignIn = false
-    var signInError: String?
-
     /// Called with tabs another device sent to this one.
     @ObservationIgnored var onReceivedTabs: (@MainActor ([SendTab.Entry]) -> Void)?
     /// Called after signing out, so account-bound data (Zen Passwords) is removed.
@@ -32,6 +27,8 @@ final class SyncModel {
     @ObservationIgnored let client: FxAClient
     @ObservationIgnored private let keychain: Keychain
     @ObservationIgnored private var session: SyncSession?
+    @ObservationIgnored private var accountGeneration = UUID()
+    @ObservationIgnored private var receivingFor: UUID?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     static let accountKey = "fxa.account"
@@ -41,12 +38,10 @@ final class SyncModel {
     init(keychain: Keychain = .shared(), transport: HTTPTransport = URLSessionTransport()) {
         self.keychain = keychain
         client = FxAClient(config: .production, transport: transport)
-        status = UserDefaults.standard.data(forKey: Self.statusKey)
-            .flatMap { try? JSONDecoder().decode(SyncStatus.self, from: $0) } ?? SyncStatus()
-        if status.state == .syncing { status.state = .idle }
-        if let saved = keychain.value(FxAAccountState.self, for: Self.accountKey) {
-            setAccount(saved, persist: false)
-        }
+        // The legacy flow impersonated Firefox's OAuth client. Do not restore
+        // that session or attempt any automatic sign-in or sync.
+        status = SyncStatus()
+        SharedSendTargets.save([])
     }
 
     var isSignedIn: Bool { account != nil }
@@ -75,53 +70,19 @@ final class SyncModel {
         UserDefaults.standard.set(try? JSONEncoder().encode(status), forKey: Self.statusKey)
     }
 
-    // MARK: Sign-in
-
-    func beginSignIn() {
-        signInError = nil
-        signInAttempt = FxASignInAttempt()
-    }
-
-    /// A WebChannel message from the accounts page. Returns a reply for the page, if any.
-    func handleWebChannelMessage(_ detail: String) -> String? {
-        switch FxAWebChannel.handle(detail) {
-        case .reply(let reply):
-            return reply
-        case .oauthCode(let code, let state, _):
-            guard let attempt = signInAttempt else { return nil }
-            Task { await completeSignIn(code: code, state: state, attempt: attempt) }
-            return nil
-        case .ignored:
-            return nil
-        }
-    }
-
-    private func completeSignIn(code: String, state: String, attempt: FxASignInAttempt) async {
-        isCompletingSignIn = true
-        defer { isCompletingSignIn = false }
-        do {
-            var account = try await client.completeSignIn(code: code, state: state, attempt: attempt)
-            account.deviceID = try? await client.registerDevice(account, name: Self.deviceName)
-            // Start receiving from now on, not from the account's whole history.
-            if let pending = try? await client.receiveTabs(account) { account.commandIndex = pending.nextIndex }
-            setAccount(account)
-            signInAttempt = nil
-            await refresh()
-        } catch {
-            signInError = "Sign-in didn't finish: \(describe(error))"
-        }
-    }
-
     func signOut() async {
         guard let account else { return }
+        accountGeneration = UUID()
+        receivingFor = nil
         refreshTask?.cancel()
-        await client.signOut(account)
+        refreshTask = nil
         setAccount(nil)
         snapshot = nil
         sendTargets = []
         SharedSendTargets.save([])
         setStatus(SyncStatus())
         onSignOut?()
+        await client.signOut(account)
     }
 
     // MARK: Sync
@@ -130,24 +91,29 @@ final class SyncModel {
     /// refresh already running is reused.
     func refresh() async {
         if let refreshTask { return await refreshTask.value }
-        let task = Task { await performRefresh() }
+        let generation = accountGeneration
+        let task = Task { await performRefresh(generation: generation) }
         refreshTask = task
         await task.value
-        refreshTask = nil
+        if generation == accountGeneration { refreshTask = nil }
     }
 
-    private func performRefresh() async {
-        guard let session, account != nil else { return }
+    private func performRefresh(generation: UUID) async {
+        guard isCurrent(generation), let session, account != nil else { return }
         var status = self.status
         status.state = .syncing
         setStatus(status)
         do {
-            let snapshot = try await withAuthRetry { try await session.fetchSnapshot() }
+            let snapshot = try await withAuthRetry(session, generation: generation) { try await session.fetchSnapshot() }
+            guard isCurrent(generation) else { return }
             self.snapshot = snapshot
-            await refreshSendTargets()
+            await refreshSendTargets(generation: generation)
+            guard isCurrent(generation) else { return }
             if let afterRefresh { await afterRefresh(session) }
+            guard isCurrent(generation) else { return }
             setStatus(SyncStatus(state: .idle, lastSynced: snapshot.fetchedAt, lastError: nil))
         } catch {
+            guard isCurrent(generation) else { return }
             setStatus(SyncStatus(state: .failed, lastSynced: status.lastSynced, lastError: describe(error)))
         }
     }
@@ -159,22 +125,30 @@ final class SyncModel {
         await refresh()
     }
 
-    private func refreshSendTargets() async {
-        guard let account, let devices = try? await client.devices(account) else { return }
+    private func isCurrent(_ generation: UUID) -> Bool {
+        generation == accountGeneration && !Task.isCancelled
+    }
+
+    private func refreshSendTargets(generation: UUID) async {
+        guard let account, let devices = try? await client.devices(account),
+              isCurrent(generation) else { return }
         sendTargets = devices.filter { !$0.isCurrentDevice && $0.sendTabKeys != nil }
         SharedSendTargets.save(sendTargets.map { SharedSendTargets.Target(id: $0.id, name: $0.name, keys: $0.sendTabKeys ?? "") })
     }
 
     /// Retries once with fresh tokens if the server says they expired.
-    private func withAuthRetry<T>(_ body: () async throws -> T) async throws -> T {
+    private func withAuthRetry<T>(_ session: SyncSession, generation: UUID, _ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch let error as FxAError {
-            guard case .http(401, _) = error, let session else { throw error }
+            guard case .http(401, _) = error, isCurrent(generation) else { throw error }
             await session.reset()
+            guard isCurrent(generation) else { throw CancellationError() }
             return try await body()
         } catch SyncStorageError.server(status: 401) {
-            await session?.reset()
+            guard isCurrent(generation) else { throw CancellationError() }
+            await session.reset()
+            guard isCurrent(generation) else { throw CancellationError() }
             return try await body()
         }
     }
@@ -196,9 +170,13 @@ final class SyncModel {
 
     /// Opens tabs that other devices sent here. Called when Poyolu becomes active.
     func receiveTabs() async {
-        guard var account else { return }
+        guard var account, receivingFor == nil else { return }
+        let generation = accountGeneration
+        receivingFor = generation
+        defer { if receivingFor == generation { receivingFor = nil } }
         do {
             let result = try await client.receiveTabs(account)
+            guard isCurrent(generation) else { return }
             guard result.nextIndex != account.commandIndex || !result.tabs.isEmpty else { return }
             account.commandIndex = result.nextIndex
             setAccount(account)
@@ -211,7 +189,9 @@ final class SyncModel {
     /// An access token for the Sync scope, for Mozilla's logins component.
     func syncAuthorization() async throws -> (accessToken: String, account: FxAAccountState) {
         guard let account else { throw FxAError.notSignedIn }
+        let generation = accountGeneration
         let token = try await client.accessToken(for: account)
+        guard isCurrent(generation) else { throw FxAError.notSignedIn }
         return (token.token, account)
     }
 
