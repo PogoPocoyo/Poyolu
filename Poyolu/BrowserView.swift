@@ -84,6 +84,16 @@ struct BrowserView: View {
         .sheet(isPresented: $model.isShowingSyncedTabs) {
             DesktopMirrorView { url in model.openSyncedURL(url) }
         }
+        .sheet(isPresented: $model.isShowingPairedInbox) {
+            NavigationStack {
+                PairedSendTabView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { model.isShowingPairedInbox = false }
+                        }
+                    }
+            }
+        }
         .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
                 .environment(model)

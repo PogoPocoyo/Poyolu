@@ -19,6 +19,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Scan a pairing QR code to connect Send Tab to your PC.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Poyolu uses Face ID to unlock your Private tabs and saved passwords.</string>
 	<!-- poyolu://open?url=... opens a link in Poyolu (used by Shortcuts and other apps). -->

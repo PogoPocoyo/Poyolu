@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Send Tab to Poyolu",
+  "description": "Send a selected page to Poyolu and open links sent back to Zen.",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "nativeMessaging"],
+  "incognito": "not_allowed",
+  "action": {"default_popup": "popup.html", "default_title": "Send Tab to Poyolu"},
+  "browser_specific_settings": {"gecko": {"id": "send-tab@poyolu.app"}}
+}

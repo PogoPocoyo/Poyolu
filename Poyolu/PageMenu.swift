@@ -1,12 +1,11 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 
 /// Everything in the ⋯ menu. Items only appear when they can act on the
 /// current page, so there are no dead buttons.
 struct PageMenuContent: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
+    @Environment(PairedSendTab.self) private var transfer
 
     var body: some View {
         let hasPage = model.canPinSelectedPage
@@ -44,15 +43,11 @@ struct PageMenuContent: View {
                 }
                 Button { model.copySelectedLink() } label: { Label("Copy Link", systemImage: "link") }
                 ShareLink(item: url) { Label("Share…", systemImage: "square.and.arrow.up") }
-                // Only normal tabs can be sent; Private tabs never leave the device.
-                if model.selectedMode == .normal, !sync.sendTargets.isEmpty {
-                    Menu {
-                        ForEach(sync.sendTargets) { device in
-                            Button(device.name) { send(url, to: device) }
-                        }
-                    } label: {
-                        Label("Send to Device", systemImage: "laptopcomputer.and.iphone")
-                    }
+                if model.selectedMode == .normal, transfer.paired, PairedTab.allows(url) {
+                    Button {
+                        let title = model.selectedTab?.title ?? ""
+                        Task { model.showToast(await transfer.send(url: url, title: title, isPrivate: false)) }
+                    } label: { Label("Send to PC", systemImage: "laptopcomputer.and.arrow.down") }
                 }
                 Menu {
                     ForEach(ExternalBrowser.installed(for: url)) { browser in
@@ -91,21 +86,12 @@ struct PageMenuContent: View {
             Button { model.newTab(mode: .private) } label: { Label("New Private Tab", systemImage: "eyeglasses") }
         }
         Section {
-            if sync.isSignedIn {
+            if model.selectedMode == .normal {
                 Button { model.isShowingSyncedTabs = true } label: { Label("Desktop Tabs", systemImage: "laptopcomputer") }
             }
             Button { model.isShowingHistory = true } label: { Label("History", systemImage: "clock") }
             Button { model.isShowingDownloads = true } label: { Label("Downloads", systemImage: "arrow.down.circle") }
             Button { model.isShowingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-        }
-    }
-
-    private func send(_ url: URL, to device: FxAClient.Device) {
-        let title = model.selectedTab?.title ?? ""
-        let isPrivate = model.selectedMode == .private
-        Task {
-            let message = await sync.send(url: url, title: title, isPrivate: isPrivate, to: device)
-            model.showToast(message)
         }
     }
 

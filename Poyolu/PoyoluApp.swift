@@ -6,6 +6,7 @@ import SwiftUI
 @main
 struct PoyoluApp: App {
     @State private var model: BrowserModel
+    @State private var pairedSendTab = PairedSendTab()
     @State private var desktopMirror = DesktopMirrorStore()
     @State private var sync: SyncModel
     @State private var passwords: ZenPasswordsModel
@@ -31,6 +32,7 @@ struct PoyoluApp: App {
                 .environment(model)
                 .environment(sync)
                 .environment(desktopMirror)
+                .environment(pairedSendTab)
                 .environment(passwords)
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
@@ -47,6 +49,7 @@ struct PoyoluApp: App {
                 }
                 .onOpenURL { url in model.openExternally(url) }
                 .task { await desktopMirror.refresh() }
+                .task { await pairedSendTab.refresh() }
                 .onChange(of: scenePhase) { old, phase in
                     let previousPhase = old
                     switch phase {
@@ -61,6 +64,7 @@ struct PoyoluApp: App {
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()
                         Task { await desktopMirror.refresh() }
+                        Task { await pairedSendTab.refresh() }
                     @unknown default: break
                     }
                 }

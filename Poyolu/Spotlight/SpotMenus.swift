@@ -1,5 +1,4 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UIKit
 
@@ -10,6 +9,7 @@ import UIKit
 /// buttons, text size, and this site's own switches as chips.
 struct SpotPageMenu: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(PairedSendTab.self) private var transfer
     let size: CGSize
     let insets: EdgeInsets
     /// The navigation bar's frame (both rows when it has two).
@@ -319,14 +319,16 @@ struct SpotPageMenu: View {
         model.toolbar.kinds(.menu).filter { ([.back, .forward, .tabs] as [ToolbarItemKind]).contains($0) }
     }
 
-    /// Four places, as quiet icons. (Edit Bar lives in Settings.)
+    /// Places as quiet icons. Send Tab is only visible after pairing.
     private var places: [Place] {
         [
             Place(id: "History", symbol: "clock.arrow.circlepath") { then { open(.history) } },
             Place(id: "Bookmarks", symbol: "book") { then { open(.bookmarks) } },
             Place(id: "Downloads", symbol: "arrow.down.circle") { then { open(.downloads) } },
             Place(id: "Settings", symbol: "gearshape") { then { openSettings(.root) } },
-        ]
+        ] + (transfer.paired && model.selectedMode == .normal ? [
+            Place(id: "Send Tab Inbox", symbol: "tray") { then { model.isShowingPairedInbox = true } }
+        ] : [])
     }
 
     private var placesRow: some View {
@@ -411,7 +413,7 @@ struct SpotPageMenu: View {
 /// it, and actions. "More" opens the system share sheet for every app.
 struct SpotShareSheet: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
+    @Environment(PairedSendTab.self) private var transfer
     @Environment(\.openURL) private var openURL
     let size: CGSize
 
@@ -499,16 +501,12 @@ struct SpotShareSheet: View {
                         model.toggleBookmarkForSelectedPage()
                         done(pinned ? "Bookmark removed" : "Bookmarked")
                     }
-                    if model.selectedMode == .normal {
-                        ForEach(sync.sendTargets) { device in
-                            action("Send to \(device.name)", symbol: "paperplane") {
-                                let isPrivate = model.selectedMode == .private
-                                close()
-                                Task {
-                                    let message = await sync.send(url: url, title: title, isPrivate: isPrivate, to: device)
-                                    model.showToast(message)
-                                }
-                            }
+                    if model.selectedMode == .normal, transfer.paired, PairedTab.allows(url) {
+                        action("Send to PC", symbol: "paperplane") {
+                            guard model.selectedMode == .normal else { return }
+                            let title = self.title
+                            close()
+                            Task { model.showToast(await transfer.send(url: url, title: title, isPrivate: false)) }
                         }
                     }
                 }

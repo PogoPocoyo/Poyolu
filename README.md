@@ -139,3 +139,5 @@ Nothing below has been verified yet.
 - **Desktop Tabs:** connect a Files folder, tap a mirrored tab, update the snapshot on desktop, refresh on iPhone, then disconnect and confirm the preview clears.
 - **Downloads:** send a normal file and a saved video to the same configured folder; Private downloads must still use explicit export.
 - **Passkeys:** the settings screen should say "Not available in this build" when sideloaded, and a passkey sign-in should offer Open in Safari.
+
+For deliberate one-link transfers, see [Send Tab over Tailscale](docs/send-tab.md).

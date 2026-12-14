@@ -108,6 +108,7 @@ final class BrowserModel {
         }
     }
     var isShowingSyncedTabs = false
+    var isShowingPairedInbox = false
     /// A page whose passkey sign-in failed because this build can't use passkeys.
     var passkeyFallbackURL: URL?
     var readerArticle: ReaderArticle?
