@@ -31,6 +31,14 @@ struct SpotOverview: View, Equatable {
     @State private var pillOffset: CGFloat = 0
     @State private var groupPickerFrame: CGRect = .zero
     @State private var gearShown = false
+    // A reveal changes the scroll inset. Never interpret its resulting geometry
+    // changes (or momentum) as a second intentional pull in the same gesture.
+    private enum SearchPull: Equatable { case idle, tracking, handled }
+    @State private var searchPull: SearchPull = .idle
+    private struct GridScrollSample: Equatable {
+        let topInset: CGFloat
+        let position: CGFloat
+    }
     /// Pull down at the top of the grid for a search field that filters
     /// the tabs by title or address.
     @State private var query = ""
@@ -206,14 +214,20 @@ struct SpotOverview: View, Equatable {
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.always)
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentOffset.y + geometry.contentInsets.top
+        .onScrollPhaseChange { _, phase in
+            searchPull = phase == .interacting ? .tracking : .idle
+        }
+        .onScrollGeometryChange(for: GridScrollSample.self) { geometry in
+            GridScrollSample(topInset: geometry.contentInsets.top,
+                             position: geometry.contentOffset.y + geometry.contentInsets.top)
         } action: { old, new in
-            if new < -24 || (new < 40 && new < old - 4) {
-                if !gearShown { withAnimation(Spot.motion) { gearShown = true } }
-            } else if new > old + 4, gearShown {
-                withAnimation(Spot.motion) { gearShown = false }
-            }
+            guard searchPull == .tracking, abs(new.topInset - old.topInset) < 0.5 else { return }
+            let reveal = !gearShown && (new.position < -24 ||
+                (new.position < 40 && new.position < old.position - 4))
+            let hide = gearShown && new.position > old.position + 4
+            guard reveal || hide else { return }
+            searchPull = .handled
+            withAnimation(Spot.motion) { gearShown = reveal }
         }
         .frame(width: W, height: H)
     }
