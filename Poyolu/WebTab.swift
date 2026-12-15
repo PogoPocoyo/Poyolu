@@ -515,9 +515,18 @@ final class WebTab: NSObject, Identifiable {
     }
 
     private func applyDesktopMode(for url: URL?) {
+        applyContentMode(for: url, to: webView.configuration.defaultWebpagePreferences)
+    }
+
+    private func applyContentMode(for url: URL?, to preferences: WKWebpagePreferences) {
         let desktop = host?.sitePreferences(for: url).desktopSite ?? false
-        webView.customUserAgent = nil
-        webView.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+        let userAgent = DesktopSiteRequest.userAgent(for: url, enabled: desktop, systemVersion: ProcessInfo.processInfo.operatingSystemVersion)
+        // Use WebKit's native layout mode, but also send an explicit desktop
+        // UA: servers can choose mobile markup before any layout happens.
+        preferences.preferredContentMode = userAgent == nil ? .mobile : .desktop
+        if webView.customUserAgent != userAgent {
+            webView.customUserAgent = userAgent
+        }
     }
 
     private func secondsSinceUserInteraction() async -> Double? {
@@ -788,8 +797,7 @@ extension WebTab: WKNavigationDelegate {
         pageFinishedLoading = false
         refreshContentRules(for: destination)
         prepareScripts(for: destination)
-        let desktop = host?.sitePreferences(for: destination).desktopSite ?? false
-        preferences.preferredContentMode = desktop ? .desktop : .mobile
+        applyContentMode(for: destination, to: preferences)
         // JavaScript can be turned off per site from the page menu (Poyolu's
         // own page helpers, like dark mode, pause there too).
         preferences.allowsContentJavaScript = host?.sitePreferences(for: destination).javaScript ?? true

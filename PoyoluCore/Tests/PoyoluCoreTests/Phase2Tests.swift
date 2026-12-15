@@ -359,3 +359,33 @@ final class FilterTests: XCTestCase {
         print("1000 matcher lookups in \(Date().timeIntervalSince(probe))s, \(hits) blocked")
     }
 }
+
+
+final class DesktopSiteRequestTests: XCTestCase {
+    private let version = OperatingSystemVersion(majorVersion: 26, minorVersion: 2, patchVersion: 1)
+
+    func testDesktopUserAgentIsScopedToRequestedSiteAndCanBeCleared() {
+        let mobile = URL(string: "https://m.example.com/article")!
+        let desktop = URL(string: "https://www.example.com/article")!
+        let unrelated = URL(string: "https://other.example.org/article")!
+        var store = SitePreferenceStore()
+        store.update(for: mobile) { $0.desktopSite = true }
+
+        for url in [mobile, desktop] {
+            let agent = DesktopSiteRequest.userAgent(for: url, enabled: store.desktopSite(for: url), systemVersion: version)
+            XCTAssertTrue(agent?.contains("Macintosh") == true)
+            XCTAssertTrue(agent?.contains("Version/26.2") == true)
+            XCTAssertFalse(agent?.contains("Mobile") == true)
+            XCTAssertFalse(agent?.contains("iPhone") == true)
+        }
+        XCTAssertNil(DesktopSiteRequest.userAgent(for: unrelated, enabled: store.desktopSite(for: unrelated), systemVersion: version))
+        store.update(for: desktop) { $0.desktopSite = false }
+        XCTAssertNil(DesktopSiteRequest.userAgent(for: mobile, enabled: store.desktopSite(for: mobile), systemVersion: version))
+    }
+
+    func testDesktopUserAgentDoesNotApplyToInternalURLs() {
+        for url in [nil, URL(string: "about:blank"), URL(string: "file:///tmp/page.html"), URL(string: "custom://example.com")] {
+            XCTAssertNil(DesktopSiteRequest.userAgent(for: url, enabled: true, systemVersion: version))
+        }
+    }
+}

@@ -85,3 +85,15 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
         }
     }
 }
+
+
+/// The explicit request identity is separate from WebKit's rendering mode.
+/// Do not guess a different hostname or rewrite the user's URL.
+public enum DesktopSiteRequest {
+    public static func userAgent(for url: URL?, enabled: Bool, systemVersion: OperatingSystemVersion) -> String? {
+        guard enabled, let url, let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host?.isEmpty == false else { return nil }
+        let safariVersion = "\(systemVersion.majorVersion).\(systemVersion.minorVersion)"
+        return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/\(safariVersion) Safari/605.1.15"
+    }
+}
