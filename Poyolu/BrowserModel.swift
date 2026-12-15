@@ -1025,7 +1025,7 @@ final class BrowserModel {
         let revision = webTab.readerNavigationRevision
         let lockEpoch = privateLockEpoch
         Task {
-            func isCurrent() -> Bool {
+            @MainActor func isCurrent() -> Bool {
                 selectedWebTab === webTab && webTab.url == pageURL && webTab.readerNavigationRevision == revision
                     && (webTab.mode == .normal || (!isPrivateLocked && privateLockEpoch == lockEpoch))
             }
