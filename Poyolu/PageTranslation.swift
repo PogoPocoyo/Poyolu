@@ -1,3 +1,4 @@
+import NaturalLanguage
 import Observation
 import SwiftUI
 import Translation
@@ -28,6 +29,32 @@ final class PageTranslation {
     func canTranslate(_ tab: WebTab) -> Bool {
         guard let scheme = tab.url?.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
         return !tab.isLoading && pending == nil
+    }
+
+    /// Uses on-device language recognition with an HTML-language fallback.
+    /// This check never translates text, fetches language packs, or writes to the page.
+    func isForeignLanguage(on tab: WebTab) async -> Bool {
+        guard canTranslate(tab) else { return false }
+        let script = """
+            return {
+                lang: document.documentElement.lang || '',
+                text: (document.querySelector('main, article, [role=main]') || document.body)
+                    ?.innerText.slice(0, 1800) || ''
+            };
+            """
+        guard let sample = try? await tab.webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: Self.world) as? [String: String] else { return false }
+        let text = (sample["text"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+
+        let recognizer = NLLanguageRecognizer()
+        if text.count >= 32 { recognizer.processString(text) }
+        let best = recognizer.languageHypotheses(withMaximum: 1).first
+        let probable = best.flatMap { $0.value >= 0.45 ? $0.key.rawValue : nil }
+        let declared = (sample["lang"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let source = probable ?? (declared.isEmpty ? nil : declared),
+              let sourceCode = Locale.Language(identifier: source).languageCode?.identifier,
+              sourceCode != "und" else { return false }
+        return sourceCode != (Locale.current.language.languageCode?.identifier ?? "en")
     }
 
     func start(_ target: Locale.Language, on tab: WebTab) {

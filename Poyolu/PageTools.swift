@@ -127,12 +127,13 @@ enum PageTools {
 
     /// Hide Distracting Items. start() lets a tap pick the thing under it
     /// (grown to a meaningful box) and shows a Hide button on it; Hide
-    /// tells Poyolu where it is, so the dissolve can play over it, and
-    /// collapse() then closes up the space it leaves.
+    /// sends the selector to Poyolu. Once accepted, the per-site stylesheet
+    /// hides it without changing the element's original inline styles.
     static let hideMode = #"""
     (function() {
       if (window.__poyoluHide) { return; }
       var box = null, button = null, chosen = null, nonce = null;
+      var pending = null;
       var stable = function(name) { return /^[A-Za-z][\w-]{1,40}$/.test(name) && !/\d{3,}|[A-Z0-9]{6,}|^(css|sc|jsx|svelte|emotion)-/.test(name); };
       var unique = function(sel) { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } };
       var selectorFor = function(el) {
@@ -202,15 +203,26 @@ enum PageTools {
           if (button) { button.style.transform = 'translateX(-50%) scale(1)'; button.style.opacity = '1'; }
         });
         button.addEventListener('click', function(e) {
-          if (!e.isTrusted || !nonce || !chosen) { return; }
+          if (!e.isTrusted || !nonce || !chosen || pending) { return; }
           e.preventDefault(); e.stopPropagation();
           var target = chosen;
-          var r = target.getBoundingClientRect();
           var selector = selectorFor(target);
-          target.setAttribute('data-poyolu-hiding', '1');
+          if (!selector || !unique(selector) || document.querySelector(selector) !== target ||
+              new TextEncoder().encode(selector).length > 4096) { clear(); return; }
+          var r = target.getBoundingClientRect();
+          var viewport = window.visualViewport;
+          var request = { selector: selector, nonce: nonce };
+          pending = request;
           clear();
+          // If the browser has since navigated or declined the message,
+          // don't leave this document indefinitely stuck in a pending pick.
+          request.timeout = setTimeout(function() {
+            if (pending === request) { pending = null; }
+          }, 3000);
           webkit.messageHandlers.poyoluHide.postMessage({
-            nonce: nonce, selector: selector, x: r.left, y: r.top, w: r.width, h: r.height, vw: innerWidth
+            nonce: nonce, selector: selector, x: r.left - (viewport ? viewport.offsetLeft : 0),
+            y: r.top - (viewport ? viewport.offsetTop : 0), w: r.width, h: r.height,
+            vw: viewport ? viewport.width : innerWidth
           });
         }, true);
       };
@@ -218,6 +230,7 @@ enum PageTools {
         if (!e.isTrusted) { return; }
         if (button && (e.target === button)) { return; }
         e.preventDefault(); e.stopPropagation();
+        if (pending) { return; }
         var el = pick(e.target);
         if (el && el !== chosen) { choose(el); } else { clear(); }
       };
@@ -237,36 +250,16 @@ enum PageTools {
           document.removeEventListener('submit', block, true);
           removeEventListener('scroll', place, true);
         },
-        // Hides the element at once (the dissolve stands in for it), then
-        // closes up the space it took.
-        collapse: function() {
-          var el = document.querySelector('[data-poyolu-hiding]');
-          if (!el) { return; }
-          el.removeAttribute('data-poyolu-hiding');
-          var r = el.getBoundingClientRect();
-          var s = getComputedStyle(el);
-          el.style.setProperty('visibility', 'hidden', 'important');
-          if (s.position === 'fixed' || s.position === 'absolute' || s.position === 'sticky') {
-            el.style.setProperty('display', 'none', 'important');
-            return;
-          }
-          el.style.setProperty('overflow', 'hidden', 'important');
-          el.style.setProperty('box-sizing', 'border-box', 'important');
-          el.style.setProperty('height', r.height + 'px', 'important');
-          el.style.setProperty('min-height', '0', 'important');
-          el.style.setProperty('transition', 'height .45s cubic-bezier(.3,0,.2,1) .35s, margin .45s cubic-bezier(.3,0,.2,1) .35s, padding .45s cubic-bezier(.3,0,.2,1) .35s', 'important');
-          requestAnimationFrame(function() { requestAnimationFrame(function() {
-            el.style.setProperty('height', '0px', 'important');
-            el.style.setProperty('margin-top', '0px', 'important');
-            el.style.setProperty('margin-bottom', '0px', 'important');
-            el.style.setProperty('padding-top', '0px', 'important');
-            el.style.setProperty('padding-bottom', '0px', 'important');
-          }); });
-          setTimeout(function() { el.style.setProperty('display', 'none', 'important'); }, 900);
+        commit: function(token, selector, apply) {
+          var request = pending;
+          if (!request || request.nonce !== token || request.selector !== selector) { return; }
+          clearTimeout(request.timeout);
+          pending = null;
+          apply();
         },
         cancel: function() {
-          var el = document.querySelector('[data-poyolu-hiding]');
-          if (el) { el.removeAttribute('data-poyolu-hiding'); }
+          if (pending) { clearTimeout(pending.timeout); }
+          pending = null;
         }
       };
     })();
@@ -276,7 +269,15 @@ enum PageTools {
         "window.__poyoluHide && window.__poyoluHide.start(\(literal(nonce)))"
     }
     static let hideStop = "window.__poyoluHide && window.__poyoluHide.stop()"
-    static let hideCollapse = "window.__poyoluHide && window.__poyoluHide.collapse()"
+    static let hideCancel = "window.__poyoluHide && window.__poyoluHide.cancel()"
+
+    static func hideCommit(nonce: String, selector: String, css: String?, hidden: [String]) -> String {
+        """
+        window.__poyoluHide && window.__poyoluHide.commit(\(literal(nonce)), \(literal(selector)), function() {
+          \(siteStyle(css: css, hidden: hidden))
+        });
+        """
+    }
 
     /// The text fragment (`text=…`) for the current selection, or null.
     /// Long selections use the start and end words, as Safari and Chrome do.

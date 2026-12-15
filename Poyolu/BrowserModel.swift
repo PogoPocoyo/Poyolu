@@ -21,6 +21,7 @@ final class BrowserModel {
     private(set) var history: History
     private(set) var sitePreferences: SitePreferenceStore
     private var privateDesktopLayouts: [String: DesktopLayout] = [:]
+    private var privateHiddenItems: [String: [String]] = [:]
     private(set) var privateSignIns: PrivateSignInExceptions
     private(set) var profiles: SignInProfiles
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
@@ -668,7 +669,10 @@ final class BrowserModel {
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if closed?.mode == .normal { scheduleSiteCleanup() }
-        if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty { privateDesktopLayouts.removeAll() }
+        if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty {
+            privateDesktopLayouts.removeAll()
+            privateHiddenItems.removeAll()
+        }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
         // tab of that space takes over, or a fresh one if it was the last.
@@ -699,6 +703,7 @@ final class BrowserModel {
         let leavingPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
         privateDesktopLayouts.removeAll()
+        privateHiddenItems.removeAll()
         if leavingPrivate { spaces.resolveSelection(&tabs, returningFromPrivate: true) }
         materializeSelectedTab()
         webViewRevision += 1
@@ -1078,13 +1083,44 @@ final class BrowserModel {
         selectedWebTab?.setHidingItems(on)
     }
 
-    var hiddenItemCountForSelectedSite: Int { selectedSitePreferences.hiddenSelectors?.count ?? 0 }
+    var hiddenItemCountForSelectedSite: Int {
+        hiddenItems(for: selectedTab?.url, mode: selectedMode).count
+    }
 
-    /// Brings back everything hidden on this site.
+    func restoreLastHiddenItem() {
+        changeSelectedHiddenItems { $0.removeLast() }
+    }
+
+    /// Brings back everything hidden on this site without refreshing the page.
     func showHiddenItems() {
-        updateSitePreference { $0.hiddenSelectors = nil }
-        selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
-        selectedWebTab?.webView.reload()
+        changeSelectedHiddenItems { $0.removeAll() }
+    }
+
+    private func changeSelectedHiddenItems(_ edit: (inout [String]) -> Void) {
+        guard let site = selectedSite, let url = selectedTab?.url else { return }
+        let mode = selectedMode
+        var items = hiddenItems(for: url, mode: mode)
+        guard !items.isEmpty else { return }
+        edit(&items)
+        saveHiddenItems(items, on: url, mode: mode)
+        for tab in webTabs.values where SiteKey.site(for: tab.url) == site {
+            if tab.mode == mode || (mode == .normal && privateHiddenItems[site] == nil) {
+                tab.refreshHiddenItems()
+            }
+        }
+        if let activePeek, SiteKey.site(for: activePeek.url) == site,
+           activePeek.mode == mode || (mode == .normal && privateHiddenItems[site] == nil) {
+            activePeek.refreshHiddenItems()
+        }
+    }
+
+    private func saveHiddenItems(_ items: [String], on url: URL, mode: BrowsingMode) {
+        if mode == .private, let site = SiteKey.site(for: url) {
+            privateHiddenItems[site] = items
+        } else if mode == .normal {
+            sitePreferences.update(for: url) { $0.hiddenSelectors = items }
+            try? stateStore.save(sitePreferences, to: "site-preferences.json")
+        }
     }
 
     /// The site's own style sheet (··· > Custom Style).
@@ -1595,15 +1631,27 @@ extension BrowserModel: WebTabHost {
         return sitePreferences.preferences(for: url).desktopLayout
     }
 
-    func webTab(_ tab: WebTab, hidItem selector: String, on url: URL) {
-        sitePreferences.update(for: url) { prefs in
-            var hidden = prefs.hiddenSelectors ?? []
-            if !hidden.contains(selector) { hidden.append(selector) }
-            prefs.hiddenSelectors = hidden
+    func hiddenItems(for url: URL?, mode: BrowsingMode) -> [String] {
+        if mode == .private, let site = SiteKey.site(for: url), let items = privateHiddenItems[site] {
+            return items
         }
-        if tab.mode == .normal { try? stateStore.save(sitePreferences, to: "site-preferences.json") }
-        // Later loads hide it from the first frame.
+        return sitePreferences.preferences(for: url).hiddenSelectors ?? []
+    }
+
+    func webTab(_ tab: WebTab, hidItem selector: String, on url: URL) {
+        var hidden = hiddenItems(for: url, mode: tab.mode)
+        if !hidden.contains(selector) {
+            hidden.append(selector)
+            saveHiddenItems(hidden, on: url, mode: tab.mode)
+        }
+        // Rebuild the rules before the next navigation; the active picker commits the live change.
         tab.refreshPageScripts()
+        guard let site = SiteKey.site(for: url) else { return }
+        for other in webTabs.values where other !== tab && SiteKey.site(for: other.url) == site {
+            if other.mode == tab.mode || (tab.mode == .normal && privateHiddenItems[site] == nil) {
+                other.refreshHiddenItems()
+            }
+        }
     }
 
     func webTab(_ tab: WebTab, copiedHighlightLink url: URL) {

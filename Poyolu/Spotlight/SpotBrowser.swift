@@ -92,6 +92,7 @@ struct SpotBrowser: View {
     private var siteBar: SiteBar { model.selectedSiteBar }
     private var shrinks: Bool { siteBar.shrink ?? model.settings.hideToolbarOnScroll }
     private var isCompact: Bool { mode == .page && compact }
+    private var pickingDistractions: Bool { mode == .page && model.selectedWebTab?.isHidingItems == true }
 
     var body: some View {
         GeometryReader { proxy in
@@ -115,7 +116,8 @@ struct SpotBrowser: View {
                              hiddenCardMoved: { flyingCardMoves += 1 },
                              showsTabsChanged: { has in if overviewHasTabs != has { overviewHasTabs = has } },
                              shownGroupChanged: { id in if overviewGroup != id { overviewGroup = id } },
-                             open: openFromCard, done: closeOverview, newTab: newTabFromOverview)
+                             open: openFromCard, done: closeOverview, newTab: newTabFromOverview,
+                             startPage: startPageFromOverview)
                     .equatable()
                     .opacity(mode == .tabs ? 1 : 0)
                     .allowsHitTesting(mode == .tabs)
@@ -127,12 +129,21 @@ struct SpotBrowser: View {
                 SpotPageMenu(size: size, insets: insets, barFrame: barFrame,
                              menuButtonX: buttonRect(.menu)?.midX ?? W - 40, onTop: onTop,
                              tint: barTint, ink: barInk)
-                barButtons
-                cancelButton
-                pill
-                historyPopover
+                if pickingDistractions {
+                    hidingBar
+                } else {
+                    Group {
+                        barButtons
+                        cancelButton
+                        pill
+                        historyPopover
+                    }
+                    .transition(reduceMotion ? .identity : .asymmetric(
+                        insertion: .opacity.animation(.easeIn(duration: 0.12).delay(0.22)),
+                        removal: .identity
+                    ))
+                }
                 toastView
-                hidingBar
                 SpotShareSheet(size: size)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
@@ -163,6 +174,10 @@ struct SpotBrowser: View {
         .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: mode)
         .animation(Spot.pillMotion, value: isCompact)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: pickingDistractions)
+        .onChange(of: mode) { _, newMode in
+            if newMode != .page { model.setHidingItems(false) }
+        }
         .animation(Spot.motion, value: hasStrip)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             keyboardChanged(note)
@@ -478,6 +493,15 @@ struct SpotBrowser: View {
                     model.switchSpace(id)
                 }
             }
+        }
+    }
+
+    private func startPageFromOverview(_ section: TabSection) {
+        unland()
+        transition = .fade
+        switch section {
+        case .privateTabs: switchHomeSpace(to: .privateTabs, edge: .trailing)
+        case .space(let id): switchHomeSpace(to: .space(id), edge: .trailing)
         }
     }
 
@@ -1331,37 +1355,47 @@ struct SpotBrowser: View {
         }
     }
 
-    /// Hide Distracting Items: a hint and Done, over the bar, as in Safari.
-    @ViewBuilder private var hidingBar: some View {
-        if model.selectedWebTab?.isHidingItems == true {
-            HStack(spacing: 12) {
-                Image(systemName: "eye.slash")
-                    .font(.system(size: 16, weight: .semibold))
-                Text("Tap an item to hide it")
-                    .font(.system(size: 15, weight: .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Button {
-                    withAnimation(Spot.motion) { model.setHidingItems(false) }
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.horizontal, 18)
-                        .frame(height: 38)
-                        .background(Capsule().fill(Color.accentColor))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(SinkButtonStyle())
+    /// Temporary replacement for the browser toolbar, never a glass layer
+    /// over the address bar. Undo removes the most recent saved rule.
+    private var hidingBar: some View {
+        HStack(spacing: 6) {
+            Text("Tap an item to hide it")
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 2)
+            Button {
+                model.restoreLastHiddenItem()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 17, weight: .semibold))
+                    .frame(width: 44, height: 44)
             }
-            .padding(.leading, 18)
-            .padding(.trailing, 8)
-            .frame(height: 54)
-            .spotDarkGlass(Capsule())
-            .padding(.horizontal, 14)
-            .frame(width: W)
-            .position(x: W / 2, y: H - insets.bottom - 34)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .buttonStyle(.plain)
+            .disabled(model.hiddenItemCountForSelectedSite == 0)
+            .opacity(model.hiddenItemCountForSelectedSite == 0 ? 0.35 : 1)
+            .accessibilityLabel("Undo last hidden item")
+            Button {
+                model.setHidingItems(false)
+            } label: {
+                Text("Done")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(Capsule().fill(Color.accentColor))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(SinkButtonStyle())
         }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .frame(minHeight: 54)
+        .spotDarkGlass(Capsule())
+        .padding(.horizontal, 14)
+        .frame(width: W)
+        .position(x: W / 2, y: rowY)
+        .transition(reduceMotion ? .identity : .offset(y: onTop ? -12 : 12).combined(with: .opacity))
     }
 
     @ViewBuilder private var toastView: some View {

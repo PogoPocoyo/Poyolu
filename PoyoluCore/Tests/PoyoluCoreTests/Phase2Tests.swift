@@ -412,3 +412,30 @@ final class ForcedDesktopLayoutTests: XCTestCase {
         XCTAssertTrue(store.sites.isEmpty)
     }
 }
+
+final class HiddenItemsPersistenceTests: XCTestCase {
+    func testHiddenItemsSurviveReopeningAndUndoAndRestoreStaySiteScoped() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = StateStore(directory: directory)
+        let file = "site-preferences.json"
+        let current = URL(string: "https://www.example.com/article")!
+        let other = URL(string: "https://example.org/article")!
+        var preferences = SitePreferenceStore()
+        preferences.update(for: current) { $0.hiddenSelectors = ["#banner", "#promo"]; $0.customCSS = "h1 { color: red }" }
+        preferences.update(for: other) { $0.hiddenSelectors = ["#elsewhere"] }
+        try state.save(preferences, to: file)
+
+        var reopened = try XCTUnwrap(StateStore(directory: directory).load(SitePreferenceStore.self, from: file))
+        XCTAssertEqual(reopened.preferences(for: current).hiddenSelectors, ["#banner", "#promo"])
+        reopened.update(for: current) { $0.hiddenSelectors?.removeLast() }
+        XCTAssertEqual(reopened.preferences(for: current).hiddenSelectors, ["#banner"])
+        reopened.update(for: current) { $0.hiddenSelectors = [] }
+        try state.save(reopened, to: file)
+
+        let restored = try XCTUnwrap(StateStore(directory: directory).load(SitePreferenceStore.self, from: file))
+        XCTAssertNil(restored.preferences(for: current).hiddenSelectors)
+        XCTAssertEqual(restored.preferences(for: current).customCSS, "h1 { color: red }")
+        XCTAssertEqual(restored.preferences(for: other).hiddenSelectors, ["#elsewhere"])
+    }
+}

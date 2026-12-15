@@ -24,6 +24,7 @@ struct SpotOverview: View, Equatable {
     let open: (UUID, CGRect) -> Void
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
+    let startPage: (TabSection) -> Void
 
     @AppStorage(TabOverviewLayout.key) private var layout: TabOverviewLayout = .grid
     @AppStorage(TabOverviewSize.key) private var overviewSize: TabOverviewSize = .standard
@@ -470,10 +471,15 @@ struct SpotOverview: View, Equatable {
                 .place(CGRect(x: 16, y: rowY, width: 48, height: 48))
             groupPicker
                 .frame(width: W, height: 48)
-                .position(x: W / 2, y: rowY + 24)
+                .position(x: W / 2 - 27, y: rowY + 24)
             SpotCircleButton(symbol: groupsMenu ? "xmark" : "ellipsis", label: "More", size: 48, iconSize: 19,
                              weight: .heavy) {
                 withAnimation(Spot.motion) { groupsMenu.toggle() }
+            }
+            .place(CGRect(x: W - 118, y: rowY, width: 48, height: 48))
+            SpotCircleButton(symbol: "checkmark", label: "Go to Start Page", size: 48, iconSize: 19, weight: .bold) {
+                groupsMenu = false
+                startPage(shown)
             }
             .place(CGRect(x: W - 64, y: rowY, width: 48, height: 48))
         }
@@ -529,7 +535,7 @@ struct SpotOverview: View, Equatable {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .frame(width: max(1, min(segmentsWidth, W - 144)), height: 48)
+        .frame(width: max(1, min(segmentsWidth, W - 198)), height: 48)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { groupPickerFrame = $0 }
         .spotGlass(Capsule())
         .clipShape(Capsule())

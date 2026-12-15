@@ -1,6 +1,7 @@
 import PoyoluCore
 import SwiftUI
 import UIKit
+import WebKit
 
 /// The ··· menu, as an extension of the navigation bar (as in Quiche): a
 /// Liquid Glass panel that grows out of the ··· button, sitting right on
@@ -22,6 +23,10 @@ struct SpotPageMenu: View {
     var ink: Color = .white
     @State private var siteOpen = false
     @State private var eligiblePiPPage: PiPPage?
+    @State private var readerPage: PiPPage?
+    @State private var downloadablePage: PiPPage?
+    @State private var translationPage: PiPPage?
+    private static let toolsWorld = WKContentWorld.world(name: "PoyoluMenuChecks")
 
     private struct PiPPage: Equatable {
         let tab: ObjectIdentifier
@@ -70,7 +75,19 @@ struct SpotPageMenu: View {
                    value: shown)
         .accessibilityHidden(!shown)
         .task(id: pipPage) {
+            readerPage = nil
+            translationPage = nil
+            guard let page = pipPage, let webTab else { return }
+            let article = await webTab.extractReaderArticle()
+            guard !Task.isCancelled, pipPage == page else { return }
+            readerPage = article == nil ? nil : page
+            let foreignLanguage = await webTab.pageTranslation.isForeignLanguage(on: webTab)
+            guard !Task.isCancelled, pipPage == page else { return }
+            translationPage = foreignLanguage ? page : nil
+        }
+        .task(id: pipPage) {
             eligiblePiPPage = nil
+            downloadablePage = nil
             guard let page = pipPage, let webTab else { return }
             // Check only while the menu is open, including media that
             // becomes ready after the first check. Never start playback here.
@@ -78,10 +95,28 @@ struct SpotPageMenu: View {
                 let result = await webTab.pictureInPicture("available")
                 guard !Task.isCancelled, pipPage == page else { return }
                 eligiblePiPPage = (result == "available" || result == "pip") ? page : nil
-                do { try await Task.sleep(for: .milliseconds(800)) }
+                let downloadable = await hasDownloadableVideo(webTab)
+                guard !Task.isCancelled, pipPage == page else { return }
+                downloadablePage = downloadable ? page : nil
+                do { try await Task.sleep(for: .milliseconds(1200)) }
                 catch { return }
             }
         }
+    }
+
+    private func hasDownloadableVideo(_ tab: WebTab) async -> Bool {
+        guard let json = try? await tab.webView.evaluateJavaScript(PageTools.videoSources, in: nil, contentWorld: Self.toolsWorld) as? String,
+              let data = json.data(using: .utf8),
+              let result = try? JSONDecoder().decode(MenuVideoSources.self, from: data) else { return false }
+        return result.items.contains { item in
+            guard let url = URL(string: item.u) else { return false }
+            return VideoSources.kind(of: url) != nil
+        }
+    }
+
+    private struct MenuVideoSources: Decodable {
+        struct Item: Decodable { let u: String }
+        let items: [Item]
     }
 
     /// The ··· button's spot on screen, as a unit point.
@@ -125,8 +160,12 @@ struct SpotPageMenu: View {
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
                 if model.selectedMode == .normal && model.profiles.hasAdditionalProfiles {
-                    Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
-                        .font(.caption).lineLimit(1)
+                    Button { then { openSettings(.profiles) } } label: {
+                        Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
+                            .font(.caption).lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens Sign-in Profiles")
                 }
                 Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }
@@ -170,14 +209,16 @@ struct SpotPageMenu: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.showToast(pinned ? "Bookmark removed" : "Bookmarked")
             }
-            tile("Reader", symbol: "doc.plaintext") {
-                guard let tab = webTab else { return }
-                let revision = tab.readerNavigationRevision
-                let url = tab.webView.url
-                then {
-                    guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision,
-                          tab.webView.url == url else { return }
-                    model.showReader()
+            if let page = pipPage, readerPage == page {
+                tile("Reader", symbol: "doc.plaintext") {
+                    guard let tab = webTab else { return }
+                    let revision = tab.readerNavigationRevision
+                    let url = tab.webView.url
+                    then {
+                        guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision,
+                              tab.webView.url == url else { return }
+                        model.showReader()
+                    }
                 }
             }
             tile("Find", symbol: "magnifyingglass") { then { model.findInPage() } }
@@ -284,11 +325,6 @@ struct SpotPageMenu: View {
             }
             divider
             listRow("Custom Style…", symbol: "paintbrush.pointed") { then { model.isEditingSiteStyle = true } }
-            if model.hiddenItemCountForSelectedSite > 0 {
-                divider
-                listRow("Show \(model.hiddenItemCountForSelectedSite) Hidden Item\(model.hiddenItemCountForSelectedSite == 1 ? "" : "s")",
-                        symbol: "eye") { then { model.showHiddenItems() } }
-            }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
@@ -390,54 +426,65 @@ struct SpotPageMenu: View {
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
     }
 
-    /// The short list under the site: everyday tab actions.
-    private var actionList: some View {
-        VStack(spacing: 0) {
-            listRow(webTab?.isLoading == true ? "Stop Loading" : "Reload",
-                    symbol: webTab?.isLoading == true ? "xmark" : "arrow.clockwise") { then { model.reloadOrStop() } }
-                .disabled(webTab == nil)
-            if let page = pipPage, eligiblePiPPage == page {
-                divider
-                listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
-            }
-            if let tab = webTab, tab.pageTranslation.canTranslate(tab) {
-                divider
-                let showingOriginalAction = tab.pageTranslation.showsOriginalAction(for: tab)
-                listRow(showingOriginalAction ? "Show Original" : "Translate Page", symbol: "translate") {
+    /// Page-specific actions only. Tab management lives in the tab overview.
+    @ViewBuilder private var actionList: some View {
+        if let tab = webTab, AddressResolver.isStorableWebURL(tab.url) {
+            VStack(spacing: 0) {
+                listRow("Hide Distracting Items", symbol: "eye.slash") {
                     let revision = tab.readerNavigationRevision
-                    let url = tab.url
                     then {
-                        guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision, tab.url == url else { return }
-                        if showingOriginalAction {
-                            Task {
-                                if await tab.pageTranslation.showOriginal(on: tab), model.selectedWebTab === tab {
-                                    model.showToast("Showing original")
+                        guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision else { return }
+                        model.setHidingItems(true)
+                    }
+                }
+                if model.hiddenItemCountForSelectedSite > 0 {
+                    divider
+                    listRow("Restore All Hidden Items", symbol: "eye") {
+                        let revision = tab.readerNavigationRevision
+                        then {
+                            guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision else { return }
+                            model.showHiddenItems()
+                        }
+                    }
+                }
+                if let page = pipPage, eligiblePiPPage == page {
+                    divider
+                    listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
+                }
+                if tab.pageTranslation.showsOriginalAction(for: tab)
+                    || (pipPage != nil && translationPage == pipPage && tab.pageTranslation.canTranslate(tab)) {
+                    divider
+                    let showingOriginalAction = tab.pageTranslation.showsOriginalAction(for: tab)
+                    listRow(showingOriginalAction ? "Show Original" : "Translate Page", symbol: "translate") {
+                        let revision = tab.readerNavigationRevision
+                        let url = tab.url
+                        then {
+                            guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision, tab.url == url else { return }
+                            if showingOriginalAction {
+                                Task {
+                                    if await tab.pageTranslation.showOriginal(on: tab), model.selectedWebTab === tab {
+                                        model.showToast("Showing original")
+                                    }
                                 }
+                            } else {
+                                tab.pageTranslation.isChoosingLanguage = true
                             }
-                        } else {
-                            tab.pageTranslation.isChoosingLanguage = true
+                        }
+                    }
+                }
+                if let page = pipPage, downloadablePage == page {
+                    divider
+                    listRow("Download Video", symbol: "arrow.down.circle") {
+                        let revision = tab.readerNavigationRevision
+                        then {
+                            guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision else { return }
+                            model.downloadVideo()
                         }
                     }
                 }
             }
-            divider
-            listRow("Hide Distracting Items", symbol: "eye.slash") { then { model.setHidingItems(true) } }
-                .disabled(webTab == nil)
-            divider
-            listRow("Download Video", symbol: "arrow.down.circle") { then { model.downloadVideo() } }
-                .disabled(webTab == nil)
-            divider
-            listRow("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
-            divider
-            if model.profiles.hasAdditionalProfiles {
-                listRow("Sign-in Profiles", symbol: "person.2") { then { openSettings(.profiles) } }
-                divider
-            }
-            listRow("New Private Tab", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }
-            divider
-            listRow("Close Tab", symbol: "xmark.square", destructive: true) { then { model.closeSelectedTab() } }
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
         }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
     }
 
     private func listRow(_ title: String, symbol: String, destructive: Bool = false,

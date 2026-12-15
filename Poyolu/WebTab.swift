@@ -10,6 +10,7 @@ protocol WebTabHost: AnyObject {
     func contentRuleLists(for url: URL?) -> [WKContentRuleList]
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
+    func hiddenItems(for url: URL?, mode: BrowsingMode) -> [String]
     func desktopLayout(for url: URL?, mode: BrowsingMode) -> DesktopLayout
     func scriptletSource(for url: URL?) -> String?
     /// For Private tabs: the persistent store a URL should use (a Stay Signed
@@ -97,6 +98,8 @@ final class WebTab: NSObject, Identifiable {
     private(set) var isPinching = false
     /// True while Hide Distracting Items is picking things to hide.
     private(set) var isHidingItems = false
+    @ObservationIgnored private var hideRenderRevision = 0
+    @ObservationIgnored private weak var hideEffect: DissolveView?
 
     let pageTranslation = PageTranslation()
 
@@ -423,7 +426,7 @@ final class WebTab: NSObject, Identifiable {
                 self.refreshDarkActive()
             }
         }
-        webView.evaluateJavaScript(PageTools.siteStyle(css: prefs.customCSS, hidden: prefs.hiddenSelectors ?? []))
+        runHideScript(PageTools.siteStyle(css: prefs.customCSS, hidden: host?.hiddenItems(for: url, mode: mode) ?? []))
         prepareScripts(for: url)
         if reloadForDesktopChange {
             applyDesktopMode(for: url)
@@ -470,6 +473,7 @@ final class WebTab: NSObject, Identifiable {
         snapshotTask?.cancel()
         pageShotTask?.cancel()
         readerNavigationRevision &+= 1
+        hideEffect?.removeFromSuperview()
         hideNonce = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage, contentWorld: Self.observationWorld)
@@ -514,9 +518,10 @@ final class WebTab: NSObject, Identifiable {
         if host?.dismissCookieBanners == true {
             controller.addUserScript(WKUserScript(source: PageTools.cookieBanners, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         }
-        if prefs.customCSS?.isEmpty == false || prefs.hiddenSelectors?.isEmpty == false {
-            controller.addUserScript(WKUserScript(source: PageTools.siteStyle(css: prefs.customCSS, hidden: prefs.hiddenSelectors ?? []),
-                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let hidden = host?.hiddenItems(for: url, mode: mode) ?? []
+        if prefs.customCSS?.isEmpty == false || !hidden.isEmpty {
+            controller.addUserScript(WKUserScript(source: PageTools.siteStyle(css: prefs.customCSS, hidden: hidden),
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.hideWorld))
         }
     }
 
@@ -577,38 +582,66 @@ extension WebTab {
         webView.evaluateJavaScript(script, in: nil, in: Self.hideWorld, completionHandler: nil)
     }
 
-    /// The page says the person tapped Hide: dissolve the item where it
-    /// is, close up its space, and remember it for the site.
-    fileprivate func hideItem(_ body: Any) {
-        guard isHidingItems, let nonce = hideNonce, let revisionURL = url,
-              let info = body as? [String: Any], info["nonce"] as? String == nonce.uuidString,
-              let selector = info["selector"] as? String, !selector.isEmpty, selector.utf8.count <= 4096,
+    func refreshHiddenItems() {
+        hideRenderRevision &+= 1
+        hideEffect?.removeFromSuperview()
+        refreshPageScripts()
+        runHideScript(PageTools.hideCancel + ";" + PageTools.siteStyle(
+            css: host?.sitePreferences(for: url).customCSS,
+            hidden: host?.hiddenItems(for: url, mode: mode) ?? []
+        ))
+    }
+
+    /// Accept only the active picker's message on its current origin.
+    fileprivate func hideItem(_ body: Any, origin: WKSecurityOrigin) {
+        guard isHidingItems, let nonce = hideNonce, let revisionURL = webView.url,
+              revisionURL == url, let scheme = revisionURL.scheme?.lowercased(),
+              let pageHost = revisionURL.host,
+              scheme == origin.protocol.lowercased(),
+              SiteKey.normalizedHost(pageHost) == SiteKey.normalizedHost(origin.host),
+              (revisionURL.port ?? (scheme == "https" ? 443 : 80))
+                == (origin.port == 0 ? (scheme == "https" ? 443 : 80) : origin.port),
+              let host, let info = body as? [String: Any], info["nonce"] as? String == nonce.uuidString,
+              let selector = info["selector"] as? String, !selector.isEmpty, selector.utf8.count <= 4096 else { return }
+        host.webTab(self, hidItem: selector, on: revisionURL)
+        let renderRevision = hideRenderRevision
+        let navigationRevision = readerNavigationRevision
+        let commit = PageTools.hideCommit(
+            nonce: nonce.uuidString, selector: selector,
+            css: host.sitePreferences(for: revisionURL).customCSS,
+            hidden: host.hiddenItems(for: revisionURL, mode: mode)
+        )
+        guard !UIAccessibility.isReduceMotionEnabled,
               let x = info["x"] as? Double, let y = info["y"] as? Double,
-              let w = info["w"] as? Double, let h = info["h"] as? Double,
-              let vw = info["vw"] as? Double, vw >= 1,
-              [x, y, w, h, vw].allSatisfy({ $0.isFinite }) else { return }
-        let revision = readerNavigationRevision
-        let scale = webView.bounds.width / vw
-        let top = webView.scrollView.adjustedContentInset.top
-        let rect = CGRect(x: x * scale, y: y * scale + top, width: w * scale, height: h * scale)
-            .intersection(webView.bounds)
-        host?.webTab(self, hidItem: selector, on: revisionURL)
-        guard !rect.isNull, rect.width >= 2, rect.height >= 2 else {
-            runHideScript(PageTools.hideCollapse)
+              let width = info["w"] as? Double, let height = info["h"] as? Double,
+              let viewport = info["vw"] as? Double, viewport >= 1,
+              [x, y, width, height, viewport].allSatisfy({ $0.isFinite }) else {
+            runHideScript(commit)
+            return
+        }
+        let scale = webView.bounds.width / viewport
+        let inset = webView.scrollView.adjustedContentInset
+        let rect = CGRect(x: x * scale + inset.left, y: y * scale + inset.top,
+                          width: width * scale, height: height * scale).intersection(webView.bounds)
+        guard !rect.isNull, rect.width >= 2, rect.height >= 2, webView.window != nil else {
+            runHideScript(commit)
             return
         }
         let config = WKSnapshotConfiguration()
         config.rect = rect
-        config.afterScreenUpdates = false
+        config.afterScreenUpdates = true
         webView.takeSnapshot(with: config) { [weak self] image, _ in
             onMain {
-                guard let self, self.hideNonce == nonce, self.readerNavigationRevision == revision else { return }
+                guard let self, self.hideRenderRevision == renderRevision,
+                      self.readerNavigationRevision == navigationRevision, self.webView.url == revisionURL else { return }
                 if let image {
-                    let dissolve = DissolveView(image: image, frame: rect)
-                    self.webView.addSubview(dissolve)
-                    dissolve.play()
+                    self.hideEffect?.removeFromSuperview()
+                    let effect = DissolveView(image: image, frame: rect)
+                    self.hideEffect = effect
+                    self.webView.addSubview(effect)
+                    effect.play()
                 }
-                self.runHideScript(PageTools.hideCollapse)
+                self.runHideScript(commit)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
@@ -853,6 +886,7 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         readerNavigationRevision &+= 1
         if isHidingItems { setHidingItems(false) }
+        hideEffect?.removeFromSuperview()
         pageTranslation.navigationStarted(on: self)
         navigationStart = CACurrentMediaTime()
     }
@@ -862,6 +896,7 @@ extension WebTab: WKNavigationDelegate {
         pageTranslation.documentReplaced(on: self)
         pageFinishedLoading = false
         if isHidingItems { setHidingItems(false) }
+        hideEffect?.removeFromSuperview()
         countedResources.removeAll()
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
@@ -1078,7 +1113,7 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
         if message.name == PageScripts.passkeyMessage {
             if let target { target.host?.webTabPasskeyFailed(target) }
         } else if message.name == PageTools.hideMessage {
-            target?.hideItem(message.body)
+            target?.hideItem(message.body, origin: message.frameInfo.securityOrigin)
         } else {
             target?.receivedResources(message.body)
         }
