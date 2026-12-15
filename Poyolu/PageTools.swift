@@ -226,14 +226,15 @@ enum PageTools {
         start: function(token) {
           nonce = token;
           document.addEventListener('click', onTap, true);
-          ['mousedown', 'mouseup', 'pointerup', 'touchend', 'submit'].forEach(function(t) { document.addEventListener(t, block, true); });
+          // Cancel the click, not the touch sequence that creates it on iOS.
+          document.addEventListener('submit', block, true);
           addEventListener('scroll', place, true);
         },
         stop: function() {
           nonce = null;
           clear();
           document.removeEventListener('click', onTap, true);
-          ['mousedown', 'mouseup', 'pointerup', 'touchend', 'submit'].forEach(function(t) { document.removeEventListener(t, block, true); });
+          document.removeEventListener('submit', block, true);
           removeEventListener('scroll', place, true);
         },
         // Hides the element at once (the dissolve stands in for it), then

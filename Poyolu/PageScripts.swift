@@ -220,18 +220,19 @@ enum PageScripts {
     /// Finds the main article and returns a sanitised copy as JSON.
     static let readerExtraction = #"""
     (() => { try {
-      const textLength = (el) => (el.innerText || el.textContent || '').trim().length;
+      const cleanText = (el) => (el.innerText || el.textContent || '').trim();
+      const textLength = (el) => cleanText(el).length;
       // Readability-style: every paragraph gives its length to its parent
       // and grandparent and half of it to the element above, so the box that holds most
       // of the article's paragraphs wins, however deeply they are nested.
       const noise = 'nav, footer, aside, header, form, [role="navigation"], [role="complementary"], [aria-hidden="true"]';
       const scores = new Map();
       for (const p of document.querySelectorAll('p, pre, blockquote, li')) {
-        if (p.closest(noise)) { continue; }
+        if (p.closest(noise + ', [hidden]') || !p.getClientRects().length || getComputedStyle(p).visibility === 'hidden') { continue; }
         const n = textLength(p);
         if (n < (p.tagName === 'LI' ? 80 : 25)) { continue; }
         let el = p.parentElement, weight = 1;
-        for (let i = 0; el && el !== document.documentElement && i < 3; i++) {
+        for (let i = 0; el && el !== document.body && el !== document.documentElement && i < 3; i++) {
           scores.set(el, (scores.get(el) || 0) + n * weight);
           el = el.parentElement;
           if (i === 1) { weight = 0.5; }
@@ -246,18 +247,27 @@ enum PageScripts {
         if (/article|content|post|story|entry|body|text/.test(name)) { score *= 1.15; }
         if (score > bestScore) { best = el; bestScore = score; }
       }
-      if (!best || bestScore < 250) {
-        const article = document.querySelector('article, [itemprop="articleBody"], main');
-        if (article && textLength(article) > 500) { best = article; } else {
-          return JSON.stringify({ title: document.title || '', html: '', text: '' });
-        }
+      // Semantic articles can be short or use plain divs instead of paragraphs.
+      // Favor explicit article bodies and reject navigation-heavy landmarks.
+      const semanticCandidates = ['[itemprop="articleBody"]', 'article', '[role="main"], main']
+        .flatMap(selector => [...document.querySelectorAll(selector)])
+        .filter(el => {
+          if (el.closest(noise + ', [hidden]') || !el.getClientRects().length) { return false; }
+          const size = textLength(el);
+          const links = [...el.querySelectorAll('a')].reduce((n, link) => n + textLength(link), 0);
+          return size - links >= 80 && links < size * 0.55;
+        });
+      const semantic = semanticCandidates.find(el => best && el.contains(best)) || semanticCandidates[0];
+      if (semantic && (!best || !semantic.contains(best) || bestScore < 250)) { best = semantic; }
+      if (!best || (!semantic && bestScore < 250)) {
+        return JSON.stringify({ title: document.title || '', html: '', text: '' });
       }
       const allowed = new Set(['P','H1','H2','H3','H4','H5','H6','UL','OL','LI','BLOCKQUOTE','PRE','CODE','EM','STRONG','B','I','A','IMG','FIGURE','FIGCAPTION','BR','HR','TABLE','THEAD','TBODY','TR','TD','TH','SUP','SUB']);
       const skip = new Set(['SCRIPT','STYLE','NOSCRIPT','IFRAME','FORM','BUTTON','INPUT','SELECT','TEXTAREA','NAV','ASIDE','FOOTER','SVG']);
       const copy = (node, out) => {
         for (const child of node.childNodes) {
           if (child.nodeType === 3) { out.appendChild(document.createTextNode(child.textContent)); continue; }
-          if (child.nodeType !== 1 || skip.has(child.tagName)) { continue; }
+          if (child.nodeType !== 1 || skip.has(child.tagName) || child.hidden || child.getAttribute('aria-hidden') === 'true') { continue; }
           const style = window.getComputedStyle(child);
           if (style.display === 'none' || style.visibility === 'hidden') { continue; }
           if (allowed.has(child.tagName)) {
@@ -281,7 +291,7 @@ enum PageScripts {
       const meta = (name) => { const m = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`); return m ? m.content : null; };
       const heading = document.querySelector('h1');
       return JSON.stringify({
-        title: meta('og:title') || (heading && heading.innerText.trim()) || document.title,
+        title: meta('og:title') || (heading && cleanText(heading)) || document.title,
         byline: meta('author'),
         siteName: meta('og:site_name'),
         html: container.innerHTML,

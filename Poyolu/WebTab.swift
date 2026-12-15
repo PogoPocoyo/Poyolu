@@ -457,7 +457,7 @@ final class WebTab: NSObject, Identifiable {
     }
 
     func extractReaderArticle() async -> ReaderArticle? {
-        guard let result = try? await webView.evaluateJavaScript(PageScripts.readerExtraction) as? String,
+        guard let result = try? await webView.evaluateJavaScript(PageScripts.readerExtraction, in: nil, contentWorld: Self.observationWorld) as? String,
               let data = result.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(ReaderArticle.self, from: data)
     }

@@ -170,7 +170,16 @@ struct SpotPageMenu: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.showToast(pinned ? "Bookmark removed" : "Bookmarked")
             }
-            tile("Reader", symbol: "doc.plaintext") { then { model.showReader() } }
+            tile("Reader", symbol: "doc.plaintext") {
+                guard let tab = webTab else { return }
+                let revision = tab.readerNavigationRevision
+                let url = tab.webView.url
+                then {
+                    guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision,
+                          tab.webView.url == url else { return }
+                    model.showReader()
+                }
+            }
             tile("Find", symbol: "magnifyingglass") { then { model.findInPage() } }
         }
         .disabled(webTab == nil)
