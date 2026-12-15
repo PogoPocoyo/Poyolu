@@ -189,11 +189,7 @@ struct PrivateLockView: View {
                     Text(error).font(.footnote).foregroundStyle(.white.opacity(0.75))
                 }
                 Button("Switch to Normal Tabs") {
-                    if let normal = model.tabs.tabs(in: .normal).last {
-                        model.select(normal.id)
-                    } else {
-                        model.newTab(mode: .normal)
-                    }
+                    model.switchSpace(model.spaces.currentID)
                 }
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.white.opacity(0.7))

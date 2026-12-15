@@ -291,10 +291,13 @@ enum PageScripts {
     """#
 
     /// Builds the scriptlet bundle for a page from the invocations that apply to it.
-    static func scriptletBundle(_ invocations: [ScriptletLibrary.Invocation]) -> String? {
+    static func scriptletBundle(_ invocations: [ScriptletLibrary.Invocation], pageURL: URL) -> String? {
         guard !invocations.isEmpty,
               let data = try? JSONEncoder().encode(invocations),
-              let json = String(data: data, encoding: .utf8) else { return nil }
-        return Scriptlets.runtime.replacingOccurrences(of: "__POYOLU_INVOCATIONS__", with: json)
+              let json = String(data: data, encoding: .utf8),
+              let urlData = try? JSONEncoder().encode(pageURL.absoluteString),
+              let urlJSON = String(data: urlData, encoding: .utf8) else { return nil }
+        return Scriptlets.runtime.replacingOccurrences(of: "__POYOLU_EXPECTED_URL__", with: urlJSON)
+            .replacingOccurrences(of: "__POYOLU_INVOCATIONS__", with: json)
     }
 }

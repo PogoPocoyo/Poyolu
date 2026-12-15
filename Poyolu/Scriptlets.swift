@@ -6,6 +6,12 @@ enum Scriptlets {
     static let runtime = #"""
     (() => {
       'use strict';
+      // A server may redirect after setup. Never apply the original
+      // document's scriptlets to a different path, query, or host.
+      const expected = new URL(__POYOLU_EXPECTED_URL__);
+      const actual = new URL(location.href);
+      expected.hash = actual.hash = '';
+      if (actual.href !== expected.href) { return; }
       const invocations = __POYOLU_INVOCATIONS__;
       const toMatcher = (needle) => {
         if (!needle || needle === '*') { return () => true; }
@@ -13,10 +19,13 @@ enum Scriptlets {
         if (negate) { needle = needle.slice(1); }
         let test;
         const m = /^\/(.+)\/([gimsu]*)$/.exec(needle);
-        if (m) { const re = new RegExp(m[1], m[2]); test = (s) => re.test(s); }
+        if (m) { const re = new RegExp(m[1], m[2].replace('g', '')); test = (s) => re.test(s); }
         else { test = (s) => s.includes(needle); }
         return negate ? (s) => !test(String(s)) : (s) => test(String(s));
       };
+      // Do not convert unknown constants to undefined: that would break a
+      // legitimate page property rather than skipping an unsupported filter.
+      const unsupportedConstant = Symbol();
       const constantValue = (raw) => {
         switch (raw) {
           case 'undefined': return undefined;
@@ -33,7 +42,7 @@ enum Scriptlets {
           case 'no': return 'no';
           default:
             if (/^-?\d+(\.\d+)?$/.test(raw)) { return Number(raw); }
-            return undefined;
+            return unsupportedConstant;
         }
       };
       // Defines `chain` ("a.b.c") on window, waiting for intermediate objects
@@ -59,7 +68,7 @@ enum Scriptlets {
         };
         define(window, 0);
       };
-      const abortError = () => new ReferenceError('Blocked by Poyolu');
+      const abortError = () => new ReferenceError('Blocked by content filtering');
       const onReady = (fn) => {
         if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', fn, { once: true }); } else { fn(); }
         new MutationObserver(fn).observe(document.documentElement, { childList: true, subtree: true });
@@ -67,6 +76,7 @@ enum Scriptlets {
       const scriptlets = {
         'set-constant'(chain, raw) {
           const value = constantValue(raw);
+          if (!chain || value === unsupportedConstant) { return; }
           trapChain(chain, () => ({ get() { return value; }, set() {} }));
         },
         'abort-on-property-read'(chain) {

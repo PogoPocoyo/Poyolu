@@ -109,7 +109,7 @@ struct SpotOverview: View, Equatable {
     private var gridTabs: [TabRecord] {
         let needle = query.trimmingCharacters(in: .whitespaces)
         if !needle.isEmpty {
-            let pool = isPrivate ? model.tabs.tabs(in: .private) : model.tabs.tabs(in: .normal)
+            let pool = isPrivate ? model.tabs.tabs(in: .private) : model.activeNormalTabs
             return pool.filter { $0.url != nil }.filter {
                 $0.displayTitle.localizedCaseInsensitiveContains(needle)
                     || ($0.url?.absoluteString.localizedCaseInsensitiveContains(needle) ?? false)
@@ -167,6 +167,13 @@ struct SpotOverview: View, Equatable {
                 query = ""
                 searching = false
             }
+        }
+        .onChange(of: model.profiles.preferredID) { _, _ in
+            shown = currentSection
+            query = ""
+            searching = false
+            groupsMenu = false
+            pillOffset = 0
         }
         .onAppear { shown = currentSection }
         .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }

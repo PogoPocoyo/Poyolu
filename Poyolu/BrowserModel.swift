@@ -180,6 +180,7 @@ final class BrowserModel {
         // Decode the open tabs' saved pictures in the background, so the tab
         // grid doesn't decode them on the main thread as it first draws.
         PageShots.shared.prefetch(tabs.tabs(in: .normal).filter { $0.profileID == nil }.compactMap(\.url))
+        spaces.reconcile(tabs, profiles: profiles)
         if settings.launchBehavior == .openEssentials {
             // Open on the start page of the Space last in use, not on any
             // start page (that would quietly switch Spaces at launch).
@@ -460,6 +461,15 @@ final class BrowserModel {
         guard !archiveLoaded else { return }
         archiveLoaded = true
         archivedTabs = stateStore.load([ArchivedTab].self, from: "archived-tabs.json") ?? []
+        var changed = false
+        for index in archivedTabs.indices {
+            let item = archivedTabs[index]
+            if let id = spaces.restoredSpace(item.spaceID, profileID: item.profileID), id != item.spaceID {
+                archivedTabs[index].spaceID = id
+                changed = true
+            }
+        }
+        if changed { saveArchive() }
     }
 
     private func saveArchive() {
@@ -468,7 +478,7 @@ final class BrowserModel {
 
     /// The archive of one Space.
     func archived(in spaceID: UUID) -> [ArchivedTab] {
-        archivedTabs.filter { $0.spaceID == spaceID }
+        archivedTabs.filter { $0.profileID == profiles.preferredID && $0.spaceID == spaceID }
     }
 
     /// Moves normal tabs nobody has looked at for the chosen time into
@@ -507,6 +517,7 @@ final class BrowserModel {
 
     /// Opens an archived tab again, in its own Space.
     func restoreArchived(_ archived: ArchivedTab) {
+        guard archived.profileID == profiles.preferredID else { return }
         archivedTabs.removeAll { $0.id == archived.id }
         saveArchive()
         if spaces.space(archived.spaceID) != nil { spaces.setCurrent(archived.spaceID) }
@@ -515,12 +526,13 @@ final class BrowserModel {
     }
 
     func deleteArchived(_ archived: ArchivedTab) {
+        guard archived.profileID == profiles.preferredID else { return }
         archivedTabs.removeAll { $0.id == archived.id }
         saveArchive()
     }
 
     func clearArchive(in spaceID: UUID? = nil) {
-        if let spaceID { archivedTabs.removeAll { $0.spaceID == spaceID } } else { archivedTabs.removeAll() }
+        archivedTabs.removeAll { $0.profileID == profiles.preferredID && (spaceID == nil || $0.spaceID == spaceID) }
         saveArchive()
     }
 
@@ -623,11 +635,18 @@ final class BrowserModel {
 
     /// Opens a new normal tab in a given space.
     func newTab(inSpace spaceID: UUID) {
+        guard spaces.space(spaceID) != nil else { return }
         spaces.setCurrent(spaceID)
         newTab(mode: .normal)
     }
 
+    private func accessibleTab(_ id: UUID) -> Bool {
+        guard let tab = tabs.tab(id) else { return false }
+        return tab.isPrivate || tab.profileID == profiles.preferredID
+    }
+
     func select(_ id: UUID) {
+        guard accessibleTab(id) else { return }
         tabs.select(id)
         materializeSelectedTab()
         isShowingTabSwitcher = false
@@ -635,30 +654,34 @@ final class BrowserModel {
     }
 
     func close(_ id: UUID) {
+        guard accessibleTab(id) else { return }
         let wasSelected = id == tabs.selectedID
         let closed = tabs.tab(id)
         let space = spaces.spaceID(for: id)
         // Normal tabs with a page can be reopened (hold + in the tab grid).
         if let closed, closed.mode == .normal, let url = closed.url {
-            recentlyClosed.insert(ClosedTab(url: url, title: closed.title, spaceID: space, profileID: closed.profileID), at: 0)
-            if recentlyClosed.count > 20 { recentlyClosed.removeLast(recentlyClosed.count - 20) }
+            closedHistory.insert(ClosedTab(url: url, title: closed.title, spaceID: space, profileID: closed.profileID), at: 0)
+            if recentlyClosed.count > 20, let oldest = recentlyClosed.last { closedHistory.removeAll { $0.id == oldest.id } }
         }
         if pinnedTabIDs.contains(id) { pinnedTabIDs.removeAll { $0 == id } }
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if closed?.mode == .normal { scheduleSiteCleanup() }
-        if tabs.tabs.isEmpty { tabs.open(mode: .normal, profileID: profiles.preferredID) }
+        if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
         // tab of that space takes over, or a fresh one if it was the last.
         if wasSelected, closed?.mode == .normal, let selected = tabs.selected,
            selected.mode != .normal || spaces.spaceID(for: selected.id) != space {
-            let rest = tabs.tabs(in: .normal).filter { spaces.assignment[$0.id] == space }
+            let rest = activeNormalTabs.filter { spaces.assignment[$0.id] == space }
             if let next = rest.first(where: { $0.id == spaces.lastSelectedTab(in: space) }) ?? rest.last {
                 tabs.select(next.id)
             } else {
                 spaces.setCurrent(space)
                 tabs.open(mode: .normal, profileID: profiles.preferredID)
             }
+        }
+        if wasSelected && closed?.isPrivate == true && selectedMode == .normal {
+            spaces.resolveSelection(&tabs, returningFromPrivate: true)
         }
         materializeSelectedTab()
         webViewRevision += 1
@@ -671,8 +694,9 @@ final class BrowserModel {
 
     func closeAllPrivateTabs() {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
+        let leavingPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
-        if tabs.tabs.isEmpty { tabs.open(mode: .normal, profileID: profiles.preferredID) }
+        if leavingPrivate { spaces.resolveSelection(&tabs, returningFromPrivate: true) }
         materializeSelectedTab()
         webViewRevision += 1
         scheduleSave()
@@ -684,8 +708,11 @@ final class BrowserModel {
         selectedMode == .private ? tabs.tabs(in: .private) : tabsInSpace(spaces.currentID)
     }
 
+    var activeNormalTabs: [TabRecord] { spaces.visibleTabs(in: tabs) }
+
     func tabsInSpace(_ spaceID: UUID) -> [TabRecord] {
-        tabs.tabs(in: .normal).filter { spaces.spaceID(for: $0.id) == spaceID }
+        guard spaces.space(spaceID) != nil else { return [] }
+        return activeNormalTabs.filter { spaces.spaceID(for: $0.id) == spaceID }
     }
 
     /// Moves to another space, returning to the tab last used there.
@@ -734,9 +761,10 @@ final class BrowserModel {
 
     /// Recently closed normal tabs, newest first. Kept across launches
     /// (normal tabs only; Private ones are never remembered).
-    private(set) var recentlyClosed: [ClosedTab] = BrowserModel.loadRecentlyClosed() {
+    var recentlyClosed: [ClosedTab] { closedHistory.filter { $0.profileID == profiles.preferredID } }
+    private var closedHistory: [ClosedTab] = BrowserModel.loadRecentlyClosed() {
         didSet {
-            if let data = try? JSONEncoder().encode(recentlyClosed) {
+            if let data = try? JSONEncoder().encode(closedHistory) {
                 UserDefaults.standard.set(data, forKey: "poyolu.recentlyClosed.v1")
             }
         }
@@ -749,8 +777,9 @@ final class BrowserModel {
 
     /// Opens a closed tab again, in its own tab group.
     func reopen(_ closed: ClosedTab) {
-        recentlyClosed.removeAll { $0.id == closed.id }
-        if spaces.space(closed.spaceID) != nil { spaces.setCurrent(closed.spaceID) }
+        guard closed.profileID == profiles.preferredID else { return }
+        closedHistory.removeAll { $0.id == closed.id }
+        if let id = spaces.restoredSpace(closed.spaceID, profileID: closed.profileID) { spaces.setCurrent(id) }
         openInProfile(closed.profileID)
         load(closed.url)
     }
@@ -764,9 +793,10 @@ final class BrowserModel {
     }
 
     /// The pinned tabs that still exist, in pinned order.
-    var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) } }
+    var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) }.filter { !$0.isPrivate && $0.profileID == profiles.preferredID } }
 
     func togglePinned(_ id: UUID) {
+        guard accessibleTab(id) else { return }
         if pinnedTabIDs.contains(id) {
             pinnedTabIDs.removeAll { $0 == id }
         } else if tabs.tab(id)?.mode == .normal {
@@ -777,32 +807,41 @@ final class BrowserModel {
     /// Moves a tab to just before another one (a card dragged in the grid),
     /// into that tab's group.
     func moveTab(_ id: UUID, before targetID: UUID?) {
-        guard id != targetID else { return }
+        guard id != targetID, accessibleTab(id) else { return }
+        if let targetID, !accessibleTab(targetID) || tabs.tab(id)?.mode != tabs.tab(targetID)?.mode { return }
         if let targetID, tabs.tab(targetID)?.mode == .normal, tabs.tab(id)?.mode == .normal {
             spaces.move(tabID: id, to: spaces.spaceID(for: targetID))
+            if id == tabs.selectedID { spaces.didSelect(tabID: id) }
         }
         tabs.move(id, before: targetID)
         scheduleSave()
     }
 
     func moveTab(_ tabID: UUID, toSpace spaceID: UUID) {
+        guard accessibleTab(tabID), tabs.tab(tabID)?.mode == .normal, spaces.space(spaceID) != nil else { return }
         spaces.move(tabID: tabID, to: spaceID)
-        if tabID == tabs.selectedID { spaces.setCurrent(spaceID) }
+        if tabID == tabs.selectedID { spaces.didSelect(tabID: tabID) }
     }
 
     func removeSpace(_ spaceID: UUID) {
+        guard spaces.space(spaceID) != nil, spaces.spaces.count > 1 else { return }
+        loadArchiveIfNeeded()
         spaces.remove(spaceID)
         bookmarks.spaceRemoved(spaceID, fallback: spaces.currentID)
         for index in archivedTabs.indices where archivedTabs[index].spaceID == spaceID {
             archivedTabs[index].spaceID = spaces.currentID
         }
+        saveArchive()
         if let selected = tabs.selected, selected.mode == .normal { spaces.didSelect(tabID: selected.id) }
     }
 
     /// Keeps spaces in step with the tab list: new normal tabs join the
     /// current space, and selecting a tab makes its space current.
     private func syncSpaces() {
-        spaces.adopt(normalTabIDs: tabs.tabs(in: .normal).map(\.id))
+        spaces.reconcile(tabs, profiles: profiles)
+        if tabs.selected == nil || (selectedMode == .normal && selectedTab?.profileID != profiles.preferredID) {
+            spaces.resolveSelection(&tabs)
+        }
         if let selected = tabs.selected, selected.mode == .normal {
             spaces.didSelect(tabID: selected.id)
             markUsed(selected.id)
@@ -855,12 +894,14 @@ final class BrowserModel {
             adoptPeekOnDismiss = false
             peekSourceID = nil
         }
-        guard adoptPeekOnDismiss, let url = peekTab.url else {
+        guard adoptPeekOnDismiss, let url = peekTab.url,
+              peekTab.mode == .private || peekTab.profileID == profiles.preferredID else {
             peekTab.tearDown()
             return
         }
         let record = tabs.open(url: url, title: peekTab.title, mode: peekTab.mode,
                                after: peekSourceID, profileID: peekTab.profileID)
+        syncSpaces()
         peekTab.tabID = record.id
         webTabs[record.id] = peekTab
         webViewRevision += 1
@@ -1393,7 +1434,7 @@ final class BrowserModel {
     // MARK: - Backups
 
     func makeBackupFile() throws -> BackupFile {
-        let document = BackupCodec.makeDocument(essentials: essentials, tabs: tabs)
+        let document = BackupCodec.makeDocument(essentials: essentials, tabs: tabs, profileID: profiles.preferredID)
         return BackupFile(data: try BackupCodec.encode(document))
     }
 
@@ -1401,18 +1442,18 @@ final class BrowserModel {
     func prepareImport(_ data: Data) throws -> PendingImport {
         let document = try BackupCodec.decode(data)
         return PendingImport(document: document,
-                             preview: BackupCodec.preview(document, current: essentials, tabs: tabs))
+                             preview: BackupCodec.preview(document, current: essentials, tabs: tabs, profileID: profiles.preferredID))
     }
 
     /// Replaces Essentials and normal tabs with a validated backup.
     /// Private tabs stay open.
     func applyImport(_ pending: PendingImport) {
-        for tab in tabs.tabs(in: .normal) {
+        for tab in activeNormalTabs {
             webTabs.removeValue(forKey: tab.id)?.tearDown()
         }
-        BackupCodec.apply(pending.document, to: &essentials, tabs: &tabs)
+        BackupCodec.apply(pending.document, to: &essentials, tabs: &tabs, profileID: profiles.preferredID)
         if tabs.selected == nil {
-            if let first = tabs.tabs.first { tabs.select(first.id) } else { tabs.open(mode: .normal, profileID: profiles.preferredID) }
+            tabs.open(mode: .normal, profileID: profiles.preferredID)
         }
         materializeSelectedTab()
         webViewRevision += 1
@@ -1422,9 +1463,9 @@ final class BrowserModel {
 
     // MARK: - Sign-in profiles
 
-    /// Existing tabs retain their own profile. Switching opens a new start
-    /// page instead of silently submitting a signed-in URL to another account.
+    /// Explicit + action, never a request to switch accounts.
     func openInProfile(_ id: UUID?) {
+        guard id == profiles.preferredID else { return }
         tabs.open(mode: .normal, profileID: id)
         syncSpaces()
         isShowingTabSwitcher = false
@@ -1437,7 +1478,14 @@ final class BrowserModel {
         change(&draft)
         do {
             try stateStore.save(draft, to: "sign-in-profiles.json")
+            let switching = profiles.preferredID != draft.preferredID
             profiles = draft
+            spaces.reconcile(tabs, profiles: profiles)
+            if switching {
+                overviewSection = nil
+                materializeSelectedTab()
+                scheduleSave()
+            }
             scheduleSiteCleanup()
             return true
         } catch {
@@ -1699,7 +1747,7 @@ extension BrowserModel: WebTabHost {
 
     func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
         guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
-              let pageHost = pageURL.host else { return }
+              pageURL.host != nil else { return }
         guard let matcher = blocker.matcher else {
             // Count them once the matcher is built.
             pendingResourceCounts.append((WeakWebTab(webTab), resources, pageURL))
@@ -1710,10 +1758,12 @@ extension BrowserModel: WebTabHost {
         let items = resources
         Task {
             let blockedURLs = await Task.detached(priority: .utility) {
-                items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.map(\.0)
+                items.filter { matcher.shouldBlock($0.0, pageURL: pageURL, type: $0.1) }.map(\.0)
             }.value
-            guard !blockedURLs.isEmpty else { return }
-            if webTab.url?.host == pageHost { webTab.blockedCount += blockedURLs.count }
+            guard !blockedURLs.isEmpty, self.settings.contentBlocking,
+                  self.sitePreferences.blockingEnabled(for: pageURL),
+                  self.blocker.matcher === matcher else { return }
+            if webTab.url == pageURL { webTab.blockedCount += blockedURLs.count }
             if webTab.mode == .normal {
                 self.recordBlocked(blockedURLs.map { SiteKey.site(for: $0) ?? ($0.host ?? "unknown") })
             }

@@ -41,7 +41,7 @@ struct AdvancedSettingsView: View {
             } header: {
                 Text("Backup")
             } footer: {
-                Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
+                Text("Backups include your shared Essentials and the active profile’s open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
             }
 
             Section("About") {
@@ -174,7 +174,7 @@ struct ImportPreviewView: View {
                     LabeledContent("Essentials", value: "\(preview.essentials.count)")
                     LabeledContent("Normal Tabs", value: "\(preview.tabs.count)")
                 } footer: {
-                    Text("Restoring replaces your current \(preview.currentEssentialsCount) Essentials and \(preview.currentNormalTabCount) normal tabs. Open Private tabs stay as they are.")
+                    Text("Restoring replaces your current \(preview.currentEssentialsCount) Essentials and \(preview.currentNormalTabCount) normal tabs. Only the active profile’s tabs are replaced. Other profiles and Private tabs stay as they are.")
                 }
 
                 if !preview.essentials.isEmpty {

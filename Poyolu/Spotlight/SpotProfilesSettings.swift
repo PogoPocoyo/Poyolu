@@ -18,7 +18,7 @@ struct SpotProfilesSettings: View {
     @State private var saveFailed = false
 
     var body: some View {
-        SpotLabel("Use for new tabs")
+        SpotLabel("Active profile")
         SpotGroup {
             ForEach(model.profiles.all) { profile in
                 Button {
@@ -42,7 +42,7 @@ struct SpotProfilesSettings: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 56)
         }
-        note("Each profile keeps its own website sign-ins, cookies and storage. Open tabs stay in their original profile, including links you open from them. History, bookmarks, downloads and Apple Passwords are shared. Private tabs are separate.")
+        note("Each profile has its own Spaces, tabs, sign-ins, cookies and storage. Switching returns to the last Space you used in that profile. History, bookmarks, downloads and Apple Passwords are shared. Private tabs are separate.")
         if !draft.isEmpty && !model.profiles.canName(draft) {
             note("Choose a unique name of 1–32 characters.")
         }

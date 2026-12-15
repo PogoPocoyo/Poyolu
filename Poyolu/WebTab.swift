@@ -104,6 +104,7 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var pageFinishedLoading = false
     @ObservationIgnored private var countedResources = Set<String>()
     private let messageProxy = ScriptMessageProxy()
+    private static let observationWorld = WKContentWorld.world(name: "PoyoluObservation")
     private static let hideWorld = WKContentWorld.world(name: "PoyoluHideTools")
     @ObservationIgnored private var hideNonce: UUID?
     @ObservationIgnored private var lastSnapshot: CFTimeInterval = 0
@@ -158,7 +159,7 @@ final class WebTab: NSObject, Identifiable {
         pageView.owner = self
 
         messageProxy.target = self
-        configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
+        configuration.userContentController.add(messageProxy, contentWorld: Self.observationWorld, name: PageScripts.resourceMessage)
         configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
         configuration.userContentController.add(messageProxy, contentWorld: Self.hideWorld, name: PageTools.hideMessage)
         webView.allowsBackForwardNavigationGestures = true
@@ -470,7 +471,7 @@ final class WebTab: NSObject, Identifiable {
         readerNavigationRevision &+= 1
         hideNonce = nil
         webView.stopLoading()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage, contentWorld: Self.observationWorld)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageTools.hideMessage,
                                                                                  contentWorld: Self.hideWorld)
@@ -490,7 +491,7 @@ final class WebTab: NSObject, Identifiable {
     private func prepareScripts(for url: URL?) {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
         // Dark Page: on for this site, or for every site without a dark
         // look of its own (Settings), unless switched off for this site.
@@ -505,7 +506,7 @@ final class WebTab: NSObject, Identifiable {
             controller.addUserScript(WKUserScript(source: PageScripts.passkeyWatcher, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         if host?.dismissCookieBanners == true {
-            controller.addUserScript(WKUserScript(source: PageTools.cookieBanners, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+            controller.addUserScript(WKUserScript(source: PageTools.cookieBanners, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         }
         if prefs.customCSS?.isEmpty == false || prefs.hiddenSelectors?.isEmpty == false {
             controller.addUserScript(WKUserScript(source: PageTools.siteStyle(css: prefs.customCSS, hidden: prefs.hiddenSelectors ?? []),
@@ -520,7 +521,7 @@ final class WebTab: NSObject, Identifiable {
     }
 
     private func secondsSinceUserInteraction() async -> Double? {
-        guard let value = try? await webView.evaluateJavaScript(PageScripts.secondsSinceInteraction) as? Double,
+        guard let value = try? await webView.evaluateJavaScript(PageScripts.secondsSinceInteraction, in: nil, contentWorld: Self.observationWorld) as? Double,
               value >= 0 else { return nil }
         return value
     }
@@ -803,6 +804,12 @@ extension WebTab: WKNavigationDelegate {
         }
         if !navigationResponse.canShowMIMEType {
             return await downloadDecision(for: navigationResponse.response)
+        }
+        if navigationResponse.isForMainFrame, let destination = navigationResponse.response.url {
+            // Some server redirects do not re-run the action delegate. Lock
+            // in the final page's blocking preferences before its resources load.
+            refreshContentRules(for: destination)
+            prepareScripts(for: destination)
         }
         return .allow
     }

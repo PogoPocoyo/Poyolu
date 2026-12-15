@@ -14,8 +14,7 @@ import Foundation
 public final class FilterMatcher: @unchecked Sendable {
     final class Entry {
         let filter: NetworkFilter
-        var regex: NSRegularExpression?
-        var regexFailed = false
+        var regexes: [NSRegularExpression]?
 
         init(_ filter: NetworkFilter) { self.filter = filter }
     }
@@ -59,34 +58,51 @@ public final class FilterMatcher: @unchecked Sendable {
     }
 
     private var blocking = Index()
+    private var important = Index()
     private var exceptions = Index()
-    private var pageAllowlist: Set<String> = []
+    private var pageAllowlist = Index()
     private let lock = NSLock()
 
     public init(filters: [NetworkFilter]) {
         for filter in filters {
-            if filter.isPageAllowlist {
-                for domain in filter.includeDomains { pageAllowlist.insert(SiteKey.normalizedHost(domain)) }
-                continue
-            }
-            if filter.isException {
+            if let page = filter.pageException {
+                if page == .document { pageAllowlist.add(Entry(filter)) }
+            } else if filter.isException {
                 exceptions.add(Entry(filter))
+            } else if filter.isImportant {
+                important.add(Entry(filter))
             } else {
                 blocking.add(Entry(filter))
             }
         }
     }
 
-    public var ruleCount: Int { blocking.count + exceptions.count }
+    public var ruleCount: Int { blocking.count + important.count + exceptions.count }
 
-    /// Whether a request for `url` from a page on `pageHost` would be blocked.
-    public func shouldBlock(_ url: URL, pageHost: String, type: FilterResourceType) -> Bool {
-        guard let rawHost = url.host else { return false }
-        let host = rawHost.lowercased()
+    /// Whether the complete top URL matches a downloaded list's document exception.
+    public func allowsPage(_ pageURL: URL) -> Bool {
+        guard pageAllowlist.count > 0, let host = pageURL.host else { return false }
+        let url = Self.matchableURL(pageURL)
+        let lowered = url.lowercased()
+        let suffixes = Self.hostSuffixes(SiteKey.normalizedHost(host))
+        let grams = Self.grams(of: lowered)
+        lock.lock()
+        defer { lock.unlock() }
+        return Self.anyMatch(pageAllowlist, suffixes: suffixes, grams: grams) { entry in
+            let filter = entry.filter
+            if !filter.includeDomains.isEmpty,
+               !filter.includeDomains.contains(where: { SiteKey.host(host, belongsTo: $0) }) { return false }
+            if filter.excludeDomains.contains(where: { SiteKey.host(host, belongsTo: $0) }) { return false }
+            return Self.matchesURL(entry, url, lowered: lowered)
+        }
+    }
+
+    /// An estimated count: WKWebView does not publicly report actual blocked loads.
+    public func shouldBlock(_ url: URL, pageURL: URL, type: FilterResourceType, frame: FilterFrameContext? = nil) -> Bool {
+        guard let rawHost = url.host, let pageHost = pageURL.host, !allowsPage(pageURL) else { return false }
+        let host = SiteKey.normalizedHost(rawHost)
         let page = SiteKey.normalizedHost(pageHost)
-        if !pageAllowlist.isEmpty, Self.hostSuffixes(page).contains(where: pageAllowlist.contains) { return false }
-
-        let urlString = url.absoluteString
+        let urlString = Self.matchableURL(url)
         let lowered = urlString.lowercased()
         let thirdParty = SiteKey.site(forHost: host) != SiteKey.site(forHost: page)
         let suffixes = Self.hostSuffixes(host)
@@ -96,40 +112,62 @@ public final class FilterMatcher: @unchecked Sendable {
         defer { lock.unlock() }
         func matches(_ entry: Entry) -> Bool {
             let filter = entry.filter
-            if let token = filter.token, !lowered.contains(token) { return false }
             if let wantsThirdParty = filter.thirdParty, wantsThirdParty != thirdParty { return false }
             if !filter.resourceTypes.isEmpty, !filter.resourceTypes.contains(type) { return false }
+            // Resource Timing gives us observed frame URLs as child frames; callers
+            // with a known top-frame navigation can pass that explicitly.
+            if let wantsFrame = filter.frameContext, wantsFrame != (frame ?? (type == .document ? .childFrame : nil)) { return false }
             if !filter.includeDomains.isEmpty,
                !filter.includeDomains.contains(where: { SiteKey.host(page, belongsTo: $0) }) { return false }
             if filter.excludeDomains.contains(where: { SiteKey.host(page, belongsTo: $0) }) { return false }
-            guard let regex = Self.regex(for: entry) else { return false }
-            let range = NSRange(urlString.startIndex..., in: urlString)
-            return regex.firstMatch(in: urlString, options: [], range: range) != nil
+            return Self.matchesURL(entry, urlString, lowered: lowered)
         }
 
-        func anyMatch(_ index: Index) -> Bool {
-            for suffix in suffixes {
-                if let list = index.byHost[suffix], list.contains(where: matches) { return true }
-            }
-            for gram in grams {
-                if let list = index.byGram[gram], list.contains(where: matches) { return true }
-            }
-            return index.unindexed.contains(where: matches)
-        }
-
-        guard anyMatch(blocking) else { return false }
-        return !anyMatch(exceptions)
+        if Self.anyMatch(important, suffixes: suffixes, grams: grams, where: matches) { return true }
+        guard Self.anyMatch(blocking, suffixes: suffixes, grams: grams, where: matches) else { return false }
+        return !Self.anyMatch(exceptions, suffixes: suffixes, grams: grams, where: matches)
     }
 
-    private static func regex(for entry: Entry) -> NSRegularExpression? {
-        if let regex = entry.regex { return regex }
-        if entry.regexFailed { return nil }
-        guard let regex = try? NSRegularExpression(pattern: entry.filter.urlRegex, options: [.caseInsensitive]) else {
-            entry.regexFailed = true
-            return nil
+    /// Convenience for callers without the path. Do not use for live page reporting.
+    public func shouldBlock(_ url: URL, pageHost: String, type: FilterResourceType) -> Bool {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = pageHost
+        components.path = "/"
+        guard let pageURL = components.url else { return false }
+        return shouldBlock(url, pageURL: pageURL, type: type)
+    }
+
+    private static func anyMatch(_ index: Index, suffixes: [String], grams: [UInt32], where matches: (Entry) -> Bool) -> Bool {
+        for suffix in suffixes {
+            if let list = index.byHost[suffix], list.contains(where: matches) { return true }
         }
-        entry.regex = regex
-        return regex
+        for gram in grams {
+            if let list = index.byGram[gram], list.contains(where: matches) { return true }
+        }
+        return index.unindexed.contains(where: matches)
+    }
+
+    private static func matchableURL(_ url: URL) -> String {
+        // Foundation (unlike WebKit) can preserve a missing authority slash.
+        if url.path.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+           components.percentEncodedPath.isEmpty,
+           ["http", "https", "ws", "wss"].contains(components.scheme?.lowercased() ?? "") {
+            components.percentEncodedPath = "/"
+            return components.string ?? url.absoluteString
+        }
+        return url.absoluteString
+    }
+
+    private static func matchesURL(_ entry: Entry, _ url: String, lowered: String) -> Bool {
+        let filter = entry.filter
+        if let token = filter.token, !lowered.contains(token) { return false }
+        if entry.regexes == nil {
+            let options: NSRegularExpression.Options = filter.isCaseSensitive ? [] : .caseInsensitive
+            entry.regexes = filter.urlRegexes.compactMap { try? NSRegularExpression(pattern: $0, options: options) }
+        }
+        let range = NSRange(url.startIndex..., in: url)
+        return entry.regexes?.contains { $0.firstMatch(in: url, options: [], range: range) != nil } ?? false
     }
 
     @inline(__always)

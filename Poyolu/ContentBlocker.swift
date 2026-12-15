@@ -37,14 +37,22 @@ final class ContentBlocker {
     @ObservationIgnored var onMatcherReady: (() -> Void)?
 
     @ObservationIgnored private var scriptletFilters: [ScriptletFilter] = []
+    @ObservationIgnored private var scriptletPageExceptions: FilterMatcher?
     @ObservationIgnored private(set) var matcher: FilterMatcher?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var compileTask: Task<Void, Never>?
     @ObservationIgnored private var compiledIdentifiers: [String] = []
     @ObservationIgnored private var matcherTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingUpdateIDs: [String]?
 
     /// Bump when the parser or compiler changes what they produce.
-    static let compilerVersion = "2"
+    static let compilerVersion = "4"
+    @ObservationIgnored private var compileGeneration = 0
+
+    private struct ScriptletCache: Codable {
+        var filters: [ScriptletFilter]
+        var pageExceptions: [NetworkFilter]
+    }
 
     private struct CompiledManifest: Codable {
         var fingerprint: String
@@ -64,7 +72,9 @@ final class ContentBlocker {
 
     private var statusURL: URL { folder.appendingPathComponent("status.json") }
     private var manifestURL: URL { folder.appendingPathComponent("compiled.json") }
-    private var scriptletsURL: URL { folder.appendingPathComponent("scriptlets.json") }
+    private func scriptletCache(for manifest: CompiledManifest) -> URL {
+        folder.appendingPathComponent("\(manifest.identifiers.first ?? "empty")-scriptlets.json")
+    }
     private func listURL(_ id: String) -> URL { folder.appendingPathComponent("\(id).txt") }
 
     var lastUpdated: Date? {
@@ -81,9 +91,17 @@ final class ContentBlocker {
 
     /// Downloads the enabled lists from their publishers, then recompiles.
     func update(enabled ids: [String], blockingOn: Bool) async {
-        guard !isUpdating else { return }
+        guard blockingOn else {
+            await compile(enabled: ids, blockingOn: false)
+            return
+        }
+        guard !isUpdating else {
+            pendingUpdateIDs = ids
+            await compile(enabled: ids, blockingOn: true)
+            return
+        }
+        let generation = compileGeneration
         isUpdating = true
-        defer { isUpdating = false }
         let session = URLSession(configuration: .ephemeral)
         for id in ids {
             guard let info = FilterListCatalog.info(id) else { continue }
@@ -96,8 +114,9 @@ final class ContentBlocker {
                 // and counting a String's characters walks all of it.
                 let destination = listURL(id)
                 let valid = try await Task.detached(priority: .utility) { () throws -> Bool in
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200, data.count > 100,
-                          String(data: data, encoding: .utf8) != nil else { return false }
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https", (101...16_000_000).contains(data.count),
+                          let body = String(data: data, encoding: .utf8),
+                          !body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return false }
                     try data.write(to: destination, options: .atomic)
                     return true
                 }.value
@@ -110,7 +129,13 @@ final class ContentBlocker {
             statuses[id] = status
         }
         saveStatuses()
-        await compile(enabled: ids, blockingOn: blockingOn)
+        isUpdating = false
+        if let pending = pendingUpdateIDs {
+            pendingUpdateIDs = nil
+            await update(enabled: pending, blockingOn: true)
+        } else if generation == compileGeneration {
+            await compile(enabled: ids, blockingOn: true)
+        }
     }
 
     // MARK: - Compiling
@@ -137,18 +162,23 @@ final class ContentBlocker {
         }
         guard let data = try? Data(contentsOf: manifestURL),
               let manifest = try? JSONDecoder().decode(CompiledManifest.self, from: data),
-              manifest.fingerprint == fingerprint(enabled: ids), !manifest.identifiers.isEmpty,
+              manifest.fingerprint == fingerprint(enabled: ids),
               let store = WKContentRuleListStore.default() else { return false }
+        let generation = compileGeneration
         var lists: [WKContentRuleList] = []
         for identifier in manifest.identifiers {
-            guard let list = await Self.lookUp(store, identifier: identifier) else { return false }
+            let lookedUp = await Self.lookUp(store, identifier: identifier)
+            if generation != compileGeneration || Task.isCancelled { return true }
+            guard let list = lookedUp else { return false }
             lists.append(list)
         }
-        let scriptlets = (try? Data(contentsOf: scriptletsURL))
-            .flatMap { try? JSONDecoder().decode([ScriptletFilter].self, from: $0) } ?? []
+        guard generation == compileGeneration, !Task.isCancelled else { return true }
+        guard let cache = (try? Data(contentsOf: scriptletCache(for: manifest)))
+            .flatMap({ try? JSONDecoder().decode(ScriptletCache.self, from: $0) }) else { return false }
         compiledIdentifiers = manifest.identifiers
         ruleLists = lists
-        scriptletFilters = scriptlets
+        scriptletFilters = cache.filters
+        scriptletPageExceptions = cache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: cache.pageExceptions)
         compiledRuleCount = manifest.ruleCount
         lastCompileError = manifest.failures > 0 ? "\(manifest.failures) rules couldn't be used by WebKit and were skipped." : nil
         onRuleListsChanged?(lists)
@@ -162,13 +192,15 @@ final class ContentBlocker {
         let sources = ids.map { listURL($0) }
         matcherTask = Task { [weak self] in
             let built = await Task.detached(priority: .background) { () -> FilterMatcher in
-                var combined: [NetworkFilter] = []
+                var combined = ParsedFilterList()
+                var found = false
                 for url in sources {
                     guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-                    combined += FilterParser.parse(text).network
+                    found = true
+                    combined.append(FilterParser.parse(text))
                 }
-                if combined.isEmpty { combined = FilterParser.parse(FilterListCatalog.starterRules).network }
-                return FilterMatcher(filters: combined)
+                if !found, !sources.isEmpty { combined = FilterParser.parse(FilterListCatalog.starterRules) }
+                return FilterMatcher(filters: combined.effectiveNetwork)
             }.value
             guard let self, !Task.isCancelled else { return }
             self.matcherTask = nil
@@ -182,26 +214,28 @@ final class ContentBlocker {
     /// Parses the downloaded lists (or the starter rules) and compiles them
     /// into WebKit rule lists. Safe to call often; only the latest call wins.
     func compile(enabled ids: [String], blockingOn: Bool) async {
+        compileGeneration += 1
+        let generation = compileGeneration
         compileTask?.cancel()
         matcherTask?.cancel()
         matcherTask = nil
         guard blockingOn else {
+            pendingUpdateIDs = nil
             ruleLists = []
             scriptletFilters = []
+            scriptletPageExceptions = nil
             matcher = nil
             compiledRuleCount = 0
+            isCompiling = false
             onRuleListsChanged?([])
             return
         }
         let sources: [(String, URL?)] = ids.map { ($0, listURL($0)) }
         let fingerprint = fingerprint(enabled: ids)
-        // The stored lists are about to be overwritten; don't trust them until
-        // this compile has finished.
-        try? FileManager.default.removeItem(at: manifestURL)
         let task = Task { [weak self] in
             guard let self else { return }
             self.isCompiling = true
-            defer { self.isCompiling = false }
+            defer { if generation == self.compileGeneration { self.isCompiling = false } }
 
             let parsed = await Task.detached(priority: .utility) { () -> ([String: ParsedFilterList], ParsedFilterList) in
                 var perList: [String: ParsedFilterList] = [:]
@@ -212,7 +246,7 @@ final class ContentBlocker {
                     perList[id] = list
                     combined.append(list)
                 }
-                if perList.isEmpty {
+                if perList.isEmpty, !sources.isEmpty {
                     combined = FilterParser.parse(FilterListCatalog.starterRules)
                 }
                 return (perList, combined)
@@ -235,71 +269,94 @@ final class ContentBlocker {
             }.value
             if Task.isCancelled { return }
 
-            let (lists, failures) = await self.compileIntoWebKit(output.chunks)
-            if Task.isCancelled { return }
+            guard let (lists, identifiers, skipped) = await self.compileIntoWebKit(output.batches) else { return }
+            if Task.isCancelled { self.removeCompiled(identifiers); return }
+            let savedIDs = (try? Data(contentsOf: self.manifestURL))
+                .flatMap { try? JSONDecoder().decode(CompiledManifest.self, from: $0) }?.identifiers ?? []
+            let previousIdentifiers = Array(Set(self.compiledIdentifiers + savedIDs))
+            self.compiledIdentifiers = identifiers
             self.ruleLists = lists
-            self.compiledRuleCount = output.ruleCount
-            self.scriptletFilters = combined.scriptlets
+            self.compiledRuleCount = max(0, output.ruleCount - skipped)
+            self.lastCompileError = skipped == 0 ? nil : "\(skipped) rules could not be safely applied by WebKit."
+            let scriptletCache = ScriptletCache(filters: combined.scriptlets, pageExceptions: combined.effectiveNetwork.filter(\.isPageAllowlist))
+            self.scriptletFilters = scriptletCache.filters
+            self.scriptletPageExceptions = scriptletCache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: scriptletCache.pageExceptions)
+            self.matcher = nil
             self.onRuleListsChanged?(lists)
-            self.saveManifest(CompiledManifest(fingerprint: fingerprint, identifiers: self.compiledIdentifiers,
-                                               ruleCount: output.ruleCount, failures: failures),
-                              scriptlets: combined.scriptlets)
-            self.matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: combined.network) }.value
+            if self.saveManifest(CompiledManifest(fingerprint: fingerprint, identifiers: identifiers,
+                                                 ruleCount: self.compiledRuleCount, failures: skipped),
+                                 scriptlets: scriptletCache) {
+                self.removeCompiled(previousIdentifiers)
+            }
+            let matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: combined.effectiveNetwork) }.value
+            if Task.isCancelled { return }
+            self.matcher = matcher
             self.onMatcherReady?()
         }
         compileTask = task
         await task.value
     }
 
-    private func saveManifest(_ manifest: CompiledManifest, scriptlets: [ScriptletFilter]) {
+    private func saveManifest(_ manifest: CompiledManifest, scriptlets: ScriptletCache) -> Bool {
         let encoder = JSONEncoder()
         guard let manifestData = try? encoder.encode(manifest),
-              let scriptletData = try? encoder.encode(scriptlets) else { return }
+              let scriptletData = try? encoder.encode(scriptlets) else { return false }
         // Write the scriptlets first: a manifest without them must not match.
-        try? scriptletData.write(to: scriptletsURL, options: .atomic)
-        try? manifestData.write(to: manifestURL, options: .atomic)
+        do {
+            try scriptletData.write(to: scriptletCache(for: manifest), options: .atomic)
+            try manifestData.write(to: manifestURL, options: .atomic)
+            return true
+        } catch { return false }
     }
 
-    /// Compiles each JSON chunk. If WebKit rejects a chunk (for example an
-    /// odd selector), it's split in half until the bad rules are isolated
-    /// and dropped, so one bad filter can't disable blocking.
-    private func compileIntoWebKit(_ chunks: [String]) async -> ([WKContentRuleList], Int) {
-        guard let store = WKContentRuleListStore.default() else { return ([], 0) }
+    /// Retry a rejected batch only with its exception tail attached. The old
+    /// generation stays installed until the new one is complete.
+    private func compileIntoWebKit(_ batches: [ContentRuleCompiler.Batch]) async -> ([WKContentRuleList], [String], Int)? {
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        let prefix = "poyolu-" + UUID().uuidString
         var lists: [WKContentRuleList] = []
         var identifiers: [String] = []
-        var failures = 0
-        var queue: [String] = chunks
-        var counter = 0
-        while !queue.isEmpty {
-            let json = queue.removeFirst()
-            let identifier = "poyolu-\(counter)"
-            counter += 1
+        var pending = Array(batches.reversed())
+        var attempts = 0
+        var skipped = 0
+        while let batch = pending.popLast() {
+            if Task.isCancelled { removeCompiled(identifiers); return nil }
+            // A rejected exception tail can affect every split. Limit work and
+            // keep existing lists instead of publishing a badly incomplete set.
+            guard attempts < 400 else {
+                removeCompiled(identifiers)
+                lastCompileError = "WebKit rejected a filter update. Previous rules, if available, were kept."
+                return nil
+            }
+            let id = "\(prefix)-\(attempts)"
+            attempts += 1
             do {
-                let list = try await Self.compile(store, identifier: identifier, json: json)
+                let list = try await Self.compile(store, identifier: id, json: batch.json)
+                identifiers.append(id)
+                if Task.isCancelled { removeCompiled(identifiers); return nil }
                 lists.append(list)
-                identifiers.append(identifier)
             } catch {
-                guard let rules = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]],
-                      rules.count > 1 else {
-                    failures += 1
-                    continue
-                }
-                let half = rules.count / 2
-                for part in [Array(rules[..<half]), Array(rules[half...])] {
-                    if let data = try? JSONSerialization.data(withJSONObject: part) {
-                        queue.append(String(decoding: data, as: UTF8.self))
-                    }
+                if Task.isCancelled { removeCompiled(identifiers); return nil }
+                if batch.bodyCount > 1 {
+                    pending.append(contentsOf: batch.split().reversed())
+                } else {
+                    skipped += batch.bodyCount
                 }
             }
-            if counter > 400 { break }
         }
-        // Remove stale lists from earlier compiles.
-        for old in compiledIdentifiers where !identifiers.contains(old) {
-            store.removeContentRuleList(forIdentifier: old) { _ in }
+        if lists.isEmpty, !batches.isEmpty {
+            lastCompileError = "WebKit rejected the filter lists. Previous rules, if available, were kept."
+            return nil
         }
-        compiledIdentifiers = identifiers
-        lastCompileError = failures > 0 ? "\(failures) rules couldn't be used by WebKit and were skipped." : nil
-        return (lists, failures)
+        return (lists, identifiers, skipped)
+    }
+
+    private func removeCompiled(_ identifiers: [String]) {
+        guard let store = WKContentRuleListStore.default() else { return }
+        for id in identifiers { store.removeContentRuleList(forIdentifier: id) { _ in } }
+        if let first = identifiers.first {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(first)-scriptlets.json"))
+        }
     }
 
     private static func lookUp(_ store: WKContentRuleListStore, identifier: String) async -> WKContentRuleList? {
@@ -325,8 +382,9 @@ final class ContentBlocker {
     // MARK: - Lookups
 
     func scriptletSource(for url: URL?) -> String? {
-        guard let host = url?.host, !scriptletFilters.isEmpty else { return nil }
-        return PageScripts.scriptletBundle(ScriptletLibrary.invocations(for: host, in: scriptletFilters))
+        guard let url, let host = url.host, !scriptletFilters.isEmpty,
+              scriptletPageExceptions?.allowsPage(url) != true else { return nil }
+        return PageScripts.scriptletBundle(ScriptletLibrary.invocations(for: host, in: scriptletFilters), pageURL: url)
     }
 
     private func saveStatuses() {
