@@ -527,7 +527,7 @@ struct SpotOverview: View, Equatable {
 
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
         let on = shown == section
-        return Button { selectGroup(section) } label: {
+        let button = Button { selectGroup(section) } label: {
             label()
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
                 .padding(.horizontal, 14)
@@ -546,10 +546,16 @@ struct SpotOverview: View, Equatable {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .gesture(SpacePillDrag(
-            changed: { dragGroupPill(section, by: $0) },
-            finished: { dropGroupPill(section, at: $0) }
-        ), including: on ? .all : .subviews)
+        return Group {
+            if on {
+                button.gesture(SpacePillDrag(
+                    changed: { dragGroupPill(section, by: $0) },
+                    finished: { dropGroupPill(section, at: $0) }
+                ))
+            } else {
+                button
+            }
+        }
         .scaleEffect(dragHover == section ? 1.12 : 1)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: dragHover == section)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { segmentFrames[section] = $0 }
