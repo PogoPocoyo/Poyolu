@@ -31,7 +31,7 @@ struct AdvancedSettingsView: View {
 
             Section("Browsing") {
                 NavigationLink("Downloads") {
-                    DownloadSettingsView().environment(model)
+                    DownloadSettingsView().environment(model).toolbar(.visible, for: .navigationBar)
                 }
             }
 
@@ -46,7 +46,7 @@ struct AdvancedSettingsView: View {
 
             Section("Diagnostics") {
                 NavigationLink("Performance") {
-                    PerformanceView()
+                    PerformanceView().toolbar(.visible, for: .navigationBar)
                 }
             }
         }
@@ -165,6 +165,7 @@ struct AboutSettingsView: View {
 
     // Update this list when cutting a new user-facing build.
     private let changes = [
+        "Open full-screen Settings over frosted glass, or choose a flat gray background. Find controls with animated search and turn off Settings motion any time.",
         "Translate longer pages and open articles in Reader more reliably.",
         "Force a wider desktop layout on sites that still look mobile.",
         "Undo a hidden item or restore all hidden items for a site. Choices are saved on normal tabs.",

@@ -7,6 +7,9 @@ import UIKit
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SettingsAppearance.motionKey) private var settingsAnimations = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage(SettingsAppearance.flatKey) private var settingsFlat = false
     @State private var settingsMounted = false
     @State private var settingsRisen = false
     @State private var settingsTask: Task<Void, Never>?
@@ -17,22 +20,46 @@ struct BrowserView: View {
             Color.black.ignoresSafeArea()
             // One screen: start page, page, tab grid, search and menus.
             SpotBrowser()
+                .allowsHitTesting(!settingsMounted)
+                .accessibilityHidden(settingsMounted)
             if model.isShowingLibrary {
                 LibraryView()
+                    .allowsHitTesting(!settingsMounted)
+                    .accessibilityHidden(settingsMounted)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(5)
             }
-            // "Same sky": Settings has no background of its own. It stays
-            // mounted while its groups sink away on closing.
+            // Keep the actual browser mounted underneath the Settings material.
             if settingsMounted {
                 SettingsView()
                     .environment(\.settingsRisen, settingsRisen)
+                    .background {
+                        ZStack {
+                            if settingsFlat || reduceTransparency {
+                                Color(white: 0.18)
+                            } else {
+                                Rectangle().fill(.regularMaterial)
+                                Color.black.opacity(0.43)
+                            }
+                        }
+                        .environment(\.colorScheme, .dark)
+                        .ignoresSafeArea()
+                        .opacity(settingsRisen ? 1 : 0)
+                        .animation(settingsAnimations && !reduceMotion ? .easeOut(duration: 0.22) : nil,
+                                   value: settingsRisen)
+                    }
+                    .accessibilityElement(children: .contain)
                     .transition(.identity)
                     .zIndex(6)
             }
         }
         .onChange(of: model.isShowingSettings, initial: true) { _, showing in
             settingsTask?.cancel()
+            guard settingsAnimations && !reduceMotion else {
+                settingsMounted = showing
+                settingsRisen = showing
+                return
+            }
             if showing {
                 settingsMounted = true
                 // One frame on screen hidden, then rise.

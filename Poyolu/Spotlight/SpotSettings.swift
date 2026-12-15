@@ -5,15 +5,22 @@ import UIKit
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
     case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
-    case privacyReport, secureDNS, profiles, about
+    case privacyReport, secureDNS, profiles, about, appearance, filters, privateSignIns, downloads
 }
 
-/// Settings as one full page, laid out as in the Spotlight mockup: a
-/// Customize card, two short groups of rows and the version.
+enum SettingsAppearance {
+    static let motionKey = "settings.cascadingMotion"
+    static let flatKey = "settings.flatGray"
+}
+
+/// Full-screen Settings layered over the live browser, with no separate navigation bar.
 struct SettingsView: View {
     @Environment(BrowserModel.self) private var model
     @State private var path: [SettingsPane] = []
     @Environment(\.settingsRisen) private var risen
+    @AppStorage(SettingsAppearance.motionKey) private var animations = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motion: Animation? { animations && !reduceMotion ? Spot.motion : nil }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -25,9 +32,12 @@ struct SettingsView: View {
         // Opened straight on an inner pane: that pane fades in and out
         // (the root's groups rise and sink on their own).
         .opacity(risen || path.isEmpty ? 1 : 0)
-        .animation(Spot.motion, value: risen)
+        .animation(motion, value: risen)
+        .environment(\.colorScheme, .dark)
+        .environment(\.settingsDone, close)
+        .environment(\.settingsMotionEnabled, motion != nil)
+        .containerBackground(Color.clear, for: .navigation)
         .tint(.white)
-        .preferredColorScheme(.dark)
         .onAppear {
             switch model.settingsStart {
             case .root: path = []
@@ -42,6 +52,8 @@ struct SettingsView: View {
         switch pane {
         case .root:
             SettingsRootPane(open: open, close: close)
+        case .appearance:
+            SettingsAppearancePane(back: back)
         case .custom:
             CustomizePane(open: open, back: back)
         case .toolbar:
@@ -59,32 +71,95 @@ struct SettingsView: View {
         case .tabs:
             TabsPane(back: back)
         case .websites:
-            WebsitesPane(back: back)
+            WebsitesPane(open: open, back: back)
         case .passwords:
-            PasswordsSettingsView()
-                .environment(model)
-                .scrollContentBackground(.hidden)
-                .background(Spot.pageBackground.ignoresSafeArea())
+            SettingsFormPane(title: "Passwords", back: back) {
+                PasswordsSettingsView()
+            }
         case .about:
-            AboutSettingsView()
-                .scrollContentBackground(.hidden)
-                .background(Spot.pageBackground.ignoresSafeArea())
+            SettingsFormPane(title: "About", back: back) {
+                AboutSettingsView()
+            }
         case .advanced:
-            AdvancedSettingsView()
-                .environment(model)
-                .scrollContentBackground(.hidden)
-                .background(Spot.pageBackground.ignoresSafeArea())
+            SettingsFormPane(title: "Advanced", back: back) {
+                AdvancedSettingsView()
+            }
+        case .filters:
+            SettingsFormPane(title: "Filter lists", back: back) {
+                BlockingSettingsView()
+            }
+        case .privateSignIns:
+            SettingsFormPane(title: "Private sign-ins", back: back) {
+                PrivateSignInsView()
+            }
+        case .downloads:
+            SettingsFormPane(title: "Downloads", back: back) {
+                DownloadSettingsView()
+            }
         }
     }
 
-    private func open(_ pane: SettingsPane) { path.append(pane) }
+    private var navigationTransaction: Transaction {
+        var transaction = Transaction(animation: motion)
+        transaction.disablesAnimations = motion == nil
+        return transaction
+    }
+
+    private func open(_ pane: SettingsPane) {
+        withTransaction(navigationTransaction) { path.append(pane) }
+    }
 
     private func back() {
-        if path.isEmpty { close() } else { path.removeLast() }
+        if path.isEmpty { close() }
+        else { withTransaction(navigationTransaction) { path.removeLast() } }
     }
 
     private func close() {
-        withAnimation(Spot.motion) { model.isShowingSettings = false }
+        withAnimation(motion) { model.isShowingSettings = false }
+    }
+}
+
+/// The title and controls share one row; there's no independent top bar.
+private struct SettingsHeading: View {
+    let title: String
+    var root = false
+    let back: () -> Void
+    @Environment(\.settingsDone) private var done
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if !root { SpotCircleButton(symbol: "chevron.backward", label: "Back", action: back) }
+            Text(title)
+                .font(root ? .largeTitle.bold() : .title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Done", action: root ? back : done)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background(.thinMaterial, in: Capsule())
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.top, 10)
+        .foregroundStyle(.white)
+    }
+}
+
+private struct SettingsFormPane<Content: View>: View {
+    let title: String
+    let back: () -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 6) {
+            SettingsHeading(title: title, back: back).padding(.horizontal, 16)
+            content
+                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+        }
+        .containerBackground(Color.clear, for: .navigation)
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
@@ -98,7 +173,7 @@ private struct SpotPane<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                SpotHeader(title: title, large: large, back: back)
+                SettingsHeading(title: title, root: large, back: back)
                     .skyRise(large ? -1 : 0, enabled: large)
                 content
                 Color.clear.frame(height: 40)
@@ -107,12 +182,9 @@ private struct SpotPane<Content: View>: View {
             .foregroundStyle(.white)
         }
         .scrollIndicators(.hidden)
-        // The root ("Same sky") is glass over the start page's own moving
-        // background; inner panes sit on a dark, almost opaque page so
-        // they read cleanly as they slide over it.
-        .background((large ? Color.clear : Spot.pageBackground.opacity(0.92)).ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
         .containerBackground(Color.clear, for: .navigation)
-        .environment(\.spotGroupGlass, large)
+        .environment(\.spotGroupGlass, true)
         .toolbar(.hidden, for: .navigationBar)
         // The bar is hidden, so swiping from the edge goes back by hand.
         .simultaneousGesture(
@@ -124,6 +196,149 @@ private struct SpotPane<Content: View>: View {
     }
 }
 
+private struct SettingsAppearancePane: View {
+    @AppStorage(SettingsAppearance.flatKey) private var flat = false
+    @AppStorage(SettingsAppearance.motionKey) private var animations = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let back: () -> Void
+
+    var body: some View {
+        SpotPane(title: "Settings appearance", back: back) {
+            SpotLabel("Background")
+            SpotGroup {
+                backgroundOption("Frosted Glass", subtitle: "Blur the browser behind Settings", useFlat: false)
+                backgroundOption("Flat Gray", subtitle: "Use a solid gray tint", useFlat: true)
+            }
+            if reduceTransparency {
+                Text("iOS Reduce Transparency uses the solid background while it is on.")
+                    .font(.footnote).foregroundStyle(Spot.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 8)
+            }
+
+            SpotLabel("Motion")
+            SpotGroup {
+                SpotToggleRow(title: "Settings animations",
+                              subtitle: "Stagger the entrance of sections and search results",
+                              isOn: animations) { animations = $0 }
+            }
+            if reduceMotion {
+                Text("iOS Reduce Motion keeps these transitions off while it is on.")
+                    .font(.footnote).foregroundStyle(Spot.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 8)
+            }
+        }
+    }
+
+    private func backgroundOption(_ title: String, subtitle: String, useFlat: Bool) -> some View {
+        Button {
+            flat = useFlat
+        } label: {
+            SpotRow(title: title, subtitle: subtitle) {
+                if flat == useFlat {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Spot.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(flat == useFlat ? .isSelected : [])
+    }
+}
+
+private struct SettingsIndex {
+    struct Entry: Identifiable {
+        var id: String { title }
+        let title: String
+        let detail: String
+        let keywords: String
+        let pane: SettingsPane
+
+        init(_ title: String, _ detail: String, _ keywords: String, _ pane: SettingsPane) {
+            self.title = title
+            self.detail = detail
+            self.keywords = keywords
+            self.pane = pane
+        }
+    }
+
+    static let entries: [Entry] = [
+        .init("Settings appearance", "Frosted Glass, Flat Gray and motion", "animation cascade blur reduce motion transparency", .appearance),
+        .init("Customize", "Start page and browser toolbar", "wallpaper haze spotlight palette drift grain essentials", .custom),
+        .init("Navigation bar", "Choose and reorder toolbar controls", "address menu bottom top customize toolbar", .toolbar),
+        .init("Search engine", "Default provider and custom search URL", "duckduckgo google query template", .engine),
+        .init("Tabs & Spaces", "Grid or list, size, grouping, sorting and archives", "tab organizer layout card pinned group sort archive", .tabs),
+        .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
+        .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
+        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "adblock tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update", .filters),
+        .init("Privacy Report", "Review blocked trackers", "statistics privacy report clear", .privacyReport),
+        .init("Secure DNS", "Choose an encrypted DNS provider", "dns cloudflare quad9 network", .secureDNS),
+        .init("Private sign-ins", "Manage exceptions for Private browsing", "private sites cookies sign in incognito", .privateSignIns),
+        .init("Websites", "Dark pages, HTTPS and Picture in Picture", "pip video dark shade https only", .websites),
+        .init("Page tools", "Find Reader, translation, desktop layout and hidden items in the page menu", "translate translating text force desktop hide distracting items restore all", .websites),
+        .init("Passwords", "Apple Passwords and AutoFill", "login credential keychain passkeys ios", .passwords),
+        .init("Downloads", "Choose where files are saved", "save folder files download", .downloads),
+        .init("Advanced", "Launch behavior, backup and performance", "import export restore diagnostic startup history", .advanced),
+        .init("About", "Version, build number and What’s New", "release notes changelog install ipa", .about)
+    ]
+
+    private static func normalized(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
+    static func matches(_ query: String) -> [Entry] {
+        let tokens = normalized(query).split { !$0.isLetter && !$0.isNumber }
+        guard !tokens.isEmpty else { return [] }
+        return entries.filter { entry in
+            let text = normalized([entry.title, entry.detail, entry.keywords].joined(separator: " "))
+            return tokens.allSatisfy { text.contains($0) }
+        }
+    }
+}
+
+private struct SettingsSearchResults: View {
+    let query: String
+    let open: (SettingsPane) -> Void
+    @Environment(\.settingsMotionEnabled) private var motion
+    @State private var revealedIDs: [String] = []
+
+    var body: some View {
+        let results = SettingsIndex.matches(query)
+        let ids = results.map(\.id)
+        let revealed = !motion || revealedIDs == ids
+        SpotLabel(results.isEmpty ? "Search" : "\(results.count) \(results.count == 1 ? "result" : "results")")
+        if results.isEmpty {
+            ContentUnavailableView.search(text: query)
+                .padding(.vertical, 12)
+        } else {
+            VStack(spacing: 8) {
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
+                    SpotGroup {
+                        SpotLinkRow(title: result.title, subtitle: result.detail) { open(result.pane) }
+                    }
+                    .opacity(revealed ? 1 : 0)
+                    .offset(y: revealed ? 0 : 8)
+                    .animation(motion && revealed ? .easeOut(duration: 0.23).delay(Double(min(index, 8)) * 0.025) : nil,
+                               value: revealed)
+                    .allowsHitTesting(revealed)
+                    .accessibilityHidden(!revealed)
+                }
+            }
+            .task(id: ids) {
+                guard motion else { return }
+                // Let new results lay out once, then animate without restarting the keyboard.
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                revealedIDs = ids
+            }
+        }
+    }
+}
+
 // MARK: - Root
 
 private struct SettingsRootPane: View {
@@ -132,10 +347,54 @@ private struct SettingsRootPane: View {
     @AppStorage(StartLook.followTabKey) private var followTab = true
     let open: (SettingsPane) -> Void
     let close: () -> Void
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         SpotPane(title: "Settings", large: true, back: close) {
-            Color.clear.frame(height: 18)
+            searchField
+                .padding(.top, 12)
+                .skyRise(0)
+            if query.split(whereSeparator: \.isWhitespace).isEmpty {
+                categories
+            } else {
+                SettingsSearchResults(query: query) { result in
+                    searchFocused = false
+                    open(result)
+                }
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("Find a setting", text: $query)
+                .focused($searchFocused)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit {
+                    guard let match = SettingsIndex.matches(query).first else { return }
+                    searchFocused = false
+                    open(match.pane)
+                }
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear settings search")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 19))
+    }
+
+    private var categories: some View {
+        VStack(spacing: 0) {
+            SpotLabel("Customize")
             SpotGroup {
                 Button { open(.custom) } label: {
                     HStack(spacing: 14) {
@@ -155,9 +414,10 @@ private struct SettingsRootPane: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                SpotLinkRow(title: "Settings appearance", subtitle: "Frosted Glass, Flat Gray and motion") { open(.appearance) }
             }
-            .skyRise(0)
-            Color.clear.frame(height: 14)
+            .skyRise(1)
+            SpotLabel("Browse & protect")
             SpotGroup {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
                 SpotLinkRow(title: "Privacy and blocking",
@@ -165,25 +425,26 @@ private struct SettingsRootPane: View {
                 SpotLinkRow(title: "Sign-in profiles", value: model.profiles.label(for: model.profiles.preferredID)) { open(.profiles) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
-            .skyRise(1)
-            Color.clear.frame(height: 14)
-            SpotGroup {
-                SpotLinkRow(title: "Tabs", value: model.archiveAfter == .never ? "Keep open"
-                            : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
-                SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
-            }
             .skyRise(2)
             Color.clear.frame(height: 14)
             SpotGroup {
-                SpotLinkRow(title: "Advanced") { open(.advanced) }
-                SpotLinkRow(title: "About") { open(.about) }
+                SpotLinkRow(title: "Tabs & Spaces", value: model.archiveAfter == .never ? "Keep open"
+                            : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
+                SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
             }
             .skyRise(3)
+            SpotLabel("On this device")
+            SpotGroup {
+                SpotLinkRow(title: "Downloads", subtitle: "Choose where files are saved") { open(.downloads) }
+                SpotLinkRow(title: "Advanced", subtitle: "Launch, backups and performance") { open(.advanced) }
+                SpotLinkRow(title: "About") { open(.about) }
+            }
+            .skyRise(4)
             Text("Poyolu for iPhone")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.vertical, 22)
-                .skyRise(4)
+                .skyRise(5)
         }
     }
 
@@ -362,6 +623,7 @@ private struct TabsPane: View {
 
 private struct WebsitesPane: View {
     @Environment(BrowserModel.self) private var model
+    let open: (SettingsPane) -> Void
     let back: () -> Void
 
     var body: some View {
@@ -396,7 +658,13 @@ private struct WebsitesPane: View {
                     .accessibilityAddTraits(model.darkShade == shade ? .isSelected : [])
                 }
             }
-            Text("Turn Dark Page off (or on) for one site from This Site in a page's ··· menu.")
+            SpotLabel("Site data")
+            SpotGroup {
+                SpotLinkRow(title: "Automatically clear site data",
+                            subtitle: "Choose sites from a sign-in profile") { open(.profiles) }
+            }
+            SpotLabel("Page tools")
+            Text("While viewing a site, open the ··· menu for Reader, Translate Page, Hide Distracting Items and desktop layout options. Available tools depend on the page.")
                 .font(.system(size: 13))
                 .foregroundStyle(Spot.secondary)
                 .padding(.horizontal, 16)
@@ -420,15 +688,7 @@ private struct PrivacyPane: View {
                               isOn: model.settings.contentBlocking) { on in
                     model.updateSettings { $0.contentBlocking = on }
                 }
-                NavigationLink {
-                    BlockingSettingsView()
-                        .environment(model)
-                        .scrollContentBackground(.hidden)
-                        .background(Spot.pageBackground.ignoresSafeArea())
-                } label: {
-                    linkLabel("Filter lists", value: "\(model.settings.enabledFilterLists.count)")
-                }
-                .buttonStyle(.plain)
+                SpotLinkRow(title: "Filter lists", value: "\(model.settings.enabledFilterLists.count)") { open(.filters) }
                 SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
                             value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
             }
@@ -466,15 +726,7 @@ private struct PrivacyPane: View {
                               isOn: model.settings.lockPrivateTabs) { on in
                     model.updateSettings { $0.lockPrivateTabs = on }
                 }
-                NavigationLink {
-                    PrivateSignInsView()
-                        .environment(model)
-                        .scrollContentBackground(.hidden)
-                        .background(Spot.pageBackground.ignoresSafeArea())
-                } label: {
-                    linkLabel("Private sign-ins", value: "\(model.privateSignIns.sites.count)")
-                }
-                .buttonStyle(.plain)
+                SpotLinkRow(title: "Private sign-ins", value: "\(model.privateSignIns.sites.count)") { open(.privateSignIns) }
             }
             Text("Private tabs never appear in history, backups or restored tabs.")
                 .font(.system(size: 13))
@@ -485,14 +737,7 @@ private struct PrivacyPane: View {
         }
     }
 
-    private func linkLabel(_ title: String, value: String) -> some View {
-        SpotRow(title: title) {
-            Text(value).font(.system(size: 15)).foregroundStyle(Spot.secondary)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.4))
-        }
-    }
+
 }
 
 // MARK: - Customize
@@ -846,6 +1091,14 @@ private struct SettingsRisenKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct SettingsDoneKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+private struct SettingsMotionEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 private struct SpotGroupGlassKey: EnvironmentKey {
     static let defaultValue = false
 }
@@ -856,6 +1109,16 @@ extension EnvironmentValues {
     var settingsRisen: Bool {
         get { self[SettingsRisenKey.self] }
         set { self[SettingsRisenKey.self] = newValue }
+    }
+
+    var settingsDone: () -> Void {
+        get { self[SettingsDoneKey.self] }
+        set { self[SettingsDoneKey.self] = newValue }
+    }
+
+    var settingsMotionEnabled: Bool {
+        get { self[SettingsMotionEnabledKey.self] }
+        set { self[SettingsMotionEnabledKey.self] = newValue }
     }
 
     /// Groups drawn as frosted glass (Settings over the moving background).
@@ -870,19 +1133,19 @@ extension EnvironmentValues {
 /// they sink away in the opposite order.
 private struct SkyRise: ViewModifier {
     @Environment(\.settingsRisen) private var risen
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.settingsMotionEnabled) private var motion
     let index: Int
     let enabled: Bool
-    private static let count = 5
+    private static let count = 6
 
     func body(content: Content) -> some View {
         let lift: CGFloat = index < 0 ? 40 : 90 + CGFloat(index) * 30
-        let shown = risen || !enabled
+        let shown = risen || !enabled || !motion
         let delay = risen ? 0.12 + 0.06 * Double(index + 1) : 0.03 * Double(Self.count - index)
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown || reduceMotion ? 0 : lift)
-            .animation(.timingCurve(0.22, 0.9, 0.24, 1, duration: 0.62).delay(delay), value: risen)
+            .offset(y: shown ? 0 : lift)
+            .animation(motion ? .timingCurve(0.22, 0.9, 0.24, 1, duration: 0.55).delay(delay) : nil, value: risen)
     }
 }
 
