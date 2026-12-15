@@ -121,7 +121,7 @@ final class PageShots {
     func prefetch(_ pages: [URL]) {
         guard isEnabled else { return }
         let wanted = pages.compactMap { page -> (String, URL)? in
-            guard let name = files[Self.key(for: page)], cache.object(forKey: name as NSString) == nil else { return nil }
+            guard let name = files[Self.key(for: page)], self.cache.object(forKey: name as NSString) == nil else { return nil }
             return (name, folder.appendingPathComponent(name))
         }
         guard !wanted.isEmpty else { return }
