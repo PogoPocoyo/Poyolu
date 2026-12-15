@@ -67,36 +67,62 @@ final class PageTranslation {
         }
         guard isActive() else { cancel(request, on: tab); return nil }
         do {
-            let payload = try await Self.run(PageTranslationScripts.collect, request: request, on: tab.webView) as? [String: Any]
+            let started = try await Self.run(PageTranslationScripts.collect, request: request, on: tab.webView) as? Bool
             guard isActive() else { cancel(request, on: tab); return nil }
-            guard let payload else { throw Failure.unavailable }
-            if payload["tooLarge"] as? Bool == true { throw Failure.tooLarge }
-            guard let segments = payload["segments"] as? [String], !segments.isEmpty else { throw Failure.noText }
-            // Apple determines the source language using the whole batch and
-            // manages on-device language downloads. The original stays in WebKit
-            // until a replacement is successfully applied.
-            let requests = segments.enumerated().map {
-                TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
-            }
-            let responses = try await session.translations(from: requests)
-            guard isActive() else { cancel(request, on: tab); return nil }
-            var translated: [String?] = Array(repeating: nil, count: segments.count)
-            for response in responses {
-                guard let key = response.clientIdentifier, let i = Int(key), translated.indices.contains(i),
-                      translated[i] == nil, !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw Failure.unavailable
+            guard started == true else { throw Failure.noText }
+            var totalWritten = 0, totalSkipped = 0
+            repeat {
+                let payload = try await Self.run(PageTranslationScripts.next, request: request, on: tab.webView) as? [String: Any]
+                guard isActive() else { cancel(request, on: tab); return nil }
+                guard let payload, let segments = payload["segments"] as? [String],
+                      let done = payload["done"] as? Bool else { throw Failure.pageChanged }
+                if !segments.isEmpty {
+                    var replacements: [String] = []
+                    var start = 0
+                    // Keep each Apple request bounded even if a single DOM text
+                    // node contains a very long article.
+                    while start < segments.count {
+                        var end = start, units = 0
+                        while end < segments.count && end - start < 60 && units + segments[end].utf16.count <= 12000 {
+                            units += segments[end].utf16.count
+                            end += 1
+                        }
+                        guard end > start else { throw Failure.unavailable }
+                        let requests = segments[start..<end].enumerated().map {
+                            TranslationSession.Request(sourceText: $0.element, clientIdentifier: String($0.offset))
+                        }
+                        let responses = try await session.translations(from: requests)
+                        guard isActive() else { cancel(request, on: tab); return nil }
+                        var ordered: [String?] = Array(repeating: nil, count: requests.count)
+                        for response in responses {
+                            guard let identifier = response.clientIdentifier, let index = Int(identifier),
+                                  ordered.indices.contains(index), ordered[index] == nil,
+                                  !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                throw Failure.unavailable
+                            }
+                            ordered[index] = response.targetText
+                        }
+                        let batch = ordered.compactMap { $0 }
+                        guard batch.count == requests.count else { throw Failure.unavailable }
+                        replacements.append(contentsOf: batch)
+                        start = end
+                    }
+                    let result = try await Self.run(PageTranslationScripts.apply, request: request, on: tab.webView,
+                                                    extra: ["replacements": replacements]) as? [String: Int]
+                    guard isActive() else { cancel(request, on: tab); return nil }
+                    guard let written = result?["written"], let skipped = result?["skipped"] else { throw Failure.pageChanged }
+                    totalWritten += written
+                    totalSkipped += skipped
                 }
-                translated[i] = response.targetText
-            }
-            let replacements = translated.compactMap { $0 }
-            guard replacements.count == segments.count else { throw Failure.unavailable }
-            let count = try await Self.run(PageTranslationScripts.apply, request: request,
-                                           on: tab.webView, extra: ["replacements": replacements]) as? Int ?? 0
+                if done { break }
+            } while isActive()
             guard isActive() else { cancel(request, on: tab); return nil }
-            guard count > 0 else { throw Failure.pageChanged }
+            guard totalWritten > 0 else {
+                throw totalSkipped > 0 ? Failure.pageChanged : Failure.noText
+            }
             applied = request
             pending = nil
-            return count < segments.count ? "Page translated. Some text changed while translating." : "Page translated"
+            return totalSkipped > 0 ? "Page translated. Some text changed while translating." : "Page translated"
         } catch {
             let active = isActive()
             cancel(request, on: tab)
@@ -118,11 +144,10 @@ final class PageTranslation {
     }
 
     private enum Failure: Error {
-        case noText, tooLarge, unavailable, pageChanged
+        case noText, unavailable, pageChanged
         var message: String {
             switch self {
             case .noText: return "There’s no translatable text on this page."
-            case .tooLarge: return "This page is too large to translate in place. Try Reader instead."
             case .unavailable: return "Couldn’t translate this page."
             case .pageChanged: return "The page changed. Try translating it again."
             }

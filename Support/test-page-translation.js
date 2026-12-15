@@ -22,28 +22,62 @@ const sources = ${JSON.stringify(scripts)};
 const run = (name, token, replacements) => new Function('token', 'replacements', sources[name])(token, replacements);
 const check = (condition, message) => { if (!condition) throw Error(message); };
 try {
-  const snapshot = run('collect', 'accepted');
+  check(run('collect', 'accepted'), 'initialize translation');
+  const snapshot = run('next', 'accepted');
   check(JSON.stringify(snapshot.segments) === JSON.stringify(
     ['Hola Mundo', 'Texto anterior', 'Buenas tardes', 'Texto inferior']),
     'collect visible text, including below viewport, but not forms or excluded nodes');
   document.getElementById('updated').textContent = 'App updated';
   const replacements = ['<b>Hi</b>', 'Changed', 'Good afternoon', 'Lower text'];
-  check(run('apply', 'old-token', replacements) === 0, 'reject stale request token');
+  check(run('apply', 'old-token', replacements) === null, 'reject stale request token');
   location.hash = 'new';
-  check(run('apply', 'accepted', replacements) === 0, 'reject stale location');
+  check(run('apply', 'accepted', replacements) === null, 'reject stale location');
   history.replaceState(null, '', location.href.split('#')[0]);
-  check(run('apply', 'accepted', replacements) === 3, 'skip stale text nodes and translate valid ones');
+  check(run('apply', 'accepted', replacements)?.written === 3, 'skip stale text nodes and translate valid ones');
   check(document.querySelector('h1').textContent === ' <b>Hi</b> ' && !document.querySelector('h1 b'), 'keep whitespace and do not parse markup');
   check(document.querySelector('input').value === 'credential', 'do not change credentials');
   check(document.querySelector('#updated').textContent === 'App updated', 'leave changed text alone');
   check(run('restore', 'accepted') && document.querySelector('h1').textContent === ' Hola Mundo ', 'restore unchanged original text');
   check(run('restore', 'accepted') === false, 'clear restored state');
-  const cached = run('collect', 'cached');
+  run('collect', 'cached');
+  const cached = run('next', 'cached');
   run('apply', 'cached', cached.segments.map(() => 'Test'));
   window.dispatchEvent(new Event('pagehide'));
   check(document.querySelector('h1').textContent === ' Hola Mundo ' && !globalThis.poyoluTranslation, 'restore before back-forward cache');
-  document.getElementById('large').textContent = 'a'.repeat(5001);
-  check(run('collect', 'over-cap').tooLarge, 'reject pages over size cap');
+  const large = document.getElementById('large');
+  const hidden = document.createElement('div');
+  hidden.hidden = true;
+  const excluded = document.createDocumentFragment();
+  for (let i = 0; i < 30001; i++) {
+    const item = document.createElement('span');
+    item.textContent = 'Oculto';
+    excluded.append(item);
+  }
+  hidden.append(excluded);
+  large.before(hidden);
+  const copy = 'Mostly Spanish phrase 😀 '.repeat(450);
+  large.append(document.createTextNode(copy));
+  const row = 'Texto largo de ejemplo '.repeat(6);
+  for (let i = 0; i < 1250; i++) {
+    const p = document.createElement('p');
+    p.textContent = row;
+    large.append(p);
+  }
+  run('collect', 'over-cap');
+  let done, batches = 0, written = 0;
+  do {
+    const batch = run('next', 'over-cap');
+    check(batch && batch.segments.every(part => part.length <= 1800 && !/[\\uD800-\\uDBFF]$/.test(part)), 'segments are bounded and keep surrogate pairs');
+    if (batch.segments.length) {
+      written += run('apply', 'over-cap', batch.segments.map(part => part.toUpperCase())).written;
+      batches++;
+    }
+    done = batch.done;
+  } while (!done && batches < 100);
+  check(done && batches > 20 && written >= 1251, 'translate well beyond all old text-size limits');
+  check(large.firstChild.textContent === copy.toUpperCase() && large.lastChild.textContent === row.toUpperCase(), 'translate both long individual nodes and the last part of the page');
+  location.hash = 'cancel';
+  check(run('restore', 'over-cap') && large.firstChild.textContent === copy && large.lastChild.textContent === row, 'restore every batch on cancellation even after same-document URL change');
   document.getElementById('result').textContent = 'PASS: Page translation checks';
 } catch (error) {
   document.getElementById('result').textContent = 'FAIL: ' + error;
