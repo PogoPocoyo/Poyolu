@@ -120,6 +120,9 @@ final class BrowserModel {
     var toast: String?
     /// Private tabs are hidden until Face ID / passcode succeeds.
     private(set) var isPrivateLocked = false
+    private(set) var privateUnlockError: String?
+    @ObservationIgnored private var privateUnlockInProgress = false
+    @ObservationIgnored private var privateLockEpoch: UInt64 = 0
     /// Incremented to ask the address bar to take focus (e.g. for a new tab).
     private(set) var addressFocusRequest = 0
     /// Incremented when a tab's web view is replaced, so views refresh.
@@ -135,9 +138,9 @@ final class BrowserModel {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
-    /// Visits recorded before the saved history finished loading.
+    /// Operations queued while the saved history is loading.
     @ObservationIgnored private var historyLoaded = false
-    @ObservationIgnored private var visitsBeforeHistoryLoaded: [HistoryEntry] = []
+    @ObservationIgnored private var pendingHistoryMutations: [History.Mutation] = []
     /// Resources seen while the tracker matcher was still being built.
     @ObservationIgnored private var pendingResourceCounts: [(WeakWebTab, [(URL, FilterResourceType)], URL)] = []
     @ObservationIgnored private var matcherScheduled: Task<Void, Never>?
@@ -196,14 +199,18 @@ final class BrowserModel {
     /// visits made meanwhile.
     private func loadHistory() async {
         let store = stateStore
-        let saved = await Task.detached(priority: .userInitiated) {
-            store.load([HistoryEntry].self, from: "history.json") ?? []
-        }.value
+        let saved: [HistoryEntry] = await withCheckedContinuation { continuation in
+            Self.historyQueue.async {
+                continuation.resume(returning: store.load([HistoryEntry].self, from: "history.json") ?? [])
+            }
+        }
         var loaded = History(entries: saved)
-        loaded.merge(newer: visitsBeforeHistoryLoaded)
-        visitsBeforeHistoryLoaded = []
+        let queued = pendingHistoryMutations
+        pendingHistoryMutations.removeAll()
+        for mutation in queued { loaded.apply(mutation) }
         history = loaded
         historyLoaded = true
+        if !queued.isEmpty { saveHistoryNow() }
     }
 
     nonisolated static func defaultStateStore() -> StateStore {
@@ -1015,7 +1022,14 @@ final class BrowserModel {
     /// stream is saved at its highest quality; otherwise the tallest file.
     func downloadVideo() {
         guard let webTab = selectedWebTab, let pageURL = webTab.url else { return }
+        let revision = webTab.readerNavigationRevision
+        let lockEpoch = privateLockEpoch
         Task {
+            func isCurrent() -> Bool {
+                selectedWebTab === webTab && webTab.url == pageURL && webTab.readerNavigationRevision == revision
+                    && (webTab.mode == .normal || (!isPrivateLocked && privateLockEpoch == lockEpoch))
+            }
+            guard isCurrent() else { return }
             guard let json = try? await webTab.webView.evaluateJavaScript(PageTools.videoSources) as? String,
                   let data = json.data(using: .utf8),
                   let found = try? JSONDecoder().decode(FoundVideos.self, from: data) else {
@@ -1027,20 +1041,25 @@ final class BrowserModel {
                 return VideoSources.Candidate(url: url, kind: kind,
                                               height: VideoSources.height(in: item.l) ?? VideoSources.height(in: url.lastPathComponent))
             }
+            guard isCurrent() else { return }
             let title = found.title.isEmpty ? (pageURL.host ?? "Video") : found.title
-            let store = webTab.webView.configuration.websiteDataStore.httpCookieStore
-            let agent = (try? await webTab.webView.evaluateJavaScript("navigator.userAgent") as? String) ?? nil
-            var headers = ["Referer": pageURL.absoluteString]
-            if let agent { headers["User-Agent"] = agent }
+            guard !candidates.isEmpty else {
+                showToast(found.blob > 0 ? "This site streams its video in a way Poyolu can't save"
+                                         : "No video found on this page")
+                return
+            }
+            guard await webTab.approveDownload(named: DownloadNamingForVideo.base(title)), isCurrent() else { return }
 
-            // Streams first: find the master playlist (it lists every quality).
+            // A native stream probe must never copy the browser's cookie jar,
+            // auth headers or referrer. Direct files below stay inside WebKit.
             let streams = candidates.filter { $0.kind == .stream }
             if !streams.isEmpty {
                 var chosen: (url: URL, bitrate: Int)?
                 var locked = false
                 for stream in streams.prefix(6) {
-                    let cookies = await Self.cookies(in: store, for: stream.url)
-                    guard let text = await Self.fetchText(stream.url, cookies: cookies, headers: headers) else { continue }
+                    let text = await Self.fetchPublicPlaylist(stream.url)
+                    guard isCurrent() else { return }
+                    guard let text else { continue }
                     if HLSPlaylist.isProtected(text) { locked = true; continue }
                     if HLSPlaylist.isMaster(text) {
                         let best = HLSPlaylist.best(HLSPlaylist.variants(in: text, base: stream.url))
@@ -1050,9 +1069,7 @@ final class BrowserModel {
                     if chosen == nil { chosen = (stream.url, 0) }
                 }
                 if let chosen {
-                    let cookies = await Self.cookies(in: store, for: chosen.url)
-                    downloads.startStream(chosen.url, bitrate: chosen.bitrate, title: title, cookies: cookies,
-                                          headers: headers, mode: webTab.mode)
+                    downloads.startStream(chosen.url, bitrate: chosen.bitrate, title: title, mode: webTab.mode)
                     showToast("Downloading video in the best quality…")
                     return
                 }
@@ -1062,13 +1079,10 @@ final class BrowserModel {
                 }
             }
             guard let file = VideoSources.best(candidates.filter { $0.kind == .file }) else {
-                showToast(found.blob > 0 ? "This site streams its video in a way Poyolu can't save"
-                                         : "No video found on this page")
+                showToast("Only public HTTPS video streams can be saved")
                 return
             }
-            var request = URLRequest(url: file.url)
-            request.setValue(pageURL.absoluteString, forHTTPHeaderField: "Referer")
-            webTab.webView.startDownload(using: request) { [weak self] download in
+            webTab.webView.startDownload(using: URLRequest(url: file.url)) { [weak self] download in
                 guard let self else { return }
                 self.downloads.start(download, mode: webTab.mode)
                 self.showToast("Downloading video…")
@@ -1083,22 +1097,39 @@ final class BrowserModel {
         let title: String
     }
 
-    private static func cookies(in store: WKHTTPCookieStore, for url: URL) async -> [HTTPCookie] {
-        guard let host = url.host?.lowercased() else { return [] }
-        let all = await store.allCookies()
-        return all.filter { cookie in
-            let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            return host == domain || host.hasSuffix("." + domain)
-        }
+    private static func fetchPublicPlaylist(_ url: URL) async -> String? {
+        guard url.scheme?.lowercased() == "https", url.host != nil,
+              url.user == nil, url.password == nil else { return nil }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForResource = 20
+        let session = URLSession(configuration: configuration, delegate: NoPlaylistRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let limit = 4_000_000
+        let request = URLRequest(url: url, timeoutInterval: 15)
+        guard let (bytes, response) = try? await session.bytes(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.expectedContentLength <= Int64(limit) else { return nil }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                guard data.count < limit else { return nil }
+                data.append(byte)
+            }
+        } catch { return nil }
+        guard let text = String(data: data, encoding: .utf8), text.hasPrefix("#EXTM3U") else { return nil }
+        return text
     }
 
-    private static func fetchText(_ url: URL, cookies: [HTTPCookie], headers: [String: String]) async -> String? {
-        var request = URLRequest(url: url, timeoutInterval: 15)
-        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
-        for (field, value) in HTTPCookie.requestHeaderFields(with: cookies) { request.setValue(value, forHTTPHeaderField: field) }
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode ?? 200 < 400, data.count < 4_000_000 else { return nil }
-        return String(data: data, encoding: .utf8)
+    /// Keep the native probe on the HTTPS URL discovered in the page.
+    private final class NoPlaylistRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     func copySelectedLink() {
@@ -1139,37 +1170,34 @@ final class BrowserModel {
 
     // MARK: - History
 
+    private func mutateHistory(_ mutation: History.Mutation, saveImmediately: Bool = false) {
+        if !historyLoaded { pendingHistoryMutations.append(mutation) }
+        history.apply(mutation)
+        guard historyLoaded else { return }
+        if saveImmediately { saveHistoryNow() } else { scheduleHistorySave() }
+    }
+
     private func recordHistory(_ webTab: WebTab) {
-        guard webTab.mode == .normal, webTab.tabID != nil, let url = webTab.url else { return }
-        guard historyLoaded else {
-            if AddressResolver.isStorableWebURL(url) {
-                visitsBeforeHistoryLoaded.append(HistoryEntry(url: url, title: webTab.title, visitedAt: Date()))
-            }
-            return
-        }
-        history.recordVisit(url: url, title: webTab.title, mode: .normal, at: Date())
-        scheduleHistorySave()
+        guard webTab.mode == .normal, webTab.tabID != nil, let url = webTab.url,
+              AddressResolver.isStorableWebURL(url) else { return }
+        mutateHistory(.visit(url, webTab.title, Date()))
     }
 
     func removeHistoryEntry(_ id: UUID) {
-        history.remove(id)
-        scheduleHistorySave()
+        mutateHistory(.remove(id), saveImmediately: true)
     }
 
     func clearHistory(since date: Date?) {
-        if let date { history.clear(since: date) } else { history.clearAll() }
-        scheduleHistorySave()
-        // Pages' saved snapshots go with the history that led to them.
+        mutateHistory(.clear(date), saveImmediately: true)
         PageShots.shared.removeAll()
     }
 
     /// Forget This Site: removes its history (subdomains included), its
     /// per-site settings and its cookies and website data in normal browsing.
     func forgetSite(_ site: String) async {
-        history.forgetSite(site)
+        mutateHistory(.forgetSite(site), saveImmediately: true)
         sitePreferences.forgetSite(site)
         try? stateStore.save(sitePreferences, to: "site-preferences.json")
-        scheduleHistorySave()
         let store = WKWebsiteDataStore.default()
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: types)
@@ -1192,6 +1220,9 @@ final class BrowserModel {
         }
     }
 
+    /// Loads and writes history off the main thread, in submission order.
+    nonisolated private static let historyQueue = DispatchQueue(label: "Poyolu.history", qos: .utility)
+
     /// Encodes and writes history off the main thread (it can be 10,000
     /// entries, tens of milliseconds to encode).
     private func saveHistoryNow() {
@@ -1200,7 +1231,7 @@ final class BrowserModel {
         guard historyLoaded else { return }
         let entries = history.entries
         let store = stateStore
-        Task.detached(priority: .utility) {
+        Self.historyQueue.async {
             try? store.save(entries, to: "history.json")
         }
     }
@@ -1308,21 +1339,37 @@ final class BrowserModel {
         // Don't lose the last second of history if iOS ends Poyolu in the background.
         if historySaveTask != nil { saveHistoryNow() }
         if settings.lockPrivateTabs, !tabs.tabs(in: .private).isEmpty {
+            privateLockEpoch &+= 1
             isPrivateLocked = true
+            privateUnlockError = nil
         }
+        if let pending = pendingPrivateDownload { resolvePrivateDownload(pending.id, allowed: false) }
     }
 
     func unlockPrivateTabs() async {
+        guard isPrivateLocked, !privateUnlockInProgress else { return }
+        privateUnlockInProgress = true
+        privateUnlockError = nil
+        defer { privateUnlockInProgress = false }
+        let epoch = privateLockEpoch
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            // No passcode set: nothing to authenticate against.
-            isPrivateLocked = false
+            privateUnlockError = (error as? LAError)?.code == .passcodeNotSet
+                ? "Set a device passcode to unlock Private tabs."
+                : "Device authentication is unavailable. Try again."
             return
         }
-        if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock your Private tabs")) == true {
-            isPrivateLocked = false
+        do {
+            let authenticated = try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                                                                 localizedReason: "Unlock your Private tabs")
+            if authenticated && epoch == privateLockEpoch { isPrivateLocked = false }
+        } catch {
+            guard epoch == privateLockEpoch else { return }
+            if (error as? LAError)?.code != .userCancel {
+                privateUnlockError = "Private tabs are still locked. Try again."
+            }
         }
     }
 
@@ -1431,7 +1478,7 @@ extension BrowserModel: WebTabHost {
         if webTab.mode == .normal { markUsed(id) }
         tabs.update(id, url: webTab.url, title: webTab.title)
         if webTab.mode == .normal {
-            if let url = webTab.url { history.updateTitle(webTab.title, for: url, mode: .normal) }
+            if let url = webTab.url { mutateHistory(.title(webTab.title, url)) }
             scheduleSave()
         }
     }
@@ -1530,7 +1577,14 @@ extension BrowserModel: WebTabHost {
         if webTab.mode == .normal { showToast("Downloading…") }
     }
 
+    func resolvePrivateDownload(_ id: UUID, allowed: Bool) {
+        guard let pending = pendingPrivateDownload, pending.id == id else { return }
+        pendingPrivateDownload = nil
+        pending.decide(allowed)
+    }
+
     func webTabConfirmPrivateDownload(_ webTab: WebTab, filename: String) async -> Bool {
+        guard !isPrivateLocked else { return false }
         // Only one question at a time: an earlier one still waiting is
         // answered "no", so its download (and its continuation) never hangs.
         pendingPrivateDownload?.decide(false)

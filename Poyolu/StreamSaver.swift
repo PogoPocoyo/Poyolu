@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import PoyoluCore
 
 /// Saves an HLS stream (the kind most video sites play) as one video file:
 /// iOS downloads it at the quality asked for, with its sound, and it's then
@@ -22,13 +23,14 @@ final class StreamSaver: NSObject, AVAssetDownloadDelegate {
 
     private lazy var session: AVAssetDownloadURLSession = {
         let configuration = URLSessionConfiguration.background(withIdentifier: "com.pogopocoyo.Poyolu.streams")
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
         return AVAssetDownloadURLSession(configuration: configuration, assetDownloadDelegate: self, delegateQueue: .main)
     }()
 
-    func start(url: URL, bitrate: Int, title: String, cookies: [HTTPCookie], headers: [String: String], id: UUID) {
-        var options: [String: Any] = [AVURLAssetHTTPCookiesKey: cookies]
-        if !headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = headers }
-        let asset = AVURLAsset(url: url, options: options)
+    func start(url: URL, bitrate: Int, title: String, id: UUID) {
+        let asset = AVURLAsset(url: url)
         let taskOptions: [String: Any]? = bitrate > 0 ? [AVAssetDownloadTaskMinimumRequiredMediaBitrateKey: bitrate] : nil
         guard let task = session.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil,
                                                        options: taskOptions) else {
@@ -109,6 +111,6 @@ enum DownloadNamingForVideo {
         let cleaned = title.components(separatedBy: bad).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let short = String(cleaned.prefix(80)).trimmingCharacters(in: .whitespaces)
-        return short.isEmpty ? "Video" : short
+        return DownloadNaming.sanitize(short.isEmpty ? "Video" : short, fallbackURL: nil)
     }
 }

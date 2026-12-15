@@ -185,6 +185,9 @@ struct PrivateLockView: View {
                 .buttonStyle(SinkButtonStyle())
                 .spotGlass(Capsule())
                 .padding(.top, 10)
+                if let error = model.privateUnlockError {
+                    Text(error).font(.footnote).foregroundStyle(.white.opacity(0.75))
+                }
                 Button("Switch to Normal Tabs") {
                     if let normal = model.tabs.tabs(in: .normal).last {
                         model.select(normal.id)

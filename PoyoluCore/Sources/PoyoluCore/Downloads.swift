@@ -78,14 +78,27 @@ public enum DownloadNaming {
         }
         let forbidden = CharacterSet(charactersIn: "/\\:?%*|\"<>\u{0}").union(.controlCharacters)
         name = String(name.unicodeScalars.map { forbidden.contains($0) ? "_" : Character($0) })
-        while name.hasPrefix(".") { name.removeFirst() }
+        name = String(name.drop(while: { $0 == "." }))
         if name.isEmpty { name = "download" }
-        if name.count > 200 {
-            let ext = (name as NSString).pathExtension
-            let base = String((name as NSString).deletingPathExtension.prefix(190))
-            name = ext.isEmpty ? base : "\(base).\(ext)"
+        guard name.utf8.count > 220 else { return name }
+        let ext = prefix((name as NSString).pathExtension, withinUTF8Bytes: 32)
+        let suffix = ext.isEmpty ? "" : "." + ext
+        let base = prefix((name as NSString).deletingPathExtension, withinUTF8Bytes: 220 - suffix.utf8.count)
+        // Leave bytes for the duplicate-name suffix, without splitting a character.
+        return (base.isEmpty ? "download" : base) + suffix
+    }
+
+    private static func prefix(_ text: String, withinUTF8Bytes limit: Int) -> String {
+        var count = 0
+        var end = text.startIndex
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let size = text[end..<next].utf8.count
+            guard count + size <= limit else { break }
+            count += size
+            end = next
         }
-        return name
+        return String(text[..<end])
     }
 
     /// `name`, or "name (2).ext", "name (3).ext"... if taken.

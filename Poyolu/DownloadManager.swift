@@ -68,8 +68,7 @@ final class DownloadManager: NSObject {
 
     /// Saves a stream (HLS) as one video file at the bit rate given (the
     /// highest the stream offers).
-    func startStream(_ url: URL, bitrate: Int, title: String, cookies: [HTTPCookie], headers: [String: String],
-                     mode: BrowsingMode) {
+    func startStream(_ url: URL, bitrate: Int, title: String, mode: BrowsingMode) {
         let id = UUID()
         streamModes[id] = mode
         if mode == .normal {
@@ -78,7 +77,7 @@ final class DownloadManager: NSObject {
             activeProgress[id] = 0
             save()
         }
-        streams.start(url: url, bitrate: bitrate, title: title, cookies: cookies, headers: headers, id: id)
+        streams.start(url: url, bitrate: bitrate, title: title, id: id)
     }
 
     private func streamFinished(_ id: UUID, file: URL?) {

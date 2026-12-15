@@ -132,7 +132,7 @@ enum PageTools {
     static let hideMode = #"""
     (function() {
       if (window.__poyoluHide) { return; }
-      var box = null, button = null, chosen = null;
+      var box = null, button = null, chosen = null, nonce = null;
       var stable = function(name) { return /^[A-Za-z][\w-]{1,40}$/.test(name) && !/\d{3,}|[A-Z0-9]{6,}|^(css|sc|jsx|svelte|emotion)-/.test(name); };
       var unique = function(sel) { try { return document.querySelectorAll(sel).length === 1; } catch (e) { return false; } };
       var selectorFor = function(el) {
@@ -202,6 +202,7 @@ enum PageTools {
           if (button) { button.style.transform = 'translateX(-50%) scale(1)'; button.style.opacity = '1'; }
         });
         button.addEventListener('click', function(e) {
+          if (!e.isTrusted || !nonce || !chosen) { return; }
           e.preventDefault(); e.stopPropagation();
           var target = chosen;
           var r = target.getBoundingClientRect();
@@ -209,11 +210,12 @@ enum PageTools {
           target.setAttribute('data-poyolu-hiding', '1');
           clear();
           webkit.messageHandlers.poyoluHide.postMessage({
-            selector: selector, x: r.left, y: r.top, w: r.width, h: r.height, vw: innerWidth
+            nonce: nonce, selector: selector, x: r.left, y: r.top, w: r.width, h: r.height, vw: innerWidth
           });
         }, true);
       };
       var onTap = function(e) {
+        if (!e.isTrusted) { return; }
         if (button && (e.target === button)) { return; }
         e.preventDefault(); e.stopPropagation();
         var el = pick(e.target);
@@ -221,12 +223,14 @@ enum PageTools {
       };
       var block = function(e) { if (e.target !== button) { e.preventDefault(); e.stopPropagation(); } };
       window.__poyoluHide = {
-        start: function() {
+        start: function(token) {
+          nonce = token;
           document.addEventListener('click', onTap, true);
           ['mousedown', 'mouseup', 'pointerup', 'touchend', 'submit'].forEach(function(t) { document.addEventListener(t, block, true); });
           addEventListener('scroll', place, true);
         },
         stop: function() {
+          nonce = null;
           clear();
           document.removeEventListener('click', onTap, true);
           ['mousedown', 'mouseup', 'pointerup', 'touchend', 'submit'].forEach(function(t) { document.removeEventListener(t, block, true); });
@@ -267,7 +271,9 @@ enum PageTools {
     })();
     """#
 
-    static let hideStart = "window.__poyoluHide && window.__poyoluHide.start()"
+    static func hideStart(_ nonce: String) -> String {
+        "window.__poyoluHide && window.__poyoluHide.start(\(literal(nonce)))"
+    }
     static let hideStop = "window.__poyoluHide && window.__poyoluHide.stop()"
     static let hideCollapse = "window.__poyoluHide && window.__poyoluHide.collapse()"
 

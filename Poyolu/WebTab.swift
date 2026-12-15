@@ -101,6 +101,8 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var pageFinishedLoading = false
     @ObservationIgnored private var countedResources = Set<String>()
     private let messageProxy = ScriptMessageProxy()
+    private static let hideWorld = WKContentWorld.world(name: "PoyoluHideTools")
+    @ObservationIgnored private var hideNonce: UUID?
     @ObservationIgnored private var lastSnapshot: CFTimeInterval = 0
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var pageShotTask: Task<Void, Never>?
@@ -154,7 +156,7 @@ final class WebTab: NSObject, Identifiable {
         messageProxy.target = self
         configuration.userContentController.add(messageProxy, name: PageScripts.resourceMessage)
         configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
-        configuration.userContentController.add(messageProxy, name: PageTools.hideMessage)
+        configuration.userContentController.add(messageProxy, contentWorld: Self.hideWorld, name: PageTools.hideMessage)
         webView.allowsBackForwardNavigationGestures = true
         webView.isFindInteractionEnabled = true
         webView.navigationDelegate = self
@@ -460,9 +462,13 @@ final class WebTab: NSObject, Identifiable {
         observations.removeAll()
         snapshotTask?.cancel()
         pageShotTask?.cancel()
+        readerNavigationRevision &+= 1
+        hideNonce = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageTools.hideMessage,
+                                                                                 contentWorld: Self.hideWorld)
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.scrollView.delegate = nil
@@ -537,26 +543,37 @@ extension WebTab {
         guard on != isHidingItems else { return }
         isHidingItems = on
         if on {
-            webView.evaluateJavaScript(PageTools.hideMode + ";" + PageTools.hideStart)
+            let nonce = UUID()
+            hideNonce = nonce
+            runHideScript(PageTools.hideMode + ";" + PageTools.hideStart(nonce.uuidString))
         } else {
-            webView.evaluateJavaScript(PageTools.hideStop)
+            hideNonce = nil
+            runHideScript(PageTools.hideStop)
         }
+    }
+
+    private func runHideScript(_ script: String) {
+        webView.evaluateJavaScript(script, in: nil, in: Self.hideWorld, completionHandler: nil)
     }
 
     /// The page says the person tapped Hide: dissolve the item where it
     /// is, close up its space, and remember it for the site.
     fileprivate func hideItem(_ body: Any) {
-        guard let info = body as? [String: Any], let selector = info["selector"] as? String, !selector.isEmpty,
+        guard isHidingItems, let nonce = hideNonce, let revisionURL = url,
+              let info = body as? [String: Any], info["nonce"] as? String == nonce.uuidString,
+              let selector = info["selector"] as? String, !selector.isEmpty, selector.utf8.count <= 4096,
               let x = info["x"] as? Double, let y = info["y"] as? Double,
               let w = info["w"] as? Double, let h = info["h"] as? Double,
-              let vw = info["vw"] as? Double, vw > 0 else { return }
+              let vw = info["vw"] as? Double, vw >= 1,
+              [x, y, w, h, vw].allSatisfy({ $0.isFinite }) else { return }
+        let revision = readerNavigationRevision
         let scale = webView.bounds.width / vw
         let top = webView.scrollView.adjustedContentInset.top
         let rect = CGRect(x: x * scale, y: y * scale + top, width: w * scale, height: h * scale)
             .intersection(webView.bounds)
-        if let url { host?.webTab(self, hidItem: selector, on: url) }
+        host?.webTab(self, hidItem: selector, on: revisionURL)
         guard !rect.isNull, rect.width >= 2, rect.height >= 2 else {
-            webView.evaluateJavaScript(PageTools.hideCollapse)
+            runHideScript(PageTools.hideCollapse)
             return
         }
         let config = WKSnapshotConfiguration()
@@ -564,13 +581,13 @@ extension WebTab {
         config.afterScreenUpdates = false
         webView.takeSnapshot(with: config) { [weak self] image, _ in
             onMain {
-                guard let self else { return }
+                guard let self, self.hideNonce == nonce, self.readerNavigationRevision == revision else { return }
                 if let image {
                     let dissolve = DissolveView(image: image, frame: rect)
                     self.webView.addSubview(dissolve)
                     dissolve.play()
                 }
-                self.webView.evaluateJavaScript(PageTools.hideCollapse)
+                self.runHideScript(PageTools.hideCollapse)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
         }
@@ -684,7 +701,11 @@ extension WebTab: WKNavigationDelegate {
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
         let userTapped = navigationAction.navigationType == .linkActivated
 
-        if navigationAction.shouldPerformDownload { return (.download, preferences) }
+        if navigationAction.shouldPerformDownload {
+            let name = DownloadNaming.sanitize(nil, fallbackURL: destination)
+            let allowed = await approveDownload(named: name)
+            return (allowed ? .download : .cancel, preferences)
+        }
 
         switch LinkPolicy.externalLink(scheme: destination.scheme, isMainFrame: isMainFrame, userTapped: userTapped,
                                        setting: host?.externalAppSetting ?? .alwaysAsk) {
@@ -782,12 +803,17 @@ extension WebTab: WKNavigationDelegate {
     }
 
     private func downloadDecision(for response: URLResponse) async -> WKNavigationResponsePolicy {
-        if mode == .private {
-            let name = DownloadNaming.sanitize(response.suggestedFilename, fallbackURL: response.url)
-            let allowed = await host?.webTabConfirmPrivateDownload(self, filename: name) ?? false
-            return allowed ? .download : .cancel
-        }
-        return .download
+        let name = DownloadNaming.sanitize(response.suggestedFilename, fallbackURL: response.url)
+        let allowed = await approveDownload(named: name)
+        return allowed ? .download : .cancel
+    }
+
+    /// Authorize a specific download before anything is written to staging.
+    func approveDownload(named name: String) async -> Bool {
+        guard mode == .private else { return true }
+        let revision = readerNavigationRevision
+        let allowed = await host?.webTabConfirmPrivateDownload(self, filename: name) ?? false
+        return allowed && readerNavigationRevision == revision
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -800,13 +826,14 @@ extension WebTab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         readerNavigationRevision &+= 1
+        if isHidingItems { setHidingItems(false) }
         navigationStart = CACurrentMediaTime()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         readerNavigationRevision &+= 1
         pageFinishedLoading = false
-        if isHidingItems { isHidingItems = false }
+        if isHidingItems { setHidingItems(false) }
         countedResources.removeAll()
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0

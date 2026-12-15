@@ -3,6 +3,30 @@ import XCTest
 
 /// Behaviour of the indexed matcher and the early-exit history search.
 final class PerformanceTests: XCTestCase {
+    func testPendingHistoryEditsKeepDeletionsWhenReplayedAfterLoad() {
+        let example = URL(string: "https://example.test/article")!
+        let other = URL(string: "https://unrelated.test")!
+        let start = Date(timeIntervalSince1970: 1000)
+        let cut = start.addingTimeInterval(3)
+        let saved = [HistoryEntry(url: example, title: "Old", visitedAt: start),
+                     HistoryEntry(url: other, title: "Unrelated", visitedAt: start)]
+        var loaded = History(entries: saved)
+        let pending: [History.Mutation] = [
+            .visit(example, "Before clear", start.addingTimeInterval(1)),
+            .clear(nil),
+            .visit(other, "After clear", start.addingTimeInterval(2)),
+            .visit(example, "After clear", cut),
+            .clear(cut),
+            .title("Retitled", other),
+        ]
+        for mutation in pending { loaded.apply(mutation) }
+        XCTAssertEqual(loaded.entries.map(\.url), [other])
+        XCTAssertEqual(loaded.entries.map(\.title), ["Retitled"])
+        loaded.apply(.forgetSite("unrelated.test"))
+        XCTAssertTrue(loaded.entries.isEmpty)
+    }
+
+
     func testGenericFiltersAreFoundThroughTheirTextIndex() {
         let list = FilterParser.parse("""
         /banner-ads/*

@@ -97,19 +97,16 @@ struct BrowserView: View {
             "Download in Private Tab?",
             isPresented: Binding(get: { model.pendingPrivateDownload != nil },
                                  set: { if !$0, let pending = model.pendingPrivateDownload {
-                                     pending.decide(false)
-                                     model.pendingPrivateDownload = nil
+                                     model.resolvePrivateDownload(pending.id, allowed: false)
                                  } }),
             titleVisibility: .visible,
             presenting: model.pendingPrivateDownload
         ) { pending in
             Button("Download and Choose Where to Save") {
-                pending.decide(true)
-                model.pendingPrivateDownload = nil
+                model.resolvePrivateDownload(pending.id, allowed: true)
             }
             Button("Cancel", role: .cancel) {
-                pending.decide(false)
-                model.pendingPrivateDownload = nil
+                model.resolvePrivateDownload(pending.id, allowed: false)
             }
         } message: { pending in
             Text("\(pending.filename) will only be saved where you choose in Files. Poyolu won't list it in Downloads.")

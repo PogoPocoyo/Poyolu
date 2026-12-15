@@ -19,6 +19,27 @@ public struct HistoryEntry: Codable, Equatable, Identifiable, Sendable {
 public struct History: Equatable, Sendable {
     public static let defaultLimit = 10_000
 
+    /// Replay edits made while disk loading was suspended in the order they
+    /// were requested, including deletions rather than just new visits.
+    public enum Mutation: Sendable {
+        case visit(URL, String, Date)
+        case title(String, URL)
+        case remove(UUID)
+        case clear(Date?)
+        case forgetSite(String)
+    }
+
+    public mutating func apply(_ mutation: Mutation) {
+        switch mutation {
+        case let .visit(url, title, date): recordVisit(url: url, title: title, mode: .normal, at: date)
+        case let .title(title, url): updateTitle(title, for: url, mode: .normal)
+        case let .remove(id): remove(id)
+        case let .clear(since?): clear(since: since)
+        case .clear(nil): clearAll()
+        case let .forgetSite(site): forgetSite(site)
+        }
+    }
+
     public private(set) var entries: [HistoryEntry]
     public let limit: Int
 

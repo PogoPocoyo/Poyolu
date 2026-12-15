@@ -3,6 +3,28 @@ import XCTest
 @testable import PoyoluCore
 
 final class DownloadPlacementTests: XCTestCase {
+    func testLongUnicodeNamesAndExtensionsFitARealDestination() throws {
+        let sourceNames = [String(repeating: "📄", count: 64) + ".pdf",
+                           "report." + String(repeating: "x", count: 270)]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for input in sourceNames {
+            let safe = DownloadNaming.sanitize(input, fallbackURL: nil)
+            XCTAssertLessThanOrEqual(safe.utf8.count, 220)
+            let duplicate = DownloadNaming.unique(safe, existing: [safe])
+            XCTAssertNotEqual(safe, duplicate)
+            XCTAssertLessThanOrEqual(duplicate.utf8.count, 255)
+            for name in [safe, duplicate] {
+                let url = folder.appendingPathComponent(name)
+                try Data([0]).write(to: url)
+                XCTAssertEqual(try Data(contentsOf: url), Data([0]))
+            }
+        }
+        XCTAssertTrue(DownloadNaming.sanitize(sourceNames[0], fallbackURL: nil).hasSuffix(".pdf"))
+    }
+
+
     func testPreferredFolderDoesNotOverwriteAndLookupUsesFinalName() throws {
         try withFolders { staging, local, preferred in
             let conflict = preferred.appendingPathComponent("clip.mp4")
