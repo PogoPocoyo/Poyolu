@@ -20,6 +20,7 @@ final class BrowserModel {
     private(set) var settings: BrowserSettings
     private(set) var history: History
     private(set) var sitePreferences: SitePreferenceStore
+    private var privateDesktopLayouts: [String: DesktopLayout] = [:]
     private(set) var privateSignIns: PrivateSignInExceptions
     private(set) var profiles: SignInProfiles
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
@@ -667,6 +668,7 @@ final class BrowserModel {
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if closed?.mode == .normal { scheduleSiteCleanup() }
+        if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty { privateDesktopLayouts.removeAll() }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
         // tab of that space takes over, or a fresh one if it was the last.
@@ -696,6 +698,7 @@ final class BrowserModel {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
         let leavingPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
+        privateDesktopLayouts.removeAll()
         if leavingPrivate { spaces.resolveSelection(&tabs, returningFromPrivate: true) }
         materializeSelectedTab()
         webViewRevision += 1
@@ -1006,8 +1009,25 @@ final class BrowserModel {
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
     }
 
+    var selectedDesktopLayout: DesktopLayout {
+        desktopLayout(for: selectedTab?.url, mode: selectedMode)
+    }
+
     func toggleDesktopSite() {
-        updateSitePreference { $0.desktopSite = !($0.desktopSite ?? false) }
+        setDesktopLayout(selectedDesktopLayout.togglingDesktopRequest)
+    }
+
+    func toggleForceDesktopLayout() {
+        setDesktopLayout(selectedDesktopLayout.togglingForce)
+    }
+
+    private func setDesktopLayout(_ layout: DesktopLayout) {
+        guard canPinSelectedPage, let site = selectedSite else { return }
+        if selectedMode == .private {
+            privateDesktopLayouts[site] = layout
+        } else {
+            updateSitePreference { $0.desktopLayout = layout }
+        }
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: true)
     }
 
@@ -1566,6 +1586,13 @@ extension BrowserModel: WebTabHost {
 
     func sitePreferences(for url: URL?) -> SitePreferences {
         sitePreferences.preferences(for: url)
+    }
+
+    func desktopLayout(for url: URL?, mode: BrowsingMode) -> DesktopLayout {
+        if mode == .private, let site = SiteKey.site(for: url), let layout = privateDesktopLayouts[site] {
+            return layout
+        }
+        return sitePreferences.preferences(for: url).desktopLayout
     }
 
     func webTab(_ tab: WebTab, hidItem selector: String, on url: URL) {

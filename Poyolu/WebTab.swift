@@ -10,6 +10,7 @@ protocol WebTabHost: AnyObject {
     func contentRuleLists(for url: URL?) -> [WKContentRuleList]
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
+    func desktopLayout(for url: URL?, mode: BrowsingMode) -> DesktopLayout
     func scriptletSource(for url: URL?) -> String?
     /// For Private tabs: the persistent store a URL should use (a Stay Signed
     /// In exception), or nil for a throwaway in-memory store.
@@ -493,6 +494,11 @@ final class WebTab: NSObject, Identifiable {
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
+        if host?.desktopLayout(for: url, mode: mode) == .forced,
+           let url, let viewport = PageScripts.forceDesktopViewport(for: url) {
+            controller.addUserScript(WKUserScript(source: viewport, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true, in: Self.observationWorld))
+        }
         // Dark Page: on for this site, or for every site without a dark
         // look of its own (Settings), unless switched off for this site.
         if prefs.darkMode ?? (host?.darkPagesEverywhere ?? false) {
@@ -519,7 +525,7 @@ final class WebTab: NSObject, Identifiable {
     }
 
     private func applyContentMode(for url: URL?, to preferences: WKWebpagePreferences) {
-        let desktop = host?.sitePreferences(for: url).desktopSite ?? false
+        let desktop = (host?.desktopLayout(for: url, mode: mode) ?? .mobile) != .mobile
         let userAgent = DesktopSiteRequest.userAgent(for: url, enabled: desktop, systemVersion: ProcessInfo.processInfo.operatingSystemVersion)
         // Use WebKit's native layout mode, but also send an explicit desktop
         // UA: servers can choose mobile markup before any layout happens.

@@ -265,8 +265,14 @@ struct SpotPageMenu: View {
                 model.toggleDarkMode()
             }
             divider
-            toggleRow("Desktop Site", symbol: "desktopcomputer", on: model.selectedSitePreferences.desktopSite ?? false) {
+            toggleRow("Desktop Site", symbol: "desktopcomputer", on: model.selectedDesktopLayout != .mobile) {
                 model.toggleDesktopSite()
+            }
+            if model.canPinSelectedPage {
+                divider
+                toggleRow("Force Desktop Layout", symbol: "arrow.left.and.right", on: model.selectedDesktopLayout == .forced) {
+                    model.toggleForceDesktopLayout()
+                }
             }
             divider
             toggleRow("Bar Takes Site Color", symbol: "paintpalette", on: tint) {

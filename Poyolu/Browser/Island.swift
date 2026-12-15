@@ -131,7 +131,7 @@ extension BrowserModel {
     func isLit(_ kind: ToolbarItemKind) -> Bool {
         switch kind {
         case .bookmark: isSelectedPagePinned
-        case .desktop: selectedSitePreferences.desktopSite ?? false
+        case .desktop: selectedDesktopLayout != .mobile
         default: false
         }
     }

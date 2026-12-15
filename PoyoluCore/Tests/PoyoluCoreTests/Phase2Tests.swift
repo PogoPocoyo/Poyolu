@@ -389,3 +389,26 @@ final class DesktopSiteRequestTests: XCTestCase {
         }
     }
 }
+
+final class ForcedDesktopLayoutTests: XCTestCase {
+    func testModesAndBackwardCompatiblePersistence() throws {
+        let legacy = try JSONDecoder().decode(SitePreferences.self, from: Data(#"{"desktopSite":true}"#.utf8))
+        XCTAssertEqual(legacy.desktopLayout, .requested)
+        XCTAssertEqual(SitePreferences().desktopLayout, .mobile)
+        var store = SitePreferenceStore()
+        let site = URL(string: "https://m.example.com")!
+        let sibling = URL(string: "https://www.example.com/story")!
+        let unrelated = URL(string: "https://other.example.org")!
+        store.update(for: site) { $0.desktopLayout = $0.desktopLayout.togglingForce }
+        let saved = try JSONEncoder().encode(store)
+        store = try JSONDecoder().decode(SitePreferenceStore.self, from: saved)
+        XCTAssertEqual(store.preferences(for: sibling).desktopLayout, .forced)
+        XCTAssertTrue(store.desktopSite(for: site))
+        XCTAssertEqual(store.preferences(for: unrelated).desktopLayout, .mobile)
+        store.update(for: sibling) { $0.desktopLayout = $0.desktopLayout.togglingForce }
+        XCTAssertEqual(store.preferences(for: site).desktopLayout, .requested)
+        store.update(for: sibling) { $0.desktopLayout = .forced }
+        store.update(for: sibling) { $0.desktopLayout = $0.desktopLayout.togglingDesktopRequest }
+        XCTAssertTrue(store.sites.isEmpty)
+    }
+}

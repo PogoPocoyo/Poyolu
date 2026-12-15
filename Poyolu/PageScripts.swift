@@ -24,6 +24,58 @@ enum DarkShade: String, CaseIterable, Identifiable {
 }
 
 enum PageScripts {
+    /// Give responsive pages a desktop-width layout viewport. The hostname
+    /// guard keeps a redirect from applying the previous site's override.
+    static func forceDesktopViewport(for url: URL) -> String? {
+        guard AddressResolver.isStorableWebURL(url), let host = url.host,
+              let data = try? JSONEncoder().encode(SiteKey.normalizedHost(host)),
+              let escapedHost = String(data: data, encoding: .utf8) else { return nil }
+
+        return #"""
+        (() => {
+          if (!/^(http|https):$/.test(location.protocol) ||
+              location.hostname.toLowerCase().replace(/\.$/, '') !== \#(escapedHost)) return;
+          const content = 'width=1280';
+          const isViewport = element => element.localName === 'meta' &&
+            (element.getAttribute('name') || '').toLowerCase() === 'viewport';
+          let observer;
+          let corrections = 0;
+          function enforce(head) {
+            const viewports = Array.from(head.querySelectorAll('meta[name]')).filter(isViewport);
+            const mismatched = viewports.filter(tag => tag.getAttribute('content') !== content);
+            if (viewports.length && !mismatched.length) return;
+            // Don't fight an app that constantly replaces its viewport.
+            if (corrections++ >= 24) { observer.disconnect(); return; }
+            if (!viewports.length) {
+              const tag = document.createElement('meta');
+              tag.setAttribute('name', 'viewport');
+              tag.setAttribute('content', content);
+              head.prepend(tag);
+            } else {
+              mismatched.forEach(tag => tag.setAttribute('content', content));
+            }
+          }
+          function attach() {
+            if (!document.head) return;
+            bootstrap.disconnect();
+            const head = document.head;
+            observer = new MutationObserver(records => {
+              if (records.some(record => record.type === 'childList' || record.target.localName === 'meta')) {
+                enforce(head);
+              }
+            });
+            observer.observe(head, { childList: true, subtree: true, attributes: true,
+                                     attributeFilter: ['content', 'name'] });
+            enforce(head);
+          }
+          const bootstrap = new MutationObserver(attach);
+          bootstrap.observe(document, { childList: true, subtree: true });
+          attach();
+          document.addEventListener('DOMContentLoaded', () => bootstrap.disconnect(), { once: true });
+        })();
+        """#
+    }
+
     /// 1 when Dark Page's style is on the page now (auto mode may have
     /// taken it off a page that is dark already).
     static let darkModeActive = "document.getElementById('poyolu-dark-mode') ? 1 : 0"

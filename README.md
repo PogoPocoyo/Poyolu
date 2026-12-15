@@ -23,7 +23,7 @@ Zen and Z Browser are behaviour references only; no code or assets come from the
 - Backups: versioned JSON export/import through Files with a preview and confirmation. Invalid files change nothing. Backups never contain credentials, cookies, history, passwords or Private data.
 
 ### Phase 2: tools, privacy, blocking
-- ⋯ menu: Find in Page (`UIFindInteraction`), Reader (in-app extraction), translation from Reader (Apple's Translation framework, iOS 18), per-site website dark mode (injected CSS, so results vary by site), Request Desktop Site, per-site zoom (`pageZoom`), Copy Link, Share, Open in Another Browser.
+- ⋯ menu: Find in Page (`UIFindInteraction`), Reader (in-app extraction), translation from Reader (Apple's Translation framework, iOS 18), per-site website dark mode (injected CSS, so results vary by site), Request Desktop Site, optional Force Desktop Layout (wider viewport), per-site zoom (`pageZoom`), Copy Link, Share, Open in Another Browser.
 - Downloads panel (`WKDownload`), export to Files, optional default folder. In a Private tab a download is saved only where you choose, and never listed in Downloads.
 - History for normal tabs only, with search and Forget This Site (includes subdomains and deletes the site's website data).
 - Landscape/fullscreen on iPhone (bar tucks away while scrolling); iPad top bar, keyboard shortcuts and pointer support.

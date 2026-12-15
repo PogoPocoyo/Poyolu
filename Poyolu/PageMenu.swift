@@ -27,8 +27,11 @@ struct PageMenuContent: View {
                 Toggle(isOn: Binding(get: { prefs.darkMode ?? false }, set: { _ in model.toggleDarkMode() })) {
                     Label("Website Dark Mode", systemImage: "moon")
                 }
-                Toggle(isOn: Binding(get: { prefs.desktopSite ?? false }, set: { _ in model.toggleDesktopSite() })) {
+                Toggle(isOn: Binding(get: { model.selectedDesktopLayout != .mobile }, set: { _ in model.toggleDesktopSite() })) {
                     Label("Request Desktop Site", systemImage: "desktopcomputer")
+                }
+                Toggle(isOn: Binding(get: { model.selectedDesktopLayout == .forced }, set: { _ in model.toggleForceDesktopLayout() })) {
+                    Label("Force Desktop Layout", systemImage: "arrow.left.and.right")
                 }
             }
 

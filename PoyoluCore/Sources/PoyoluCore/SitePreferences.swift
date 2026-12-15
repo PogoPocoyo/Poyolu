@@ -1,9 +1,28 @@
 import Foundation
 
+public enum DesktopLayout: Equatable, Sendable {
+    case mobile, requested, forced
+
+    public var togglingDesktopRequest: Self { self == .mobile ? .requested : .mobile }
+    public var togglingForce: Self { self == .forced ? .requested : .forced }
+}
+
 /// Per-site choices. Nil means "use the default".
 public struct SitePreferences: Codable, Equatable, Sendable {
     public var darkMode: Bool?
     public var desktopSite: Bool?
+    public var forceDesktopLayout: Bool?
+
+    public var desktopLayout: DesktopLayout {
+        get {
+            if forceDesktopLayout == true { return .forced }
+            return desktopSite == true ? .requested : .mobile
+        }
+        set {
+            desktopSite = newValue == .mobile ? nil : true
+            forceDesktopLayout = newValue == .forced ? true : nil
+        }
+    }
     public var zoom: Double?
     public var blockingEnabled: Bool?
     /// False turns JavaScript off for the site.
@@ -14,9 +33,10 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     public var hiddenSelectors: [String]?
 
     public init(darkMode: Bool? = nil, desktopSite: Bool? = nil, zoom: Double? = nil, blockingEnabled: Bool? = nil,
-                javaScript: Bool? = nil, customCSS: String? = nil, hiddenSelectors: [String]? = nil) {
+                javaScript: Bool? = nil, customCSS: String? = nil, hiddenSelectors: [String]? = nil, forceDesktopLayout: Bool? = nil) {
         self.darkMode = darkMode
         self.desktopSite = desktopSite
+        self.forceDesktopLayout = forceDesktopLayout
         self.zoom = zoom
         self.blockingEnabled = blockingEnabled
         self.javaScript = javaScript
@@ -25,7 +45,7 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        darkMode == nil && desktopSite == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
+        darkMode == nil && desktopSite == nil && forceDesktopLayout == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
             && customCSS == nil && hiddenSelectors == nil
     }
 }
@@ -46,7 +66,7 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
     }
 
     public func darkMode(for url: URL?) -> Bool { preferences(for: url).darkMode ?? false }
-    public func desktopSite(for url: URL?) -> Bool { preferences(for: url).desktopSite ?? false }
+    public func desktopSite(for url: URL?) -> Bool { preferences(for: url).desktopLayout != .mobile }
     public func zoom(for url: URL?) -> Double { preferences(for: url).zoom ?? 1.0 }
     public func blockingEnabled(for url: URL?) -> Bool { preferences(for: url).blockingEnabled ?? true }
     public func javaScriptEnabled(for url: URL?) -> Bool { preferences(for: url).javaScript ?? true }
@@ -67,6 +87,7 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
         if let css = prefs.customCSS, css.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prefs.customCSS = nil }
         if prefs.hiddenSelectors?.isEmpty == true { prefs.hiddenSelectors = nil }
         if prefs.desktopSite == false { prefs.desktopSite = nil }
+        if prefs.forceDesktopLayout == false { prefs.forceDesktopLayout = nil }
         if prefs.blockingEnabled == true { prefs.blockingEnabled = nil }
         if prefs.javaScript == true { prefs.javaScript = nil }
         sites[site] = prefs.isEmpty ? nil : prefs
