@@ -116,10 +116,11 @@ public struct TabStore: Equatable, Sendable {
         guard selectedID == id else { return }
         selectedID = nil
 
-        let sameMode = tabs.enumerated().filter { $0.element.mode == closed.mode }
-        // Prefer the tab that slid into the closed tab's place, else the one before it.
-        if let next = sameMode.first(where: { $0.offset >= index }) ?? sameMode.last {
-            select(next.element.id)
+        // Find the first neighbour on the right, or the last on the left,
+        // without building a temporary array of every same-mode tab.
+        if let next = tabs[index...].first(where: { $0.mode == closed.mode })
+            ?? tabs[..<index].last(where: { $0.mode == closed.mode }) {
+            select(next.id)
         } else if let other = tabs.last {
             select(other.id)
         }
@@ -139,7 +140,31 @@ public struct TabStore: Equatable, Sendable {
 
     /// Closes every tab in `mode`, e.g. all Private tabs.
     public mutating func closeAll(in mode: BrowsingMode) {
-        for tab in tabs(in: mode) { close(tab.id) }
+        // For small lists, a second collection costs more than it saves.
+        guard tabs.count >= 256 else {
+            for tab in tabs(in: mode) { close(tab.id) }
+            return
+        }
+        guard tabs.contains(where: { $0.mode == mode }) else { return }
+        // IDs supplied by clients can repeat. Preserve the original first-ID
+        // semantics for those inputs rather than filtering the wrong records.
+        var ids = Set<UUID>(minimumCapacity: tabs.count)
+        guard tabs.allSatisfy({ ids.insert($0.id).inserted }) else {
+            for tab in tabs(in: mode) { close(tab.id) }
+            return
+        }
+
+        let removingSelection = selected?.mode == mode
+        // A bulk close ultimately selects the last surviving tab if the
+        // selected tab is removed. There is no need to select intermediate
+        // neighbours or shift the array once per removed tab.
+        tabs.removeAll { $0.mode == mode }
+        if mode == .normal { lastNormalSelectedID = nil }
+        if removingSelection {
+            let fallback = tabs.last
+            selectedID = fallback?.id
+            if fallback?.mode == .normal { lastNormalSelectedID = fallback?.id }
+        }
     }
 
     /// Replaces all normal tabs, keeping Private tabs as they are. Used when a

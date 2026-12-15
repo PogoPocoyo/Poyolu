@@ -64,4 +64,61 @@ final class PerformanceTests: XCTestCase {
         ])
         XCTAssertEqual(history.entries.map(\.url.host), ["b.test", "a.test"], "the stale duplicate of a.test is dropped")
     }
+
+    func testBulkCloseMatchesSequentialCloseForEverySelection() {
+        let ids = (0..<8).map { _ in UUID() }
+        for mask in 0..<(1 << ids.count) {
+            let head = ids.enumerated().map { index, id in
+                TabRecord(id: id, mode: mask & (1 << index) == 0 ? .normal : .private)
+            }
+            // Also include all-normal and all-private lists while exercising
+            // the large-list fast path.
+            let tabs = head + (0..<248).map { index in
+                TabRecord(mode: head[index % head.count].mode)
+            }
+            for id in [nil] + ids.map(Optional.some) {
+                for mode in BrowsingMode.allCases {
+                    var bulk = TabStore(tabs: tabs, selectedID: id)
+                    // Include a remembered normal selection when a private
+                    // tab is active or another normal tab is selected.
+                    if let id, let normal = tabs.first(where: { $0.mode == .normal }) {
+                        bulk.select(normal.id)
+                        bulk.select(id)
+                    }
+                    var sequential = bulk
+                    for tab in sequential.tabs(in: mode) { sequential.close(tab.id) }
+                    bulk.closeAll(in: mode)
+                    XCTAssertEqual(bulk, sequential, "mask: \(mask), selection: \(String(describing: id)), mode: \(mode)")
+                }
+            }
+        }
+    }
+
+    func testBulkClosePreservesFirstIDSemanticsForDuplicateIDs() {
+        let id = UUID()
+        let tabs = [TabRecord(id: id, mode: .normal),
+                    TabRecord(id: id, mode: .private),
+                    TabRecord(mode: .private)] + (0..<253).map { _ in TabRecord(mode: .normal) }
+        for mode in BrowsingMode.allCases {
+            var bulk = TabStore(tabs: tabs, selectedID: id)
+            var sequential = bulk
+            for tab in sequential.tabs(in: mode) { sequential.close(tab.id) }
+            bulk.closeAll(in: mode)
+            XCTAssertEqual(bulk, sequential)
+        }
+    }
+
+    func testCloseSelectsNearestNeighbourAcrossOtherModes() {
+        let first = TabRecord(mode: .normal), middle = TabRecord(mode: .normal)
+        let last = TabRecord(mode: .normal), other = TabRecord(mode: .private)
+        var tabs = TabStore(tabs: [first, other, middle, last], selectedID: middle.id)
+        tabs.close(middle.id)
+        XCTAssertEqual(tabs.selectedID, last.id)
+        tabs.close(last.id)
+        XCTAssertEqual(tabs.selectedID, first.id)
+        tabs.close(first.id)
+        XCTAssertEqual(tabs.selectedID, other.id)
+        tabs.close(other.id)
+        XCTAssertNil(tabs.selectedID)
+    }
 }
