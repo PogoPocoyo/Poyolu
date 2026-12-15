@@ -87,10 +87,26 @@ public enum FilterResourceType: String, Codable, CaseIterable, Sendable {
     case websocket
 }
 
-public struct NetworkFilter: Equatable, Sendable {
+public enum PageException: String, Codable, Sendable {
+    case document
+    case elementHiding
+    case genericHiding
+    case specificHiding
+}
+
+public enum FilterFrameContext: String, Codable, Sendable {
+    case topFrame = "top-frame"
+    case childFrame = "child-frame"
+}
+
+public struct NetworkFilter: Codable, Equatable, Sendable {
     public var raw: String
     /// WebKit-compatible regular expression for the URL.
     public var urlRegex: String
+    /// ABP's trailing ^ also matches the end of the URL. WebKit's restricted
+    /// regular expressions need a second rule rather than an alternation.
+    var endURLRegex: String?
+    public var urlRegexes: [String] { endURLRegex.map { [urlRegex, $0] } ?? [urlRegex] }
     public var isException: Bool
     /// nil = any party; true = third-party only; false = first-party only.
     public var thirdParty: Bool?
@@ -98,8 +114,14 @@ public struct NetworkFilter: Equatable, Sendable {
     public var resourceTypes: Set<FilterResourceType>
     public var includeDomains: [String]
     public var excludeDomains: [String]
-    /// "@@...$document" / "$elemhide": turns off all filtering on matching pages.
-    public var isPageAllowlist: Bool
+    /// Page-wide exceptions match the top URL, not every request or the entire host.
+    public var pageException: PageException?
+    public var isPageAllowlist: Bool { pageException == .document }
+    public var isImportant = false
+    public var isCaseSensitive = false
+    public var frameContext: FilterFrameContext?
+    /// Semantic key includes all supported options and can be cancelled by $badfilter.
+    var canonicalKey: String = ""
     /// Host from a "||host" anchor, used to index rules.
     public var anchorHost: String?
     /// A literal piece of the pattern every matching URL contains (lowercased).
@@ -128,13 +150,24 @@ public struct ParsedFilterList: Equatable, Sendable {
     public var scriptlets: [ScriptletFilter] = []
     /// Lines that are valid filters but use syntax Poyolu can't apply on iOS.
     public var unsupported = 0
+    var disabledNetworkKeys: Set<String> = []
 
     public init() {}
+
+    /// Resolve cancellations across all enabled subscriptions before handing rules to WebKit.
+    public var effectiveNetwork: [NetworkFilter] {
+        var seen = Set<String>()
+        return network.filter { rule in
+            rule.canonicalKey.isEmpty
+                || (!disabledNetworkKeys.contains(rule.canonicalKey) && seen.insert(rule.canonicalKey).inserted)
+        }
+    }
 
     public mutating func append(_ other: ParsedFilterList) {
         network += other.network
         cosmetic += other.cosmetic
         scriptlets += other.scriptlets
+        disabledNetworkKeys.formUnion(other.disabledNetworkKeys)
         unsupported += other.unsupported
     }
 }
@@ -150,8 +183,27 @@ public struct ParsedFilterList: Equatable, Sendable {
 public enum FilterParser {
     public static func parse(_ text: String) -> ParsedFilterList {
         var result = ParsedFilterList()
+        var conditions: [Bool?] = []
+        var active = true
         forEachLine(of: text) { rawLine in
-            let line = trimmedWhitespace(rawLine)
+            // Normalise the UTF-8 BOM sometimes used on the first list line.
+            let line = trimmedWhitespace(rawLine.hasPrefix("\u{FEFF}") ? String(rawLine.dropFirst()) : rawLine)
+            if line.hasPrefix("!#if ") {
+                conditions.append(condition(String(line.dropFirst(5))))
+                active = conditions.allSatisfy { $0 == true }
+                return
+            }
+            if line == "!#else" {
+                if let last = conditions.indices.last { conditions[last] = conditions[last].map { !$0 } }
+                active = conditions.allSatisfy { $0 == true }
+                return
+            }
+            if line == "!#endif" {
+                if !conditions.isEmpty { conditions.removeLast() }
+                active = conditions.allSatisfy { $0 == true }
+                return
+            }
+            guard active else { return }
             let bytes = Array(line.utf8)
             guard let first = bytes.first, first != UInt8(ascii: "[") else { return }
             if first == UInt8(ascii: "!") {
@@ -192,11 +244,70 @@ public enum FilterParser {
             }
             return
         }
-        if let network = parseNetwork(line, bytes: bytes) {
-            result.network.append(network)
+        if let (network, disabled) = parseNetworkEntry(line, bytes: bytes) {
+            if disabled { result.disabledNetworkKeys.insert(network.canonicalKey) }
+            else { result.network.append(network) }
         } else {
             result.unsupported += 1
         }
+    }
+
+    /// Minimum explicitly known capabilities; skip both sides of unfamiliar expressions.
+    /// In particular, WKWebView is not the legacy Safari uBlock extension.
+    static func condition(_ expression: String) -> Bool? {
+        let tokens = expression.replacingOccurrences(of: "(", with: " ( ")
+            .replacingOccurrences(of: ")", with: " ) ")
+            .replacingOccurrences(of: "!", with: " ! ")
+            .replacingOccurrences(of: "&&", with: " && ")
+            .replacingOccurrences(of: "||", with: " || ")
+            .split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty, tokens.count <= 64 else { return nil }
+        var index = 0
+        func take(_ token: Substring) -> Bool {
+            guard index < tokens.count, tokens[index] == token else { return false }
+            index += 1
+            return true
+        }
+        func operand() -> Bool? {
+            if take("!") { return operand().map { !$0 } }
+            if take("(") {
+                let result = disjunction()
+                return take(")") ? result : nil
+            }
+            guard index < tokens.count else { return nil }
+            let token = tokens[index]
+            index += 1
+            switch token {
+            case "true", "env_mobile": return true
+            case "false", "env_chromium", "env_firefox", "env_edge", "env_safari", "env_mv3",
+                 "ext_ublock", "ext_ubol", "ext_abp", "ext_devbuild", "adguard",
+                 "adguard_app_android", "adguard_app_ios", "adguard_app_mac", "adguard_app_windows",
+                 "adguard_ext_android_cb", "adguard_ext_chromium", "adguard_ext_edge",
+                 "adguard_ext_firefox", "adguard_ext_opera", "adguard_ext_safari",
+                 "cap_html_filtering", "cap_user_stylesheet": return false
+            default: return nil
+            }
+        }
+        func conjunction() -> Bool? {
+            var result = operand()
+            while take("&&") {
+                let next = operand()
+                if let left = result, let right = next { result = left && right }
+                else { result = nil }
+            }
+            return result
+        }
+        func disjunction() -> Bool? {
+            var result = conjunction()
+            while take("||") {
+                let next = conjunction()
+                if let left = result, let right = next { result = left || right }
+                else { result = nil }
+            }
+            return result
+        }
+        let result = disjunction()
+        return index == tokens.count ? result : nil
     }
 
     static let unsupportedMarkers: [[UInt8]] = ["#?#", "#@?#", "#$#", "#@$#", "#%#", "#@%#", "$$", "$@$", "##^", "#@#^"]
@@ -429,108 +540,175 @@ public enum FilterParser {
             previousWasBackslash = character == "\\" && !previousWasBackslash
         }
         parts.append(current.trimmingCharacters(in: .whitespaces))
+        if parts.count == 1, parts[0].isEmpty { return [] }
         return parts.map { part in
             if part.count >= 2, let first = part.first, (first == "'" || first == "\""), part.last == first {
                 return String(part.dropFirst().dropLast())
             }
             return part
-        }.filter { !$0.isEmpty }
+        }
     }
 
     // MARK: Network
 
     static let typeOptions: [String: FilterResourceType] = [
         "script": .script, "image": .image, "stylesheet": .styleSheet, "css": .styleSheet,
-        "font": .font, "media": .media, "xmlhttprequest": .raw, "xhr": .raw, "subdocument": .document,
-        "frame": .document, "popup": .popup, "ping": .ping, "websocket": .websocket, "other": .raw,
-        "object": .media, "object-subrequest": .media, "beacon": .ping,
+        "font": .font, "media": .media, "xmlhttprequest": .raw, "xhr": .raw,
+        "subdocument": .document, "frame": .document, "popup": .popup,
+        "ping": .ping, "websocket": .websocket, "other": .raw, "beacon": .ping,
     ]
-    static let ignoredOptions: Set<String> = ["important", "match-case", "all", "first-party", "1p", "third-party", "3p", "~third-party", "~first-party", "~1p", "~3p", "_", "__"]
+    static let ignoredOptions: Set<String> = ["_", "__"]
 
     static func parseNetwork(_ rawLine: String) -> NetworkFilter? {
-        parseNetwork(rawLine, bytes: Array(rawLine.utf8))
+        guard let (filter, disabled) = parseNetworkEntry(rawLine, bytes: Array(rawLine.utf8)), !disabled else { return nil }
+        return filter
     }
 
-    static func parseNetwork(_ rawLine: String, bytes rawBytes: [UInt8]) -> NetworkFilter? {
+    static func parseNetworkEntry(_ rawLine: String, bytes rawBytes: [UInt8]) -> (NetworkFilter, Bool)? {
         let isException = rawBytes.hasPrefix("@@")
         let bytes = isException ? Array(rawBytes.dropFirst(2)) : rawBytes
-
         var patternBytes = bytes[...]
         var optionsText = ""
-        if let dollar = bytes.lastIndex(of: UInt8(ascii: "$")) {
-            let remainder = bytes[(dollar + 1)...]
-            if !remainder.isEmpty, remainder.allSatisfy(isOptionByte) {
-                patternBytes = bytes[..<dollar]
+        // The first unescaped dollar is the option marker; don't accidentally
+        // treat an unsupported option value (e.g. a URL or regex) as a literal URL.
+        var escape = false
+        for (index, byte) in bytes.enumerated() {
+            if byte == UInt8(ascii: "$"), !escape {
+                let remainder = bytes[(index + 1)...]
+                guard !remainder.isEmpty, remainder.allSatisfy(isOptionByte) else { return nil }
+                patternBytes = bytes[..<index]
                 optionsText = String(decoding: remainder, as: UTF8.self)
+                break
             }
+            escape = byte == UInt8(ascii: "\\") && !escape
         }
+        guard !patternBytes.isEmpty else { return nil }
 
         var filter = NetworkFilter(raw: rawLine, urlRegex: "", isException: isException, thirdParty: nil,
                                    resourceTypes: [], includeDomains: [], excludeDomains: [],
-                                   isPageAllowlist: false, anchorHost: nil, token: nil)
+                                   pageException: nil, anchorHost: nil, token: nil)
         var negatedTypes: Set<FilterResourceType> = []
-        var pageLevel = false
+        var disabled = false
+        var all = false
+        var scopes = false
 
         if !optionsText.isEmpty {
-            for rawOption in optionsText.split(separator: ",") {
-                // Option text is ASCII (see isOptionByte).
-                let option = String(decoding: Array(rawOption.utf8).map(asciiLowercased), as: UTF8.self)
+            for rawOption in optionsText.split(separator: ",", omittingEmptySubsequences: false) {
+                let option = String(rawOption).lowercased()
                 switch option {
-                case "third-party", "3p", "~first-party", "~1p": filter.thirdParty = true
-                case "~third-party", "~3p", "first-party", "1p": filter.thirdParty = false
-                case "document", "doc", "elemhide", "ehide":
-                    if isException { pageLevel = true } else if option.hasPrefix("doc") { filter.resourceTypes.insert(.document) } else { return nil }
+                case "third-party", "3p", "~first-party", "~1p":
+                    guard filter.thirdParty != false else { return nil }
+                    filter.thirdParty = true
+                case "~third-party", "~3p", "first-party", "1p":
+                    guard filter.thirdParty != true else { return nil }
+                    filter.thirdParty = false
+                case "document", "doc":
+                    if isException {
+                        guard filter.pageException == nil else { return nil }
+                        filter.pageException = .document
+                    } else {
+                        guard filter.frameContext != .childFrame else { return nil }
+                        filter.resourceTypes.insert(.document)
+                        filter.frameContext = .topFrame
+                    }
+                case "elemhide", "ehide", "generichide", "ghide", "specifichide", "shide":
+                    guard isException, filter.pageException == nil else { return nil }
+                    if option == "elemhide" || option == "ehide" { filter.pageException = .elementHiding }
+                    else if option == "generichide" || option == "ghide" { filter.pageException = .genericHiding }
+                    else { filter.pageException = .specificHiding }
+                case "subdocument", "frame":
+                    guard filter.frameContext != .topFrame else { return nil }
+                    filter.resourceTypes.insert(.document)
+                    filter.frameContext = .childFrame
+                case "important":
+                    guard !isException else { return nil }
+                    filter.isImportant = true
+                case "match-case":
+                    filter.isCaseSensitive = true
+                case "badfilter":
+                    disabled = true
+                case "all":
+                    all = true
                 case _ where ignoredOptions.contains(option):
                     break
                 case _ where option.hasPrefix("domain=") || option.hasPrefix("from="):
-                    let value = option.split(separator: "=", maxSplits: 1).last ?? ""
-                    guard let domains = splitDomains(value, separator: "|") else { return nil }
+                    guard !scopes, let equals = option.firstIndex(of: "=") else { return nil }
+                    let value = option[option.index(after: equals)...]
+                    guard let domains = splitDomains(value, separator: "|"),
+                          !domains.include.isEmpty || !domains.exclude.isEmpty else { return nil }
+                    scopes = true
                     filter.includeDomains = domains.include
                     filter.excludeDomains = domains.exclude
                 case _ where typeOptions[option] != nil:
                     filter.resourceTypes.insert(typeOptions[option]!)
                 case _ where option.hasPrefix("~") && typeOptions[String(option.dropFirst())] != nil:
-                    negatedTypes.insert(typeOptions[String(option.dropFirst())]!)
+                    let type = typeOptions[String(option.dropFirst())]!
+                    // WKWebView reports each of these pairs as one type; a
+                    // negative cannot be represented without excluding both.
+                    guard type != .document && type != .raw else { return nil }
+                    negatedTypes.insert(type)
                 default:
-                    // redirect=, removeparam, csp, header, badfilter, denyallow, ... aren't
-                    // possible with WebKit content blockers.
+                    // Don't turn a redirect, removeparam, CSP, object or
+                    // arbitrary unsupported action into a network block.
                     return nil
                 }
             }
         }
+        if all {
+            guard filter.resourceTypes.isEmpty, filter.frameContext == nil, filter.pageException == nil else { return nil }
+            filter.resourceTypes = Set(FilterResourceType.allCases)
+        }
         if !negatedTypes.isEmpty {
-            filter.resourceTypes = (filter.resourceTypes.isEmpty ? Set(FilterResourceType.allCases) : filter.resourceTypes)
-                .subtracting(negatedTypes)
+            let defaults = Set(FilterResourceType.allCases).subtracting([.popup, .document])
+            filter.resourceTypes = (filter.resourceTypes.isEmpty ? defaults : filter.resourceTypes).subtracting(negatedTypes)
             if filter.resourceTypes.isEmpty { return nil }
         }
+        if filter.frameContext != nil, filter.resourceTypes != [.document] { return nil }
 
-        guard let converted = convertPattern(bytes: patternBytes) else { return nil }
-        filter.urlRegex = converted.regex
-        filter.anchorHost = converted.anchorHost
-        filter.token = converted.token
-
-        if pageLevel {
-            // Allowlist pages on the anchored host (or the domain= list).
-            filter.isPageAllowlist = true
-            if filter.includeDomains.isEmpty, let host = converted.anchorHost {
-                filter.includeDomains = [host]
-            }
-            guard !filter.includeDomains.isEmpty else { return nil }
-            filter.urlRegex = ".*"
-            filter.excludeDomains = []
-            filter.resourceTypes = []
-            filter.thirdParty = nil
-            return filter
+        let entireURL = patternBytes.allSatisfy { $0 == UInt8(ascii: "*") }
+        if filter.pageException != nil {
+            // The native top-URL condition cannot be ANDed with a separate
+            // domain condition. A wildcard with domain constraints is separable.
+            guard (!scopes || entireURL), filter.thirdParty == nil, filter.resourceTypes.isEmpty, !all else { return nil }
+            let includes = filter.includeDomains
+            let excludes = filter.excludeDomains
+            guard !includes.contains(where: { include in
+                excludes.contains(where: { SiteKey.host($0, belongsTo: include) })
+            }) else { return nil }
         }
 
-        // Refuse patterns so short they'd block half the web.
-        let hasConstraint = converted.anchorHost != nil || !filter.includeDomains.isEmpty
+        let converted: ConvertedPattern
+        if entireURL, !filter.includeDomains.isEmpty || (filter.pageException != nil && !filter.excludeDomains.isEmpty) {
+            converted = ConvertedPattern(regex: ".*", anchorHost: nil, token: nil)
+        } else {
+            guard let value = convertPattern(bytes: patternBytes) else { return nil }
+            converted = value
+        }
+        filter.urlRegex = converted.regex
+        filter.endURLRegex = converted.endRegex
+        filter.anchorHost = converted.anchorHost
+        filter.token = converted.token
+        let hasConstraint = converted.anchorHost != nil || !filter.includeDomains.isEmpty || (entireURL && filter.pageException != nil && scopes)
         if !hasConstraint, (converted.token?.utf8.count ?? 0) < 4 { return nil }
-        return filter
+        // Use the original pattern (lowercased only when case is immaterial)
+        // and a deterministic set of semantics. Preserve source ordering only
+        // when it affects meaning, not when options were permuted.
+        let pattern = String(decoding: patternBytes, as: UTF8.self)
+        let patternKey = filter.isCaseSensitive ? pattern : pattern.lowercased()
+        filter.canonicalKey = [
+            isException ? "allow" : "block", filter.isCaseSensitive ? "case" : "caseless", patternKey,
+            filter.isImportant ? "important" : "", filter.pageException?.rawValue ?? "",
+            filter.frameContext?.rawValue ?? "", filter.thirdParty.map { $0 ? "3p" : "1p" } ?? "",
+            filter.resourceTypes.map(\.rawValue).sorted().joined(separator: ","),
+            Set(filter.includeDomains).sorted().joined(separator: "|"),
+            Set(filter.excludeDomains).sorted().joined(separator: "|"),
+        ].joined(separator: "\u{1F}")
+        return (filter, disabled)
     }
 
     struct ConvertedPattern {
         var regex: String
+        var endRegex: String? = nil
         var anchorHost: String?
         var token: String?
     }
@@ -549,7 +727,7 @@ public enum FilterParser {
 
     static let separatorClass = "[^a-zA-Z0-9_.%-]"
     private static let separatorClassBytes = Array(separatorClass.utf8)
-    private static let hostAnchorBytes = Array("^[a-z][a-z0-9.+-]*://([^/?#]*\\.)?".utf8)
+    private static let hostAnchorBytes = Array("^[a-z][a-z0-9.+-]*://([^/?#@]*\\.)?".utf8)
 
     /// Converts an ABP pattern to the regular-expression subset WebKit accepts.
     static func convertPattern(_ input: String) -> ConvertedPattern? {
@@ -566,6 +744,7 @@ public enum FilterParser {
         var regex: [UInt8] = []
         regex.reserveCapacity(pattern.count * 2 + 40)
         var anchorHost: String?
+        var hostBoundary: Int?
         if pattern.hasPrefix("||") {
             start += 2
             regex.append(contentsOf: hostAnchorBytes)
@@ -574,8 +753,10 @@ public enum FilterParser {
                 hostEnd += 1
             }
             let host = pattern[start..<hostEnd].map(asciiLowercased)
-            if !host.isEmpty, host.contains(0x2E) || hostEnd != end {
+            guard !host.isEmpty else { return nil }
+            if hostEnd < end, "^/:?#|".utf8.contains(pattern[hostEnd]) {
                 anchorHost = String(decoding: host, as: UTF8.self)
+                hostBoundary = hostEnd
             }
         } else if pattern.hasPrefix("|") {
             start += 1
@@ -595,6 +776,7 @@ public enum FilterParser {
         var token: [UInt8] = []
         var current: [UInt8] = []
         var index = start
+        var endRegex: String?
         while index < end {
             let byte = pattern[index]
             switch byte {
@@ -604,7 +786,14 @@ public enum FilterParser {
                 if current.count > token.count { token = current }
                 current.removeAll(keepingCapacity: true)
             case UInt8(ascii: "^"):
-                regex.append(contentsOf: separatorClassBytes)
+                // An authority-only HTTP/WS URL is canonicalized with a
+                // trailing slash by WebKit, so only path separators need
+                // an end companion. Avoid duplicating ~100k hostname rules.
+                if index + 1 == end, index != hostBoundary {
+                    endRegex = String(decoding: regex, as: UTF8.self) + "$"
+                }
+                // This is a host boundary, not a delimiter in userinfo.
+                regex.append(contentsOf: index == hostBoundary ? Array("[/:?#]".utf8) : separatorClassBytes)
                 if current.count > token.count { token = current }
                 current.removeAll(keepingCapacity: true)
             case UInt8(ascii: "."), UInt8(ascii: "+"), UInt8(ascii: "?"), UInt8(ascii: "{"), UInt8(ascii: "}"),
@@ -621,7 +810,7 @@ public enum FilterParser {
         }
         if current.count > token.count { token = current }
         if endAnchor { regex.append(UInt8(ascii: "$")) }
-        return ConvertedPattern(regex: String(decoding: regex, as: UTF8.self), anchorHost: anchorHost,
+        return ConvertedPattern(regex: String(decoding: regex, as: UTF8.self), endRegex: endRegex, anchorHost: anchorHost,
                                 token: token.count >= 3 ? String(decoding: token.map(asciiLowercased), as: UTF8.self) : nil)
     }
 }

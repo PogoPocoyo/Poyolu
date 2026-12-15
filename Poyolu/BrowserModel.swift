@@ -1699,7 +1699,7 @@ extension BrowserModel: WebTabHost {
 
     func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
         guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
-              let pageHost = pageURL.host else { return }
+              pageURL.host != nil else { return }
         guard let matcher = blocker.matcher else {
             // Count them once the matcher is built.
             pendingResourceCounts.append((WeakWebTab(webTab), resources, pageURL))
@@ -1710,10 +1710,12 @@ extension BrowserModel: WebTabHost {
         let items = resources
         Task {
             let blockedURLs = await Task.detached(priority: .utility) {
-                items.filter { matcher.shouldBlock($0.0, pageHost: pageHost, type: $0.1) }.map(\.0)
+                items.filter { matcher.shouldBlock($0.0, pageURL: pageURL, type: $0.1) }.map(\.0)
             }.value
-            guard !blockedURLs.isEmpty else { return }
-            if webTab.url?.host == pageHost { webTab.blockedCount += blockedURLs.count }
+            guard !blockedURLs.isEmpty, self.settings.contentBlocking,
+                  self.sitePreferences.blockingEnabled(for: pageURL),
+                  self.blocker.matcher === matcher else { return }
+            if webTab.url == pageURL { webTab.blockedCount += blockedURLs.count }
             if webTab.mode == .normal {
                 self.recordBlocked(blockedURLs.map { SiteKey.site(for: $0) ?? ($0.host ?? "unknown") })
             }
