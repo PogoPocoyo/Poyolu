@@ -736,13 +736,20 @@ struct SpotBrowser: View {
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
                     let dy = value.translation.height
+                    guard mode == .home, abs(dy) > abs(value.translation.width) else { return }
                     if dy > 24, !revealed { withAnimation(Spot.motion) { revealed = true } }
                     if dy < -24, revealed { withAnimation(Spot.motion) { revealed = false } }
                 }
                 .onEnded { value in
+                    // Avoid switching mode during a drag that starts on the optional tab cards.
+                    let stripY = value.startLocation.y - (H / 2 + 98)
+                    guard mode == .home, !settingsUp, !model.isShowingLibrary,
+                          !(hasStrip && (0...176).contains(stripY)) else { return }
+                    let from: StartPageSwipe = isPrivate ? .privateTabs : .space(model.spaces.currentID)
                     let dx = value.translation.width, dy = value.translation.height
-                    guard abs(dx) > 60, abs(dx) > abs(dy) * 1.5 else { return }
-                    switchHomeSpace(dx < 0 ? 1 : -1)
+                    guard let target = StartPageSwipe.target(from: from, spaces: model.spaces.spaces.map(\.id),
+                                                            horizontal: dx, vertical: dy) else { return }
+                    switchHomeSpace(to: target, edge: dx < 0 ? .trailing : .leading)
                 })
         // Pinch in for the tab grid, as on a page.
         .simultaneousGesture(
@@ -760,27 +767,28 @@ struct SpotBrowser: View {
         return name.isEmpty ? "Welcome to" : name
     }
 
-    /// Swipes the start page to the next (+1) or previous (-1) Space. The
-    /// start page stays; the Space is remembered for the next launch
-    /// because its start page becomes the current tab.
-    private func switchHomeSpace(_ step: Int) {
-        guard !isPrivate, mode == .home else { return }
-        let list = model.spaces.spaces
-        guard list.count > 1, let index = list.firstIndex(where: { $0.id == model.spaces.currentID }) else { return }
-        let next = index + step
-        guard list.indices.contains(next) else {
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            return
-        }
+    /// Keep the user on a start page rather than reopening a website in
+    /// the destination. The browser's existing Private lock still applies.
+    private func switchHomeSpace(to target: StartPageSwipe, edge: Edge) {
         UISelectionFeedbackGenerator().selectionChanged()
-        spaceSwipe = step > 0 ? .trailing : .leading
-        let target = list[next].id
-        withAnimation(Spot.motion) {
-            model.spaces.setCurrent(target)
-            if let blank = model.tabsInSpace(target).first(where: { $0.url == nil }) {
-                model.select(blank.id)
-            } else {
-                model.newTab(mode: .normal, focus: false)
+        spaceSwipe = edge
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion) {
+            switch target {
+            case .privateTabs:
+                if let blank = model.tabs.tabs(in: .private).last(where: { $0.url == nil }) {
+                    model.select(blank.id)
+                } else {
+                    model.newTab(mode: .private, focus: false)
+                }
+            case .space(let id):
+                model.spaces.setCurrent(id)
+                if let blank = model.tabsInSpace(id).last(where: {
+                    $0.url == nil && $0.profileID == model.profiles.preferredID
+                }) {
+                    model.select(blank.id)
+                } else {
+                    model.newTab(mode: .normal, focus: false)
+                }
             }
         }
     }
@@ -799,7 +807,7 @@ struct SpotBrowser: View {
                     .foregroundStyle(.white.opacity(0.42))
                     .lineLimit(1)
                     .id(isPrivate ? "private" : spaceName)
-                    .transition(.asymmetric(insertion: .move(edge: spaceSwipe).combined(with: .opacity),
+                    .transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: spaceSwipe).combined(with: .opacity),
                                             removal: .move(edge: spaceSwipe == .trailing ? .leading : .trailing)
                                                 .combined(with: .opacity)))
                 Text("Poyolu")
