@@ -972,7 +972,7 @@ struct SpotBrowser: View {
                                        color: spotSiteColor(url)))
         }
         for pin in model.essentials.pins { add(pin.title, pin.url) }
-        for tab in model.tabs.tabs(in: model.selectedMode) { add(tab.displayTitle, tab.url) }
+        for tab in (model.selectedMode == .private ? model.tabs.tabs(in: .private) : model.activeNormalTabs) { add(tab.displayTitle, tab.url) }
         if model.selectedMode == .normal {
             for entry in model.history.search(needle, limit: 8) { add(entry.title, entry.url) }
         }

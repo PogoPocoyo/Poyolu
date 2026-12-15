@@ -244,6 +244,7 @@ private struct BookmarksSection: View {
     @Environment(BrowserModel.self) private var model
     let open: (URL) -> Void
     @State private var spaceID: UUID?
+    @State private var showingAll = false
     @State private var folderID: UUID?
     @State private var naming: NameRequest?
     @State private var name = ""
@@ -266,7 +267,17 @@ private struct BookmarksSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             spaceChips
-            spaceBookmarks
+            if showingAll {
+                if store.bookmarks.isEmpty {
+                    Text("No bookmarks yet").foregroundStyle(Spot.secondary)
+                } else {
+                    SpotGroup {
+                        ForEach(store.bookmarks) { bookmark in bookmarkRow(bookmark) }
+                    }
+                }
+            } else {
+                spaceBookmarks
+            }
         }
         .alert(alertTitle, isPresented: Binding(get: { naming != nil }, set: { if !$0 { naming = nil } })) {
             TextField("Name", text: $name)
@@ -334,8 +345,15 @@ private struct BookmarksSection: View {
     private var spaceChips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
+                if model.profiles.hasAdditionalProfiles {
+                    chip("All Bookmarks", on: showingAll) {
+                        showingAll = true
+                        folderID = nil
+                    }
+                }
                 ForEach(model.spaces.spaces) { item in
-                    chip(item.name, on: item.id == space) {
+                    chip(item.name, on: !showingAll && item.id == space) {
+                        showingAll = false
                         spaceID = item.id
                     }
                 }
