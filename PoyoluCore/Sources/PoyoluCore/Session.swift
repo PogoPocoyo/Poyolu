@@ -18,6 +18,7 @@ public enum LaunchBehavior: String, Codable, CaseIterable, Sendable {
 public struct BrowserSettings: Codable, Equatable, Sendable {
     public var launchBehavior: LaunchBehavior
     public var searchEngine: SearchEngine
+    public var customSearchTemplate: String?
     public var externalApps: ExternalAppSetting
     /// Master switch for ad, tracker and cookie-banner blocking.
     public var contentBlocking: Bool
@@ -30,13 +31,15 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
 
     public init(launchBehavior: LaunchBehavior = .resumeLastNormalTab,
                 searchEngine: SearchEngine = .duckDuckGo,
+                customSearchTemplate: String? = nil,
                 externalApps: ExternalAppSetting = .alwaysAsk,
                 contentBlocking: Bool = true,
                 enabledFilterLists: [String] = FilterListCatalog.defaultEnabledIDs,
                 lockPrivateTabs: Bool = false,
                 hideToolbarOnScroll: Bool = true) {
         self.launchBehavior = launchBehavior
-        self.searchEngine = searchEngine
+        self.customSearchTemplate = customSearchTemplate.flatMap { CustomSearchTemplate($0)?.value }
+        self.searchEngine = searchEngine == .custom && self.customSearchTemplate == nil ? .duckDuckGo : searchEngine
         self.externalApps = externalApps
         self.contentBlocking = contentBlocking
         self.enabledFilterLists = enabledFilterLists
@@ -53,7 +56,10 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
             (try? container.decode(T.self, forKey: key)) ?? fallback
         }
         launchBehavior = value(.launchBehavior, d.launchBehavior)
-        searchEngine = value(.searchEngine, d.searchEngine)
+        customSearchTemplate = (try? container.decode(String.self, forKey: .customSearchTemplate))
+            .flatMap { CustomSearchTemplate($0)?.value }
+        let engine = value(.searchEngine, d.searchEngine)
+        searchEngine = engine == .custom && customSearchTemplate == nil ? .duckDuckGo : engine
         externalApps = value(.externalApps, d.externalApps)
         contentBlocking = value(.contentBlocking, d.contentBlocking)
         enabledFilterLists = value(.enabledFilterLists, d.enabledFilterLists)
@@ -68,7 +74,10 @@ public struct SavedTab: Codable, Equatable, Sendable {
     public var url: URL?
     public var title: String
 
-    public init(id: UUID, url: URL?, title: String) {
+    public var profileID: UUID?
+
+    public init(id: UUID, url: URL?, title: String, profileID: UUID? = nil) {
+        self.profileID = profileID
         self.id = id
         self.url = url
         self.title = title
@@ -97,7 +106,7 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         tabs = normal.map { tab in
             // Only web pages are restorable; anything else reopens as Essentials.
             let url = AddressResolver.isStorableWebURL(tab.url) ? tab.url : nil
-            return SavedTab(id: tab.id, url: url, title: url == nil ? "" : tab.title)
+            return SavedTab(id: tab.id, url: url, title: url == nil ? "" : tab.title, profileID: tab.profileID)
         }
         let candidate = store.selected?.mode == .normal ? store.selectedID : store.lastNormalSelectedID
         selectedTabID = normal.contains(where: { $0.id == candidate }) ? candidate : nil
@@ -107,10 +116,10 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
 
 /// Builds the tab state Poyolu starts with.
 public enum LaunchPlanner {
-    public static func restore(_ snapshot: SessionSnapshot?, behavior: LaunchBehavior) -> TabStore {
+    public static func restore(_ snapshot: SessionSnapshot?, behavior: LaunchBehavior, newTabProfileID: UUID? = nil) -> TabStore {
         let records = (snapshot?.tabs ?? []).map {
             TabRecord(id: $0.id, url: AddressResolver.isStorableWebURL($0.url) ? $0.url : nil,
-                      title: $0.title, mode: .normal)
+                      title: $0.title, mode: .normal, profileID: $0.profileID)
         }
         var store = TabStore(tabs: records)
 
@@ -121,14 +130,14 @@ public enum LaunchPlanner {
             } else if let last = store.tabs.last {
                 store.select(last.id)
             } else {
-                store.open(mode: .normal)
+                store.open(mode: .normal, profileID: newTabProfileID)
             }
         case .openEssentials:
             // Reuse an existing Essentials tab instead of piling up empty ones.
-            if let blank = store.tabs.last(where: { $0.url == nil }) {
+            if let blank = store.tabs.last(where: { $0.url == nil && $0.profileID == newTabProfileID }) {
                 store.select(blank.id)
             } else {
-                store.open(mode: .normal)
+                store.open(mode: .normal, profileID: newTabProfileID)
             }
         }
         return store

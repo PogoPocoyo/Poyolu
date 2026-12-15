@@ -290,6 +290,8 @@ struct EssentialsView: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     PageCard(url: item.url, title: item.title, site: item.site,
                              snapshot: item.tabID.flatMap { model.webTab(for: $0)?.snapshot },
+                             profileID: item.tabID == nil ? model.selectedTab?.profileID : item.tabID.flatMap { model.tabs.tab($0)?.profileID },
+                             isPrivate: model.selectedMode == .private,
                              columns: columns,
                              close: item.tabID.map { id -> () -> Void in { withAnimation(.poyoluLand) { model.close(id) } } })
                         .onTapGesture { open(item) }
@@ -404,6 +406,8 @@ struct PageCard: View {
     let title: String
     let site: String
     var snapshot: UIImage? = nil
+    var profileID: UUID? = nil
+    var isPrivate = false
     var columns: Int = 2
     var isSelected = false
     /// Shows a round glass close button when set.
@@ -417,7 +421,7 @@ struct PageCard: View {
             .aspectRatio(StartLayout.cardAspect, contentMode: .fit)
             .overlay {
                 ZStack(alignment: .bottomLeading) {
-                    PagePicture(url: url, snapshot: snapshot)
+                    PagePicture(url: url, snapshot: snapshot, profileID: profileID, isPrivate: isPrivate)
                     LinearGradient(stops: [.init(color: .clear, location: 0.45),
                                            .init(color: .black.opacity(0.82), location: 1)],
                                    startPoint: .top, endPoint: .bottom)

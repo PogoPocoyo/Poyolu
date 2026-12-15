@@ -25,6 +25,15 @@ struct SpotOverview: View, Equatable {
     let done: (TabSection) -> Void
     let newTab: (TabSection) -> Void
 
+    @AppStorage(TabOverviewLayout.key) private var layout: TabOverviewLayout = .grid
+    @AppStorage(TabOverviewSize.key) private var overviewSize: TabOverviewSize = .standard
+    @AppStorage(TabOverviewArrangement.sortKey) private var sort: OpenTabSort = .manual
+    @AppStorage(TabOverviewArrangement.groupKey) private var groupByHost = false
+    private var columnCount: Int { layout == .list ? 1 : overviewSize.gridColumns }
+    private var canReorder: Bool {
+        sort == .manual && !groupByHost && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     @State private var shown: TabSection = .privateTabs
     @State private var groupsMenu = false
     @Namespace private var groupSpace
@@ -178,8 +187,13 @@ struct SpotOverview: View, Equatable {
 
     private var grid: some View {
         let base = gridTabs
-        let list = dragOrder.map { order in order.compactMap { id in base.first { $0.id == id } } } ?? base
-        let cardWidth = (W - 46) / 2
+        let list = dragOrder.map { order in
+            let byID = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+            return order.compactMap { byID[$0] }
+        } ?? base
+        let cardWidth = max(1, (W - 32 - 14 * CGFloat(columnCount - 1)) / CGFloat(columnCount))
+        let groups = TabArrangement.arrange(list, sort: sort, groupByHost: groupByHost)
+        let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {
             if showsPinned { pinnedRow }
             if model.isPrivateLocked && isPrivate && !list.isEmpty {
@@ -196,11 +210,21 @@ struct SpotOverview: View, Equatable {
             } else if list.isEmpty && !showsPinned {
                 emptyState
             } else {
-                LazyVGrid(columns: [GridItem(.fixed(cardWidth), spacing: 14), GridItem(.fixed(cardWidth))], spacing: 16) {
-                    ForEach(list, id: \.id) { tab in
-                        card(tab, width: cardWidth)
-                            .zIndex(dragID == tab.id || menuTab == tab.id ? 10 : 0)
-                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                LazyVGrid(columns: columns, spacing: 16) {
+                    if groupByHost {
+                        ForEach(groups) { group in
+                            Section {
+                                tabCards(group.tabs, width: cardWidth)
+                            } header: {
+                                Text(group.host ?? "")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                        }
+                    } else {
+                        tabCards(groups.first?.tabs ?? [], width: cardWidth)
                     }
                 }
                 .animation(dragID == nil ? .easeOut(duration: 0.26) : .spring(response: 0.32, dampingFraction: 0.82),
@@ -232,78 +256,45 @@ struct SpotOverview: View, Equatable {
         .frame(width: W, height: H)
     }
 
+    private func tabCards(_ tabs: [TabRecord], width: CGFloat) -> some View {
+        ForEach(tabs, id: \.id) { tab in
+            card(tab, width: width)
+                .zIndex(dragID == tab.id || menuTab == tab.id ? 10 : 0)
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+        }
+    }
+
     private func card(_ tab: TabRecord, width: CGFloat) -> some View {
         let selected = tab.id == model.tabs.selectedID && model.selectedMode == tab.mode
-        return VStack(spacing: 0) {
-            GeometryReader { proxy in
-                ZStack(alignment: .top) {
-                    Color.white
-                    if tab.url != nil {
-                        // The current tab shows the picture taken as it left
-                        // the screen, so the flying page and its card match.
-                        let live = model.webTab(for: tab.id)?.snapshot
-                        PagePicture(url: selected && live != nil ? nil : tab.url, snapshot: live)
-                    } else {
-                        // A start-page tab shows the start page.
-                        StartBackdrop()
-                            .overlay {
-                                PoyoluLogo().frame(width: 28, height: 28)
-                            }
+        let rowHeight = overviewSize.listRowHeight
+        return Group {
+            if layout == .list {
+                HStack(spacing: 12) {
+                    preview(tab, selected: selected, radius: 10)
+                        .frame(width: rowHeight - 10, height: rowHeight - 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        tabTitle(tab)
+                        Text(tabSubtitle(tab))
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
                     }
+                    Spacer(minLength: 0)
+                    closeButton(tab)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: .black.opacity(0.4), radius: 14, y: 12)
-                // The current tab's ring sits just outside the card with a
-                // clear gap, its corners concentric with the card's, so it
-                // never merges into a white page as an uneven frame.
-                .overlay {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 26.5, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.92), lineWidth: 2.5)
-                            .padding(-4.5)
-                    }
+                .padding(.horizontal, 8)
+                .frame(width: width, height: rowHeight)
+                .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+            } else {
+                VStack(spacing: 0) {
+                    preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22)
+                        .overlay(alignment: .topTrailing) { closeButton(tab) }
+                        .frame(width: width, height: overviewSize == .large ? min(width * 0.95, H * 0.62) : width * 1.372)
+                    tabTitle(tab, showProfile: true)
+                        .padding(.horizontal, 4)
+                        .frame(height: 28, alignment: .bottom)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
-                .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
-                .overlay(alignment: .topTrailing) {
-                    Button {
-                        closeTab(tab.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .heavy))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color(red: 0.12, green: 0.12, blue: 0.13).opacity(0.6)))
-                            .padding(8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SinkButtonStyle())
-                    .accessibilityLabel("Close \(tab.displayTitle)")
-                    // Fades in once the page has landed in its card,
-                    // rather than popping in as the card takes over.
-                    .opacity(hiddenCard == tab.id ? 0 : 1)
-                    .transaction(value: hiddenCard == tab.id) { t in
-                        // The hand-over itself is instant; this fade isn't.
-                        t.disablesAnimations = false
-                        t.animation = .easeOut(duration: 0.22)
-                    }
-                }
-                // The card itself swaps with the landed page in one frame:
-                // the two show the same picture, so nothing visibly jumps.
-                .opacity(hiddenCard == tab.id ? 0 : 1)
             }
-            .frame(width: width, height: width * 1.372)
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(tab.url == nil ? Color.white.opacity(0.3) : spotSiteColor(tab.url, live: model.webTab(for: tab.id)?.siteColor))
-                    .frame(width: 12, height: 12)
-                Text(tab.url == nil ? "Start Page" : tab.displayTitle)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 4)
-            .frame(height: 28, alignment: .bottom)
         }
         // The card itself lifts and follows the finger.
         .scaleEffect(dragID == tab.id ? 1.07 : (menuTab == tab.id ? 1.04 : 1))
@@ -321,6 +312,82 @@ struct SpotOverview: View, Equatable {
         .accessibilityActions {
             Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
             Button("Close Tab") { closeTab(tab.id) }
+        }
+    }
+
+    private func preview(_ tab: TabRecord, selected: Bool, radius: CGFloat) -> some View {
+        GeometryReader { proxy in
+            let live = model.webTab(for: tab.id)?.snapshot
+            ZStack(alignment: .top) {
+                Color.white
+                PagePicture(url: selected && live != nil ? nil : tab.url, snapshot: live,
+                            profileID: tab.profileID, isPrivate: tab.isPrivate)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .shadow(color: .black.opacity(layout == .list ? 0 : 0.4), radius: 14, y: 12)
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: radius + 4.5, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.92), lineWidth: 2.5)
+                        .padding(-4.5)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
+            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
+            .opacity(hiddenCard == tab.id ? 0 : 1)
+        }
+    }
+
+    private func closeButton(_ tab: TabRecord) -> some View {
+        Button {
+            closeTab(tab.id)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .heavy))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color(red: 0.12, green: 0.12, blue: 0.13).opacity(0.6)))
+                .padding(7)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SinkButtonStyle())
+        .accessibilityLabel("Close \(tab.displayTitle)")
+        .opacity(hiddenCard == tab.id ? 0 : 1)
+        .transaction(value: hiddenCard == tab.id) { transaction in
+            transaction.disablesAnimations = false
+            transaction.animation = .easeOut(duration: 0.22)
+        }
+    }
+
+    private func profileLabel(_ tab: TabRecord) -> String? {
+        guard !tab.isPrivate, model.profiles.hasAdditionalProfiles else { return nil }
+        return model.profiles.label(for: tab.profileID)
+    }
+
+    private func tabSubtitle(_ tab: TabRecord) -> String {
+        let host = AddressResolver.displayHost(for: tab.url)
+        let parts = [profileLabel(tab), host.isEmpty ? nil : host].compactMap { $0 }
+        return parts.joined(separator: " · ")
+    }
+
+    private func tabTitle(_ tab: TabRecord, showProfile: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(spotSiteColor(tab.url, live: model.webTab(for: tab.id)?.siteColor))
+                .frame(width: 12, height: 12)
+            if showProfile, let profile = profileLabel(tab) {
+                Text(profile)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.12), in: Capsule())
+            }
+            Text(tab.displayTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
         }
     }
 
@@ -667,6 +734,7 @@ struct SpotOverview: View, Equatable {
     private func pinnedTile(_ tab: TabRecord) -> some View {
         let selected = tab.id == model.tabs.selectedID
         let color = spotSiteColor(tab.url, live: model.webTab(for: tab.id)?.siteColor)
+        let profile = profileLabel(tab)
         return GeometryReader { proxy in
             VStack(spacing: 4) {
                 Text(String((tab.url?.host() ?? tab.displayTitle).replacingOccurrences(of: "www.", with: "").prefix(1)).uppercased())
@@ -678,6 +746,13 @@ struct SpotOverview: View, Equatable {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 6)
+                if let profile {
+                    Text(profile)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .spotGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -693,14 +768,14 @@ struct SpotOverview: View, Equatable {
             .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
             .opacity(hiddenCard == tab.id ? 0 : 1)
         }
-        .frame(height: 74)
+        .frame(height: profile == nil ? 74 : 84)
         .contextMenu {
             Button { withAnimation(Spot.motion) { model.togglePinned(tab.id) } } label: {
                 Label("Unpin Tab", systemImage: "pin.slash")
             }
             Button(role: .destructive) { closeTab(tab.id) } label: { Label("Close Tab", systemImage: "xmark") }
         }
-        .accessibilityLabel("Pinned: \(tab.displayTitle)")
+        .accessibilityLabel("Pinned: \(tab.displayTitle)" + (profile.map { ", \($0) profile" } ?? ""))
     }
 
     /// The search field that a pull at the top of the grid brings down.
@@ -796,7 +871,7 @@ struct SpotOverview: View, Equatable {
     private func lift(_ tab: TabRecord) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(Spot.motion) { groupsMenu = false; menuTab = nil }
-        dragOrder = gridTabs.map(\.id)
+        dragOrder = canReorder ? gridTabs.map(\.id) : nil
         dragSlot = cardFrames[tab.id] ?? .zero
         dragID = tab.id
         dragPoint = nil
@@ -818,23 +893,31 @@ struct SpotOverview: View, Equatable {
         guard let order = dragOrder, let index = order.firstIndex(of: id),
               let ref = order.first(where: { $0 != id && cardFrames[$0] != nil }),
               let refIndex = order.firstIndex(of: ref), let frame = cardFrames[ref] else { return nil }
-        let dx = frame.width + 14, dy = frame.height + 28 + 16
-        return CGRect(x: frame.minX + CGFloat(index % 2 - refIndex % 2) * dx,
-                      y: frame.minY + CGFloat(index / 2 - refIndex / 2) * dy,
+        let dx = frame.width + 14
+        let dy = (layout == .list ? overviewSize.listRowHeight : frame.height + 28) + 16
+        return CGRect(x: frame.minX + CGFloat(index % columnCount - refIndex % columnCount) * dx,
+                      y: frame.minY + CGFloat(index / columnCount - refIndex / columnCount) * dy,
                       width: frame.width, height: frame.height)
     }
 
     /// Slides the other cards aside as the lifted one passes over them, or
     /// lights a tab group in the pill when it hovers there.
     private func reorder(at point: CGPoint) {
-        guard let id = dragID, var order = dragOrder else { return }
+        guard let id = dragID else { return }
         let hover = segmentFrames.section(containing: point)
         if hover != dragHover {
             if hover != nil { UISelectionFeedbackGenerator().selectionChanged() }
             dragHover = hover
         }
-        guard hover == nil,
-              let target = order.first(where: { $0 != id && (cardFrames[$0]?.contains(point) ?? false) }),
+        guard canReorder, hover == nil, var order = dragOrder,
+              let target = order.first(where: { other in
+                  guard other != id, let frame = cardFrames[other] else { return false }
+                  if layout == .list {
+                      return CGRect(x: 16, y: frame.midY - overviewSize.listRowHeight / 2,
+                                    width: W - 32, height: overviewSize.listRowHeight).contains(point)
+                  }
+                  return frame.contains(point)
+              }),
               let from = order.firstIndex(of: id), let to = order.firstIndex(of: target) else { return }
         order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
         UISelectionFeedbackGenerator().selectionChanged()
@@ -855,7 +938,7 @@ struct SpotOverview: View, Equatable {
                model.spaces.spaceID(for: tab.id) != spaceID {
                 model.moveTab(tab.id, toSpace: spaceID)
                 model.showToast("Moved to \(model.spaces.space(spaceID).map(groupName) ?? "group")")
-            } else if moved > 10, let index = order.firstIndex(of: tab.id), order != gridTabs.map(\.id) {
+            } else if canReorder, moved > 10, let index = order.firstIndex(of: tab.id), order != gridTabs.map(\.id) {
                 model.moveTab(tab.id, before: index + 1 < order.count ? order[index + 1] : nil)
             } else if moved <= 10 {
                 menuTab = tab.id

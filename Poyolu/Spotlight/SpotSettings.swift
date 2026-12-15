@@ -5,7 +5,7 @@ import UIKit
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
     case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
-    case privacyReport, secureDNS
+    case privacyReport, secureDNS, profiles
 }
 
 /// Settings as one full page, laid out as in the Spotlight mockup: a
@@ -50,6 +50,8 @@ struct SettingsView: View {
             EnginePane(back: back)
         case .privacy:
             PrivacyPane(open: open, back: back)
+        case .profiles:
+            SpotPane(title: "Sign-in profiles", back: back) { SpotProfilesSettings() }
         case .privacyReport:
             PrivacyReportPane(back: back)
         case .secureDNS:
@@ -156,6 +158,7 @@ private struct SettingsRootPane: View {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
                 SpotLinkRow(title: "Privacy and blocking",
                             value: model.settings.contentBlocking ? "On" : "Off") { open(.privacy) }
+                SpotLinkRow(title: "Sign-in profiles", value: model.profiles.label(for: model.profiles.preferredID)) { open(.profiles) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
             .skyRise(1)
@@ -256,7 +259,7 @@ private struct EnginePane: View {
         SpotPane(title: "Search engine", back: back) {
             Color.clear.frame(height: 18)
             SpotGroup {
-                ForEach(SearchEngine.allCases, id: \.self) { engine in
+                ForEach(SearchEngine.allCases.filter { $0 != .custom }, id: \.self) { engine in
                     Button {
                         model.updateSettings { $0.searchEngine = engine }
                     } label: {
@@ -271,6 +274,7 @@ private struct EnginePane: View {
                     .accessibilityAddTraits(model.settings.searchEngine == engine ? .isSelected : [])
                 }
             }
+            SpotCustomSearchEditor().padding(.top, 14)
         }
     }
 }
@@ -284,6 +288,8 @@ private struct TabsPane: View {
 
     var body: some View {
         SpotPane(title: "Tabs", back: back) {
+            SpotLabel("Tab overview")
+            SpotTabOrganizerSettings()
             SpotLabel("Archive tabs")
             SpotGroup {
                 ForEach(BrowserModel.ArchiveAfter.allCases) { option in

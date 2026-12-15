@@ -9,6 +9,7 @@ public enum SearchEngine: String, Codable, CaseIterable, Sendable {
     case kagi
     case google
     case bing
+    case custom
 
     public var displayName: String {
         switch self {
@@ -19,6 +20,7 @@ public enum SearchEngine: String, Codable, CaseIterable, Sendable {
         case .ecosia: return "Ecosia"
         case .brave: return "Brave Search"
         case .kagi: return "Kagi"
+        case .custom: return "Custom search"
         }
     }
 
@@ -31,11 +33,14 @@ public enum SearchEngine: String, Codable, CaseIterable, Sendable {
         case .ecosia: return "https://www.ecosia.org/search"
         case .brave: return "https://search.brave.com/search"
         case .kagi: return "https://kagi.com/search"
+        case .custom: return SearchEngine.duckDuckGo.baseURL
         }
     }
 
     /// Builds the results URL for `query`.
-    public func searchURL(for query: String) -> URL {
+    public func searchURL(for query: String, customTemplate: String? = nil) -> URL {
+        if self == .custom, let customTemplate,
+           let url = CustomSearchTemplate(customTemplate)?.searchURL(for: query) { return url }
         var components = URLComponents(string: baseURL)!
         components.queryItems = [URLQueryItem(name: "q", value: query)]
         // URLComponents leaves "+" alone, but search engines read it as a space.
@@ -67,7 +72,7 @@ public enum AddressResolver {
     /// Schemes the address bar will navigate to directly.
     public static let navigableSchemes: Set<String> = ["http", "https"]
 
-    public static func resolve(_ rawInput: String, engine: SearchEngine) -> AddressInput? {
+    public static func resolve(_ rawInput: String, engine: SearchEngine, customTemplate: String? = nil) -> AddressInput? {
         let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return nil }
 
@@ -83,7 +88,7 @@ public enum AddressResolver {
             return .url(implied)
         }
 
-        return .search(query: input, url: engine.searchURL(for: input))
+        return .search(query: input, url: engine.searchURL(for: input, customTemplate: customTemplate))
     }
 
     /// Input that already names http:// or https://.

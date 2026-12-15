@@ -19,12 +19,16 @@ public struct TabRecord: Identifiable, Equatable, Sendable {
     public var url: URL?
     public var title: String
     public let mode: BrowsingMode
+    /// Immutable for the tab's lifetime. nil means WebKit's default normal
+    /// store; a Private tab can never acquire a normal store identifier.
+    public let profileID: UUID?
 
-    public init(id: UUID = UUID(), url: URL? = nil, title: String = "", mode: BrowsingMode) {
+    public init(id: UUID = UUID(), url: URL? = nil, title: String = "", mode: BrowsingMode, profileID: UUID? = nil) {
         self.id = id
         self.url = url
         self.title = title
         self.mode = mode
+        self.profileID = mode == .normal ? profileID : nil
     }
 
     public var isPrivate: Bool { mode == .private }
@@ -73,8 +77,8 @@ public struct TabStore: Equatable, Sendable {
     @discardableResult
     public mutating func open(url: URL? = nil, title: String = "", mode: BrowsingMode,
                               after sourceID: UUID? = nil, select: Bool = true,
-                              id: UUID = UUID()) -> TabRecord {
-        let tab = TabRecord(id: id, url: url, title: title, mode: mode)
+                              id: UUID = UUID(), profileID: UUID? = nil) -> TabRecord {
+        let tab = TabRecord(id: id, url: url, title: title, mode: mode, profileID: profileID)
         if let sourceID, let index = tabs.firstIndex(where: { $0.id == sourceID }) {
             tabs.insert(tab, at: index + 1)
         } else {
@@ -90,7 +94,7 @@ public struct TabStore: Equatable, Sendable {
     public mutating func openLink(_ url: URL, title: String = "", from sourceID: UUID,
                                   select: Bool = true, id: UUID = UUID()) -> TabRecord? {
         guard let source = tab(sourceID) else { return nil }
-        return open(url: url, title: title, mode: source.mode, after: sourceID, select: select, id: id)
+        return open(url: url, title: title, mode: source.mode, after: sourceID, select: select, id: id, profileID: source.profileID)
     }
 
     public mutating func select(_ id: UUID) {

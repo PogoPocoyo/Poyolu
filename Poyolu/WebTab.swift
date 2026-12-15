@@ -70,6 +70,7 @@ final class WebTab: NSObject, Identifiable {
     let mode: BrowsingMode
     /// For Private tabs using a Stay Signed In store; nil = in-memory store.
     let privateStoreID: UUID?
+    let profileID: UUID?
     let webView: WKWebView
     @ObservationIgnored weak var host: WebTabHost?
 
@@ -96,6 +97,8 @@ final class WebTab: NSObject, Identifiable {
     /// True while Hide Distracting Items is picking things to hide.
     private(set) var isHidingItems = false
 
+    let pageTranslation = PageTranslation()
+
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var lastScrollOffset: CGFloat = 0
     @ObservationIgnored private var pageFinishedLoading = false
@@ -121,12 +124,13 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var navigationStart: CFTimeInterval?
     @ObservationIgnored private(set) var readerNavigationRevision: UInt64 = 0
 
-    init(mode: BrowsingMode, privateStoreID: UUID? = nil, host: WebTabHost?) {
+    init(mode: BrowsingMode, privateStoreID: UUID? = nil, profileID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
+        self.profileID = mode == .normal ? profileID : nil
         self.privateStoreID = mode == .private ? privateStoreID : nil
         self.host = host
         let configuration = WKWebViewConfiguration()
-        // Normal tabs share the persistent default store. A Private web view
+        // Normal tabs share only the selected profile’s persistent store. A Private web view
         // gets its own in-memory store, isolated from normal tabs and from
         // other Private tabs, unless it's on a Stay Signed In site, which has
         // its own persistent on-device store.
@@ -137,7 +141,7 @@ final class WebTab: NSObject, Identifiable {
                 configuration.websiteDataStore = .nonPersistent()
             }
         } else {
-            configuration.websiteDataStore = .default()
+            configuration.websiteDataStore = SignInStores.store(for: profileID)
         }
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
@@ -459,6 +463,7 @@ final class WebTab: NSObject, Identifiable {
 
     /// Releases the page. Called when its tab closes.
     func tearDown() {
+        pageTranslation.documentReplaced(on: self)
         observations.removeAll()
         snapshotTask?.cancel()
         pageShotTask?.cancel()
@@ -827,11 +832,13 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         readerNavigationRevision &+= 1
         if isHidingItems { setHidingItems(false) }
+        pageTranslation.navigationStarted(on: self)
         navigationStart = CACurrentMediaTime()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         readerNavigationRevision &+= 1
+        pageTranslation.documentReplaced(on: self)
         pageFinishedLoading = false
         if isHidingItems { setHidingItems(false) }
         countedResources.removeAll()
@@ -882,7 +889,10 @@ extension WebTab: WKNavigationDelegate {
         configuration.afterScreenUpdates = true
         webView.takeSnapshot(with: configuration) { image, _ in
             guard let image else { return }
-            Task { @MainActor in PageShots.shared.save(image, for: page) }
+            Task { @MainActor [weak self] in
+                guard let self, self.webView.url == page else { return }
+                PageShots.shared.save(image, for: page, profileID: self.profileID)
+            }
         }
     }
 
@@ -904,6 +914,7 @@ extension WebTab: WKNavigationDelegate {
     /// Reloading them all at once just gets them ended again, so only the
     /// page on screen reloads now; the others reload when they're shown.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        pageTranslation.documentReplaced(on: self)
         if webView.window != nil {
             webView.reload()
         } else {

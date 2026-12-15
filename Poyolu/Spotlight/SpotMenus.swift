@@ -124,6 +124,10 @@ struct SpotPageMenu: View {
                 Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? "Start Page"))
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
+                if model.selectedMode == .normal && model.profiles.hasAdditionalProfiles {
+                    Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
+                        .font(.caption).lineLimit(1)
+                }
                 Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }
             Spacer(minLength: 4)
@@ -381,6 +385,26 @@ struct SpotPageMenu: View {
                 divider
                 listRow("Picture in Picture", symbol: "pip.enter") { then { model.togglePictureInPicture() } }
             }
+            if let tab = webTab, tab.pageTranslation.canTranslate(tab) {
+                divider
+                let showingOriginalAction = tab.pageTranslation.showsOriginalAction(for: tab)
+                listRow(showingOriginalAction ? "Show Original" : "Translate Page", symbol: "translate") {
+                    let revision = tab.readerNavigationRevision
+                    let url = tab.url
+                    then {
+                        guard model.selectedWebTab === tab, tab.readerNavigationRevision == revision, tab.url == url else { return }
+                        if showingOriginalAction {
+                            Task {
+                                if await tab.pageTranslation.showOriginal(on: tab), model.selectedWebTab === tab {
+                                    model.showToast("Showing original")
+                                }
+                            }
+                        } else {
+                            tab.pageTranslation.isChoosingLanguage = true
+                        }
+                    }
+                }
+            }
             divider
             listRow("Hide Distracting Items", symbol: "eye.slash") { then { model.setHidingItems(true) } }
                 .disabled(webTab == nil)
@@ -390,6 +414,10 @@ struct SpotPageMenu: View {
             divider
             listRow("New Tab", symbol: "plus") { then { model.newTab(mode: model.selectedMode, focus: false) } }
             divider
+            if model.profiles.hasAdditionalProfiles {
+                listRow("Sign-in Profiles", symbol: "person.2") { then { openSettings(.profiles) } }
+                divider
+            }
             listRow("New Private Tab", symbol: "eyeglasses") { then { model.newTab(mode: .private, focus: false) } }
             divider
             listRow("Close Tab", symbol: "xmark.square", destructive: true) { then { model.closeSelectedTab() } }

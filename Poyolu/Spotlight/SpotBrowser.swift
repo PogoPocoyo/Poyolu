@@ -160,6 +160,7 @@ struct SpotBrowser: View {
             }
             .ignoresSafeArea(.keyboard)
         }
+        .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: mode)
         .animation(Spot.pillMotion, value: isCompact)
         .animation(Spot.motion, value: hasStrip)
@@ -493,6 +494,7 @@ struct SpotBrowser: View {
                 // Choosing an empty group already opened its start page:
                 // type on that one rather than leave a spare behind.
                 if let selected = model.selectedTab, selected.mode == .normal, selected.url == nil,
+                   selected.profileID == model.profiles.preferredID,
                    model.spaces.spaceID(for: selected.id) == id {
                     model.spaces.setCurrent(id)
                 } else {
@@ -582,7 +584,7 @@ struct SpotBrowser: View {
                     if let tab = target, tab.url != nil {
                         let live = model.webTab(for: tab.id)?.snapshot
                         Color.white
-                        PagePicture(url: live == nil ? tab.url : nil, snapshot: live)
+                        PagePicture(url: live == nil ? tab.url : nil, snapshot: live, profileID: tab.profileID, isPrivate: tab.isPrivate)
                     } else {
                         // A new tab: the start page, over the real background.
                         VStack(spacing: 14) {
@@ -682,6 +684,22 @@ struct SpotBrowser: View {
                 .place(CGRect(x: 20, y: insets.top + 11, width: 44, height: 44))
                 .opacity(revealed ? 1 : 0)
                 .offset(y: revealed ? 0 : -80)
+                .allowsHitTesting(revealed)
+            }
+            if model.profiles.hasAdditionalProfiles && model.selectedMode == .normal {
+                Button {
+                    model.settingsStart = .profiles
+                    withAnimation(Spot.motion) { model.isShowingSettings = true }
+                } label: {
+                    Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
+                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                        .padding(.horizontal, 14).frame(height: 40)
+                        .spotGlass(Capsule(), tint: background == StartBackground.spotlight.rawValue ? Spot.darkGlass : nil)
+                }
+                .buttonStyle(SinkButtonStyle())
+                .frame(maxWidth: max(1, W - 155))
+                .position(x: W / 2, y: insets.top + 33)
+                .opacity(revealed ? 1 : 0)
                 .allowsHitTesting(revealed)
             }
             SpotCircleButton(symbol: "gearshape", label: "Settings", size: 44, iconSize: 20,
@@ -1472,7 +1490,7 @@ private struct SpotTabStrip: View {
         let dy = isDragging ? min(0, dragY) : 0
         return GeometryReader { proxy in
             ZStack(alignment: .bottomLeading) {
-                PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot)
+                PagePicture(url: tab.url, snapshot: model.webTab(for: tab.id)?.snapshot, profileID: tab.profileID, isPrivate: tab.isPrivate)
                 LinearGradient(stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.72), location: 1)],
                                startPoint: .top, endPoint: .bottom)
                 Text(AddressResolver.displayHost(for: tab.url))

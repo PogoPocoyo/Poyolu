@@ -221,6 +221,7 @@ struct TabSwitcherView: View {
                 PageCard(url: tab.url, title: tab.url == nil ? "Start Page" : tab.displayTitle,
                          site: tab.url == nil ? "Poyolu" : AddressResolver.displayHost(for: tab.url),
                          snapshot: model.webTab(for: tab.id)?.snapshot,
+                         profileID: tab.profileID, isPrivate: tab.isPrivate,
                          columns: count,
                          isSelected: tab.id == model.tabs.selectedID,
                          close: { withAnimation(.poyoluLand) { model.close(tab.id) } })

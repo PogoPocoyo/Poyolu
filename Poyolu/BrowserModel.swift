@@ -21,6 +21,8 @@ final class BrowserModel {
     private(set) var history: History
     private(set) var sitePreferences: SitePreferenceStore
     private(set) var privateSignIns: PrivateSignInExceptions
+    private(set) var profiles: SignInProfiles
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
 
     let blocker: ContentBlocker
     let downloads: DownloadManager
@@ -162,7 +164,10 @@ final class BrowserModel {
         history = History()
         sitePreferences = stateStore.load(SitePreferenceStore.self, from: "site-preferences.json") ?? SitePreferenceStore()
         privateSignIns = stateStore.load(PrivateSignInExceptions.self, from: "private-signins.json") ?? PrivateSignInExceptions()
-        tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior)
+        let profiles = stateStore.load(SignInProfiles.self, from: "sign-in-profiles.json") ?? SignInProfiles()
+        self.profiles = profiles
+        tabs = LaunchPlanner.restore(stateStore.loadSession(), behavior: settings.launchBehavior,
+                                     newTabProfileID: profiles.preferredID)
         bookmarks = BookmarkStore(store: stateStore)
         blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
         downloads = DownloadManager(stateStore: stateStore)
@@ -174,16 +179,16 @@ final class BrowserModel {
         }
         // Decode the open tabs' saved pictures in the background, so the tab
         // grid doesn't decode them on the main thread as it first draws.
-        PageShots.shared.prefetch(tabs.tabs(in: .normal).compactMap(\.url))
+        PageShots.shared.prefetch(tabs.tabs(in: .normal).filter { $0.profileID == nil }.compactMap(\.url))
         if settings.launchBehavior == .openEssentials {
             // Open on the start page of the Space last in use, not on any
             // start page (that would quietly switch Spaces at launch).
             let current = spaces.currentID
-            if let blank = tabs.tabs(in: .normal).last(where: { $0.url == nil && spaces.assignment[$0.id] == current }) {
+            if let blank = tabs.tabs(in: .normal).last(where: { $0.url == nil && $0.profileID == profiles.preferredID && spaces.assignment[$0.id] == current }) {
                 tabs.select(blank.id)
             } else if let selected = tabs.selected, spaces.assignment[selected.id] != nil,
                       spaces.assignment[selected.id] != current {
-                tabs.open(mode: .normal)
+                tabs.open(mode: .normal, profileID: profiles.preferredID)
             }
         }
         // The restored page's web view is NOT made here: see windowDidAppear.
@@ -287,6 +292,7 @@ final class BrowserModel {
         materializeSelectedTab()
         loadArchiveIfNeeded()
         archiveStaleTabs()
+        scheduleSiteCleanup()
     }
 
     // MARK: - Tab archive
@@ -412,6 +418,7 @@ final class BrowserModel {
         var title: String
         var spaceID: UUID
         var archivedAt: Date
+        var profileID: UUID? = nil
     }
 
     var archiveAfter: ArchiveAfter = ArchiveAfter(rawValue: UserDefaults.standard.string(forKey: ArchiveAfter.key) ?? "")
@@ -481,7 +488,7 @@ final class BrowserModel {
             }
             guard now.timeIntervalSince(last) > interval else { continue }
             if let url = tab.url {
-                moved.append(ArchivedTab(url: url, title: tab.title, spaceID: spaces.spaceID(for: tab.id), archivedAt: now))
+                moved.append(ArchivedTab(url: url, title: tab.title, spaceID: spaces.spaceID(for: tab.id), archivedAt: now, profileID: tab.profileID))
             }
             webTabs.removeValue(forKey: tab.id)?.tearDown()
             tabs.close(tab.id)
@@ -491,6 +498,7 @@ final class BrowserModel {
         archivedTabs.insert(contentsOf: moved, at: 0)
         if archivedTabs.count > 300 { archivedTabs.removeLast(archivedTabs.count - 300) }
         saveArchive()
+        scheduleSiteCleanup()
         syncSpaces()
         webViewRevision += 1
         scheduleSave()
@@ -502,7 +510,7 @@ final class BrowserModel {
         archivedTabs.removeAll { $0.id == archived.id }
         saveArchive()
         if spaces.space(archived.spaceID) != nil { spaces.setCurrent(archived.spaceID) }
-        newTab(mode: .normal, focus: false)
+        openInProfile(archived.profileID)
         load(archived.url)
     }
 
@@ -532,7 +540,7 @@ final class BrowserModel {
     }
 
     private func makeWebTab(for tab: TabRecord, storeID: UUID?) -> WebTab {
-        let webTab = WebTab(mode: tab.mode, privateStoreID: storeID, host: self)
+        let webTab = WebTab(mode: tab.mode, privateStoreID: storeID, profileID: tab.profileID, host: self)
         webTab.tabID = tab.id
         webTabs[tab.id] = webTab
         webViewRevision += 1
@@ -543,13 +551,13 @@ final class BrowserModel {
 
     /// Handles text submitted from the address bar.
     func submitAddress(_ text: String) {
-        guard let input = AddressResolver.resolve(text, engine: settings.searchEngine) else { return }
+        guard let input = AddressResolver.resolve(text, engine: settings.searchEngine, customTemplate: settings.customSearchTemplate) else { return }
         load(input.url)
     }
 
     /// Loads a URL in the selected tab, opening a normal tab if none exists.
     func load(_ url: URL) {
-        if tabs.selected == nil { tabs.open(mode: .normal) }
+        if tabs.selected == nil { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         guard let tab = tabs.selected else { return }
         let storeID = tab.mode == .private ? privateSignIns.storeID(for: url) : nil
         let webTab: WebTab
@@ -578,7 +586,7 @@ final class BrowserModel {
         if url.scheme?.lowercased() == "poyolu" {
             let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "url" })?.value
-            if let target, let resolved = AddressResolver.resolve(target, engine: settings.searchEngine) {
+            if let target, let resolved = AddressResolver.resolve(target, engine: settings.searchEngine, customTemplate: settings.customSearchTemplate) {
                 openInNewTab(resolved.url, mode: .normal)
             }
             return
@@ -591,7 +599,12 @@ final class BrowserModel {
     }
 
     private func openInNewTab(_ url: URL, mode: BrowsingMode, after sourceID: UUID? = nil) {
-        tabs.open(url: url, mode: mode, after: sourceID)
+        // A child belongs to its origin, even when the default for new tabs changed.
+        if let sourceID {
+            guard tabs.openLink(url, from: sourceID) != nil else { return }
+        } else {
+            tabs.open(url: url, mode: mode, profileID: profiles.preferredID)
+        }
         isShowingTabSwitcher = false
         materializeSelectedTab()
         scheduleSave()
@@ -601,7 +614,7 @@ final class BrowserModel {
 
     /// Opens a new tab on the start page; `focus` also opens search at once.
     func newTab(mode: BrowsingMode, focus: Bool = true) {
-        tabs.open(mode: mode)
+        tabs.open(mode: mode, profileID: profiles.preferredID)
         syncSpaces()
         isShowingTabSwitcher = false
         if focus { focusAddressBar() }
@@ -627,13 +640,14 @@ final class BrowserModel {
         let space = spaces.spaceID(for: id)
         // Normal tabs with a page can be reopened (hold + in the tab grid).
         if let closed, closed.mode == .normal, let url = closed.url {
-            recentlyClosed.insert(ClosedTab(url: url, title: closed.title, spaceID: space), at: 0)
+            recentlyClosed.insert(ClosedTab(url: url, title: closed.title, spaceID: space, profileID: closed.profileID), at: 0)
             if recentlyClosed.count > 20 { recentlyClosed.removeLast(recentlyClosed.count - 20) }
         }
         if pinnedTabIDs.contains(id) { pinnedTabIDs.removeAll { $0 == id } }
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
-        if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
+        if closed?.mode == .normal { scheduleSiteCleanup() }
+        if tabs.tabs.isEmpty { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
         // tab of that space takes over, or a fresh one if it was the last.
         if wasSelected, closed?.mode == .normal, let selected = tabs.selected,
@@ -643,7 +657,7 @@ final class BrowserModel {
                 tabs.select(next.id)
             } else {
                 spaces.setCurrent(space)
-                tabs.open(mode: .normal)
+                tabs.open(mode: .normal, profileID: profiles.preferredID)
             }
         }
         materializeSelectedTab()
@@ -658,7 +672,7 @@ final class BrowserModel {
     func closeAllPrivateTabs() {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
         tabs.closeAll(in: .private)
-        if tabs.tabs.isEmpty { tabs.open(mode: .normal) }
+        if tabs.tabs.isEmpty { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         materializeSelectedTab()
         webViewRevision += 1
         scheduleSave()
@@ -701,7 +715,7 @@ final class BrowserModel {
             tabs.select(target.id)
         } else {
             spaces.setCurrent(spaceID)
-            tabs.open(mode: .normal)
+            tabs.open(mode: .normal, profileID: profiles.preferredID)
         }
         materializeSelectedTab()
         scheduleSave()
@@ -715,6 +729,7 @@ final class BrowserModel {
         var url: URL
         var title: String
         var spaceID: UUID
+        var profileID: UUID? = nil
     }
 
     /// Recently closed normal tabs, newest first. Kept across launches
@@ -736,7 +751,7 @@ final class BrowserModel {
     func reopen(_ closed: ClosedTab) {
         recentlyClosed.removeAll { $0.id == closed.id }
         if spaces.space(closed.spaceID) != nil { spaces.setCurrent(closed.spaceID) }
-        newTab(mode: .normal, focus: false)
+        openInProfile(closed.profileID)
         load(closed.url)
     }
 
@@ -811,7 +826,7 @@ final class BrowserModel {
         }
         activePeek?.tearDown()
         let storeID = source.mode == .private ? privateSignIns.storeID(for: url) : nil
-        let peekTab = WebTab(mode: source.mode, privateStoreID: storeID, host: self)
+        let peekTab = WebTab(mode: source.mode, privateStoreID: storeID, profileID: source.profileID, host: self)
         peekSourceID = source.tabID
         adoptPeekOnDismiss = false
         activePeek = peekTab
@@ -835,6 +850,7 @@ final class BrowserModel {
     func peekDidDismiss() {
         guard let peekTab = activePeek else { return }
         activePeek = nil
+        if peekTab.mode == .normal { scheduleSiteCleanup() }
         defer {
             adoptPeekOnDismiss = false
             peekSourceID = nil
@@ -843,8 +859,8 @@ final class BrowserModel {
             peekTab.tearDown()
             return
         }
-        let record = tabs.openLink(url, title: peekTab.title, from: peekSourceID ?? UUID())
-            ?? tabs.open(url: url, title: peekTab.title, mode: peekTab.mode)
+        let record = tabs.open(url: url, title: peekTab.title, mode: peekTab.mode,
+                               after: peekSourceID, profileID: peekTab.profileID)
         peekTab.tabID = record.id
         webTabs[record.id] = peekTab
         webViewRevision += 1
@@ -1198,7 +1214,7 @@ final class BrowserModel {
         mutateHistory(.forgetSite(site), saveImmediately: true)
         sitePreferences.forgetSite(site)
         try? stateStore.save(sitePreferences, to: "site-preferences.json")
-        let store = WKWebsiteDataStore.default()
+        let store = SignInStores.store(for: selectedMode == .normal ? selectedTab?.profileID : profiles.preferredID)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         let records = await store.dataRecords(ofTypes: types)
         let matching = records.filter { SiteKey.host($0.displayName, belongsTo: site) }
@@ -1335,6 +1351,7 @@ final class BrowserModel {
     /// Locks Private tabs (if enabled) when Poyolu goes to the background.
     func appDidEnterBackground() {
         leftApp = true
+        scheduleSiteCleanup(immediate: true)
         saveNow()
         // Don't lose the last second of history if iOS ends Poyolu in the background.
         if historySaveTask != nil { saveHistoryNow() }
@@ -1395,12 +1412,67 @@ final class BrowserModel {
         }
         BackupCodec.apply(pending.document, to: &essentials, tabs: &tabs)
         if tabs.selected == nil {
-            if let first = tabs.tabs.first { tabs.select(first.id) } else { tabs.open(mode: .normal) }
+            if let first = tabs.tabs.first { tabs.select(first.id) } else { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         }
         materializeSelectedTab()
         webViewRevision += 1
         saveEssentials()
         saveNow()
+    }
+
+    // MARK: - Sign-in profiles
+
+    /// Existing tabs retain their own profile. Switching opens a new start
+    /// page instead of silently submitting a signed-in URL to another account.
+    func openInProfile(_ id: UUID?) {
+        tabs.open(mode: .normal, profileID: id)
+        syncSpaces()
+        isShowingTabSwitcher = false
+        scheduleSave()
+    }
+
+    @discardableResult
+    func saveProfiles(_ change: (inout SignInProfiles) -> Void) -> Bool {
+        var draft = profiles
+        change(&draft)
+        do {
+            try stateStore.save(draft, to: "sign-in-profiles.json")
+            profiles = draft
+            scheduleSiteCleanup()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Debounce tab bursts. Re-check both the user's opt-in and *all*
+    /// normal tabs (including dormant restored tabs) after WebKit returns.
+    /// Never broaden a selected record name to a parent domain.
+    private func scheduleSiteCleanup(immediate: Bool = false) {
+        cleanupTask?.cancel()
+        guard profiles.all.contains(where: { !$0.autoClear.isEmpty }) else { return }
+        cleanupTask = Task { [weak self] in
+            if !immediate { try? await Task.sleep(for: .milliseconds(650)) }
+            guard !Task.isCancelled, let self else { return }
+            let types = WKWebsiteDataStore.allWebsiteDataTypes()
+            for profile in self.profiles.all where !profile.autoClear.isEmpty {
+                guard !Task.isCancelled else { return }
+                let store = SignInStores.store(for: profile.id)
+                let records = await store.dataRecords(ofTypes: types)
+                guard !Task.isCancelled else { return }
+                let live = (Array(self.webTabs.values) + [self.activePeek, self.linkPreview].compactMap { $0 })
+                    .filter { $0.mode == .normal && $0.profileID == profile.id }
+                // A provisional page can still be redirected to this site.
+                guard !live.contains(where: { $0.isLoading || $0.webView.isLoading }) else { continue }
+                let hosts = live.compactMap { $0.webView.url?.host }
+                let matching = records.filter { record in
+                    profile.autoClear.contains(SiteKey.normalizedHost(record.displayName)) &&
+                    self.profiles.mayClear(record: record.displayName, in: profile.id,
+                                           tabs: self.tabs.tabs, extraHosts: hosts)
+                }
+                if !matching.isEmpty { await store.removeData(ofTypes: types, for: matching) }
+            }
+        }
     }
 
     // MARK: - Saving
@@ -1485,12 +1557,13 @@ extension BrowserModel: WebTabHost {
 
     func webTabDidFinishLoad(_ webTab: WebTab) {
         recordHistory(webTab)
+        if webTab.mode == .normal { scheduleSiteCleanup() }
     }
 
     func webTab(_ webTab: WebTab, previewFor url: URL) -> WebTab {
         if let old = linkPreview { old.tearDown() }
         let storeID = webTab.mode == .private ? privateSignIns.storeID(for: url) : nil
-        let preview = WebTab(mode: webTab.mode, privateStoreID: storeID, host: self)
+        let preview = WebTab(mode: webTab.mode, privateStoreID: storeID, profileID: webTab.profileID, host: self)
         preview.load(url)
         linkPreview = preview
         return preview
@@ -1505,15 +1578,15 @@ extension BrowserModel: WebTabHost {
             // It takes over the preview's page if it has one, so the page
             // doesn't load again.
             let sourceID = webTab.tabID ?? tabs.selectedID ?? UUID()
-            if let preview = linkPreview {
+            if let preview = linkPreview, preview.mode == webTab.mode, preview.profileID == webTab.profileID {
                 linkPreview = nil
-                let record = tabs.openLink(preview.url ?? url, title: preview.title, from: sourceID, select: false)
-                    ?? tabs.open(url: url, title: preview.title, mode: webTab.mode, select: false)
+                let record = tabs.open(url: preview.url ?? url, title: preview.title, mode: webTab.mode,
+                                       after: sourceID, select: false, profileID: webTab.profileID)
                 preview.tabID = record.id
                 webTabs[record.id] = preview
                 webViewRevision += 1
-            } else if tabs.openLink(url, from: sourceID, select: false) == nil {
-                tabs.open(url: url, mode: webTab.mode, select: false)
+            } else {
+                tabs.open(url: url, mode: webTab.mode, after: sourceID, select: false, profileID: webTab.profileID)
             }
             syncSpaces()
             scheduleSave()
@@ -1536,6 +1609,7 @@ extension BrowserModel: WebTabHost {
             guard let self, self.linkPreview === preview else { return }
             self.linkPreview = nil
             preview.tearDown()
+            if preview.mode == .normal { self.scheduleSiteCleanup() }
         }
     }
 
@@ -1558,7 +1632,7 @@ extension BrowserModel: WebTabHost {
 
     func webTab(_ webTab: WebTab, needsStore storeID: UUID?, toLoad url: URL) {
         if webTab === activePeek {
-            let replacement = WebTab(mode: webTab.mode, privateStoreID: storeID, host: self)
+            let replacement = WebTab(mode: webTab.mode, privateStoreID: storeID, profileID: webTab.profileID, host: self)
             webTab.tearDown()
             activePeek = replacement
             replacement.load(url)

@@ -59,10 +59,10 @@ final class PageShots {
     }
 
     /// The same page, whatever its #fragment.
-    static func key(for page: URL) -> String {
+    static func key(for page: URL, profileID: UUID? = nil) -> String {
         var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
         components?.fragment = nil
-        return components?.string ?? page.absoluteString
+        return (profileID.map { $0.uuidString + "|" } ?? "") + (components?.string ?? page.absoluteString)
     }
 
     func hasShot(for page: URL?) -> Bool {
@@ -71,8 +71,8 @@ final class PageShots {
     }
 
     /// The saved snapshot of a page, if there is one.
-    func image(for page: URL?) -> UIImage? {
-        guard isEnabled, let page, let name = files[Self.key(for: page)] else { return nil }
+    func image(for page: URL?, profileID: UUID? = nil) -> UIImage? {
+        guard isEnabled, let page, let name = files[Self.key(for: page, profileID: profileID)] else { return nil }
         if let cached = cache.object(forKey: name as NSString) { return cached }
         guard let image = Self.load(folder.appendingPathComponent(name)) else { return nil }
         cache.setObject(image, forKey: name as NSString)
@@ -134,9 +134,9 @@ final class PageShots {
     }
 
     /// Saves a snapshot of a page (replacing an older one).
-    func save(_ image: UIImage, for page: URL) {
+    func save(_ image: UIImage, for page: URL, profileID: UUID? = nil) {
         guard isEnabled else { return }
-        let key = Self.key(for: page)
+        let key = Self.key(for: page, profileID: profileID)
         let name = Self.fileName(for: key)
         let destination = folder.appendingPathComponent(name)
         let cache = cache
@@ -191,9 +191,11 @@ final class PageShots {
 struct PagePicture: View {
     let url: URL?
     var snapshot: UIImage? = nil
+    var profileID: UUID? = nil
+    var isPrivate = false
 
     var body: some View {
-        let shot = PageShots.shared.image(for: url) ?? snapshot
+        let shot = isPrivate ? snapshot : (PageShots.shared.image(for: url, profileID: profileID) ?? snapshot)
         Color(white: 0.13)
             .overlay(alignment: .top) {
                 if let shot {
