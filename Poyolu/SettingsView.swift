@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Settings > Advanced: what opens at launch, downloads, backups, the
-/// version and performance timings.
+/// performance timings.
 struct AdvancedSettingsView: View {
     @Environment(BrowserModel.self) private var model
 
@@ -44,8 +44,7 @@ struct AdvancedSettingsView: View {
                 Text("Backups include your shared Essentials and the active profile’s open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
             }
 
-            Section("About") {
-                LabeledContent("Version", value: Self.versionString)
+            Section("Diagnostics") {
                 NavigationLink("Performance") {
                     PerformanceView()
                 }
@@ -135,18 +134,60 @@ struct AdvancedSettingsView: View {
         }
     }
 
-    static var versionString: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(version) (\(build))"
-    }
-
     static func backupFilename() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         return "Poyolu Backup \(formatter.string(from: Date()))"
+    }
+}
+
+/// The CI build ID is embedded in distributed IPAs; keep it separate from
+/// Apple's bundle build number so existing signing/version metadata stays intact.
+struct AppBuildIdentity {
+    let version: String
+    let build: String
+
+    init(info: [String: Any]) {
+        version = info["CFBundleShortVersionString"] as? String ?? "Unavailable"
+        if let run = info["PoyoluBuildNumber"] as? String, Int(run).map({ $0 > 0 }) == true {
+            build = run
+        } else if let bundleBuild = info["CFBundleVersion"] as? String, !bundleBuild.isEmpty {
+            build = "Local (\(bundleBuild))"
+        } else {
+            build = "Local"
+        }
+    }
+}
+
+struct AboutSettingsView: View {
+    private let identity = AppBuildIdentity(info: Bundle.main.infoDictionary ?? [:])
+
+    // Update this list when cutting a new user-facing build.
+    private let changes = [
+        "Translate longer pages and open articles in Reader more reliably.",
+        "Force a wider desktop layout on sites that still look mobile.",
+        "Undo a hidden item or restore all hidden items for a site. Choices are saved on normal tabs.",
+        "Use the cleaner page menu or tap the checkmark in the tab overview to return to the Start Page."
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: identity.version)
+                LabeledContent("Build", value: identity.build)
+            } footer: {
+                Text("The version labels the release. The build identifies the exact package you installed.")
+            }
+
+            Section("What’s New") {
+                ForEach(changes, id: \.self) { change in
+                    Text(change)
+                }
+            }
+        }
+        .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -5,7 +5,7 @@ import UIKit
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
     case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
-    case privacyReport, secureDNS, profiles
+    case privacyReport, secureDNS, profiles, about
 }
 
 /// Settings as one full page, laid out as in the Spotlight mockup: a
@@ -63,6 +63,10 @@ struct SettingsView: View {
         case .passwords:
             PasswordsSettingsView()
                 .environment(model)
+                .scrollContentBackground(.hidden)
+                .background(Spot.pageBackground.ignoresSafeArea())
+        case .about:
+            AboutSettingsView()
                 .scrollContentBackground(.hidden)
                 .background(Spot.pageBackground.ignoresSafeArea())
         case .advanced:
@@ -172,6 +176,7 @@ private struct SettingsRootPane: View {
             Color.clear.frame(height: 14)
             SpotGroup {
                 SpotLinkRow(title: "Advanced") { open(.advanced) }
+                SpotLinkRow(title: "About") { open(.about) }
             }
             .skyRise(3)
             Text("Poyolu for iPhone")

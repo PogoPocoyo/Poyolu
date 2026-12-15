@@ -71,6 +71,11 @@ jobs:
         run: |
           APP="build/Build/Products/Release-iphoneos/Poyolu.app"
           test -d "$APP"
+          # Stamp the unsigned package with the same build number as its filename.
+          # Leave CFBundleVersion (including the share extension) unchanged.
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_NUMBER" "$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :PoyoluBuildNumber' "$APP/Info.plist")" = "$GITHUB_RUN_NUMBER"
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           (cd dist && zip -qry Poyolu-unsigned.ipa Payload)
