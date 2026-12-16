@@ -997,6 +997,26 @@ extension WebTab: WKNavigationDelegate {
 // MARK: - UI
 
 extension WebTab: WKUIDelegate {
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        let permissions: [SitePermission]
+        switch type {
+        case .camera: permissions = [.camera]
+        case .microphone: permissions = [.microphone]
+        case .cameraAndMicrophone: permissions = [.camera, .microphone]
+        @unknown default: decisionHandler(.deny); return
+        }
+        decisionHandler(canUsePermission(permissions, origin: origin, frame: frame) ? .prompt : .deny)
+    }
+
+    @available(iOS 27.0, *)
+    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        decisionHandler(canUsePermission([.location], origin: origin, frame: frame) ? .prompt : .deny)
+    }
+
     /// Long-pressing a link shows ONE menu, the system's, with Quick Peek as
     /// its preview (the real page, loading live) and Poyolu's own actions
     /// under it. (Returning nil here would show WebKit's own link menu,
