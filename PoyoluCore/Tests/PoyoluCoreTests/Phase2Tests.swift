@@ -114,6 +114,44 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertEqual(LinkPolicy.externalLink(scheme: "javascript", isMainFrame: true, userTapped: true, setting: .openTappedLinks), .block)
     }
 
+    func testPrivateTabsBlockExternalAppsRegardlessOfSettingsOrNavigationSource() {
+        for setting in ExternalAppSetting.allCases {
+            for userTapped in [true, false] {
+                for mainFrame in [true, false] {
+                    for scheme in ["youtube", "mailto", "tel", "itms-apps"] {
+                        XCTAssertEqual(LinkPolicy.externalLink(scheme: scheme, isMainFrame: mainFrame,
+                                                               userTapped: userTapped, setting: setting,
+                                                               mode: .private), .block)
+                    }
+                    for scheme in ["https", "http", "about", "blob", "data"] {
+                        XCTAssertEqual(LinkPolicy.externalLink(scheme: scheme, isMainFrame: mainFrame,
+                                                               userTapped: userTapped, setting: setting,
+                                                               mode: .private), .loadInPage)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPrivateWebLinksSuppressAppHandoffButKeepAnchorHandling() {
+        let source = URL(string: "https://news.example.com/story#top")!
+        let other = URL(string: "https://videos.example.net/watch?id=1")!
+        let anchor = URL(string: "https://news.example.com/story#more")!
+        func shouldReplay(_ destination: URL, mode: BrowsingMode = .private,
+                          frame: Bool = true, tapped: Bool = true, newWindow: Bool = false) -> Bool {
+            LinkPolicy.shouldLoadPrivateLinkInWebView(from: source, to: destination, mode: mode,
+                                                     isMainFrame: frame, userTapped: tapped,
+                                                     opensNewWindow: newWindow)
+        }
+        XCTAssertTrue(shouldReplay(other))
+        XCTAssertTrue(shouldReplay(other, newWindow: true))
+        XCTAssertFalse(shouldReplay(anchor))
+        XCTAssertTrue(shouldReplay(anchor, newWindow: true))
+        XCTAssertFalse(shouldReplay(other, mode: .normal))
+        XCTAssertFalse(shouldReplay(other, frame: false))
+        XCTAssertFalse(shouldReplay(other, tapped: false), "The replacement load must not recurse")
+    }
+
     func testUnsolicitedRedirects() {
         let a = URL(string: "https://news.example.com/story")!
         let b = URL(string: "https://spam.example.net/win")!

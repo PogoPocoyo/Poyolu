@@ -1737,6 +1737,7 @@ extension BrowserModel: WebTabHost {
     }
 
     func webTab(_ webTab: WebTab, wantsToOpenExternal url: URL, userTapped: Bool) {
+        guard webTab.mode != .private else { return }
         if userTapped {
             UIApplication.shared.open(url)
         } else {

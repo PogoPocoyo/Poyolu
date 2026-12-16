@@ -762,7 +762,7 @@ extension WebTab: WKNavigationDelegate {
         }
 
         switch LinkPolicy.externalLink(scheme: destination.scheme, isMainFrame: isMainFrame, userTapped: userTapped,
-                                       setting: host?.externalAppSetting ?? .alwaysAsk) {
+                                       setting: host?.externalAppSetting ?? .alwaysAsk, mode: mode) {
         case .loadInPage:
             break
         case .block:
@@ -777,6 +777,21 @@ extension WebTab: WKNavigationDelegate {
 
         guard isMainFrame, ["http", "https"].contains(destination.scheme?.lowercased() ?? "") else {
             return (.allow, preferences)
+        }
+
+        let opensNewWindow = navigationAction.targetFrame == nil
+        if LinkPolicy.shouldLoadPrivateLinkInWebView(from: webView.url, to: destination,
+                                                    mode: mode, isMainFrame: isMainFrame,
+                                                    userTapped: userTapped, opensNewWindow: opensNewWindow) {
+            if opensNewWindow, let host {
+                host.webTab(self, wantsNewTabWith: navigationAction.request)
+            } else {
+                // A programmatic load suppresses Universal Link handoff. It
+                // returns here as .other, then runs the usual site policies.
+                pageFinishedLoading = false
+                webView.load(navigationAction.request)
+            }
+            return (.cancel, preferences)
         }
 
         // HTTPS-only: go to the secure version of a plain-HTTP address
