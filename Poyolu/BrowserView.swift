@@ -126,8 +126,8 @@ struct BrowserView: View {
             presenting: model.pendingExternalURL
         ) { url in
             Button("Open") {
-                UIApplication.shared.open(url)
                 model.pendingExternalURL = nil
+                if model.selectedMode != .private { UIApplication.shared.open(url) }
             }
             Button("Cancel", role: .cancel) { model.pendingExternalURL = nil }
         } message: { url in

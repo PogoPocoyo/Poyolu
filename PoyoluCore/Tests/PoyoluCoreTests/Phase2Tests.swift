@@ -152,6 +152,24 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertFalse(shouldReplay(other, tapped: false), "The replacement load must not recurse")
     }
 
+    func testPrivateScriptedWebLinkRequiresRecentTapAndDoesNotReplayItsOwnLoad() {
+        let source = URL(string: "https://search.example.com/results")!
+        let target = URL(string: "https://video.example.net/watch")!
+        func replay(_ url: URL = target, mode: BrowsingMode = .private,
+                    method: String = "GET", loaded: Bool = true, seconds: Double? = 0.3) -> Bool {
+            LinkPolicy.shouldReplayPrivateScriptedLink(from: source, to: url, mode: mode,
+                                                       method: method, pageFinishedLoading: loaded,
+                                                       secondsSinceUserInteraction: seconds)
+        }
+        XCTAssertTrue(replay())
+        XCTAssertFalse(replay(mode: .normal))
+        XCTAssertFalse(replay(method: "POST"))
+        XCTAssertFalse(replay(loaded: false))
+        XCTAssertFalse(replay(seconds: nil))
+        XCTAssertFalse(replay(seconds: 1.5))
+        XCTAssertFalse(replay(source))
+    }
+
     func testUnsolicitedRedirects() {
         let a = URL(string: "https://news.example.com/story")!
         let b = URL(string: "https://spam.example.net/win")!

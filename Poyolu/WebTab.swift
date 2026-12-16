@@ -852,6 +852,16 @@ extension WebTab: WKNavigationDelegate {
                                                 pageFinishedLoading: true, secondsSinceUserInteraction: seconds) {
                 return (.cancel, preferences)
             }
+            if !opensNewWindow, LinkPolicy.shouldReplayPrivateScriptedLink(
+                from: webView.url, to: destination, mode: mode, method: navigationAction.request.httpMethod,
+                pageFinishedLoading: pageFinishedLoading, secondsSinceUserInteraction: seconds
+            ) {
+                // No user activation on the replacement load. Clear the
+                // completed-page flag so the replacement cannot replay itself.
+                pageFinishedLoading = false
+                webView.load(navigationAction.request)
+                return (.cancel, preferences)
+            }
         }
 
         // Private tabs switch stores when entering or leaving a Stay Signed In site.

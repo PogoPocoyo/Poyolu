@@ -61,6 +61,21 @@ public enum LinkPolicy {
         return true
     }
 
+    /// Some links use a click handler that starts a GET instead of letting
+    /// the anchor navigate. WebKit reports those as .other, not .linkActivated.
+    public static func shouldReplayPrivateScriptedLink(from source: URL?, to destination: URL,
+                                                       mode: BrowsingMode, method: String?,
+                                                       pageFinishedLoading: Bool,
+                                                       secondsSinceUserInteraction: Double?) -> Bool {
+        guard pageFinishedLoading, let source, let origin = SiteKey.site(for: source),
+              let target = SiteKey.site(for: destination), origin != target,
+              (method ?? "GET").uppercased() == "GET",
+              let seconds = secondsSinceUserInteraction, seconds >= 0, seconds < 1.5 else { return false }
+
+        return shouldLoadPrivateLinkInWebView(from: source, to: destination, mode: mode,
+                                              isMainFrame: true, userTapped: true, opensNewWindow: false)
+    }
+
     /// Whether a main-frame navigation looks like an unsolicited redirect:
     /// a script or meta-refresh sending an already loaded page to another
     /// site without the user interacting recently.
