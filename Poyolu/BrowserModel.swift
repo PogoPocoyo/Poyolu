@@ -699,6 +699,13 @@ final class BrowserModel {
         scheduleSave()
     }
 
+    func showPrivateStartPage() {
+        tabs.showPrivateStartPage()
+        isShowingTabSwitcher = false
+        materializeSelectedTab()
+        scheduleSave()
+    }
+
     func closeSelectedTab() {
         if let id = tabs.selectedID { close(id) }
     }

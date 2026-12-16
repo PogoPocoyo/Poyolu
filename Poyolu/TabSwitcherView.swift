@@ -351,7 +351,10 @@ struct TabSwitcherView: View {
                     }
                 } else {
                     Button(role: .destructive) {
-                        withAnimation(.poyoluLand) { model.closeAllPrivateTabs() }
+                        withAnimation(.poyoluLand) {
+                            model.closeAllPrivateTabs()
+                            model.showPrivateStartPage()
+                        }
                     } label: {
                         Label("Close All Private Tabs", systemImage: "xmark")
                     }

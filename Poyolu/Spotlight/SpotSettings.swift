@@ -348,6 +348,8 @@ private struct SettingsRootPane: View {
     let open: (SettingsPane) -> Void
     let close: () -> Void
     @State private var query = ""
+    @State private var entranceRevealed = false
+    @Environment(\.settingsMotionEnabled) private var motionEnabled
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -363,6 +365,19 @@ private struct SettingsRootPane: View {
                     open(result)
                 }
             }
+        }
+        // NavigationStack mounts its root asynchronously. Drive the cascade
+        // from the mounted pane, not the parent overlay's background timer.
+        .environment(\.settingsRisen, entranceRevealed)
+        .task(id: motionEnabled) {
+            guard motionEnabled else {
+                entranceRevealed = true
+                return
+            }
+            guard !entranceRevealed else { return }
+            do { try await Task.sleep(for: .milliseconds(64)) }
+            catch { return }
+            entranceRevealed = true
         }
     }
 
@@ -1143,7 +1158,11 @@ private struct SkyRise: ViewModifier {
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown ? 0 : lift)
-            .animation(motion ? .timingCurve(0.22, 0.9, 0.24, 1, duration: 0.55).delay(delay) : nil, value: risen)
+            .animation(motion && enabled && risen
+                ? .timingCurve(0.22, 0.9, 0.24, 1, duration: 0.55).delay(delay) : nil,
+                       value: risen)
+            .allowsHitTesting(shown)
+            .accessibilityHidden(!shown)
     }
 }
 

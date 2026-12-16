@@ -785,11 +785,7 @@ struct SpotBrowser: View {
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion) {
             switch target {
             case .privateTabs:
-                if let blank = model.tabs.tabs(in: .private).last(where: { $0.url == nil }) {
-                    model.select(blank.id)
-                } else {
-                    model.newTab(mode: .private, focus: false)
-                }
+                model.showPrivateStartPage()
             case .space(let id):
                 model.spaces.setCurrent(id)
                 if let blank = model.tabsInSpace(id).last(where: {

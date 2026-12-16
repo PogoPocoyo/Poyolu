@@ -72,6 +72,17 @@ public struct TabStore: Equatable, Sendable {
         tabs.filter { $0.mode == mode }
     }
 
+    /// Enters the blank Incognito start page without reopening any website.
+    /// Keep the last normal tab intact so the user can return to it later.
+    public mutating func showPrivateStartPage() {
+        if selected?.isPrivate == true && selected?.url == nil { return }
+        if let blank = tabs.last(where: { $0.isPrivate && $0.url == nil }) {
+            select(blank.id)
+        } else {
+            open(mode: .private)
+        }
+    }
+
     /// Opens a tab. It is placed after `sourceID` when given (links opened from
     /// a page stay next to it), otherwise at the end of its mode's tabs.
     @discardableResult

@@ -431,17 +431,19 @@ struct SpotOverview: View, Equatable {
     /// Closes a tab. Once only start pages are left, the grid gives way to
     /// the start page itself, as closing every tab in Safari does.
     private func closeTab(_ id: UUID) {
+        if isPrivate {
+            withAnimation(reduceMotion ? nil : Spot.motion) {
+                model.close(id)
+                // The grid may be showing Incognito while a normal tab is
+                // selected underneath it. Stay in the section being closed.
+                if tabs.isEmpty { model.showPrivateStartPage() }
+            }
+            return
+        }
         withAnimation(.easeOut(duration: 0.26)) { model.close(id) }
         guard tabs.isEmpty else { return }
         // No website tabs left in this group: back to the start page.
-        if isPrivate {
-            let normal = model.tabsInSpace(model.spaces.currentID)
-            if let blank = normal.first(where: { $0.url == nil }) ?? normal.last {
-                model.select(blank.id)
-            } else {
-                model.newTab(mode: .normal, focus: false)
-            }
-        } else if let blank = sectionTabs.first(where: { $0.url == nil }) {
+        if let blank = sectionTabs.first(where: { $0.url == nil }) {
             if blank.id != model.tabs.selectedID { model.select(blank.id) }
         } else {
             model.newTab(mode: .normal, focus: false)
@@ -1051,6 +1053,13 @@ struct SpotOverview: View, Equatable {
     }
 
     private func closeAll() {
+        if isPrivate {
+            withAnimation(reduceMotion ? nil : Spot.motion) {
+                model.closeAllPrivateTabs()
+                model.showPrivateStartPage()
+            }
+            return
+        }
         let ids = tabs.map(\.id)
         guard let last = ids.last else { return }
         for id in ids.dropLast() { model.close(id) }
