@@ -324,6 +324,10 @@ struct SpotPageMenu: View {
                 model.updateSelectedSiteBar { $0.shrink = !shrink }
             }
             divider
+            if let webTab, let origin = SitePermissionRules.origin(of: webTab.webView.url) {
+                SpotSitePermissions(tab: webTab, origin: origin)
+                divider
+            }
             listRow("Custom Style…", symbol: "paintbrush.pointed") { then { model.isEditingSiteStyle = true } }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))
