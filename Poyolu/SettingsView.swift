@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// performance timings.
 struct AdvancedSettingsView: View {
     @Environment(BrowserModel.self) private var model
+    let open: (SettingsPane) -> Void
 
     @State private var exportFile: BackupFile?
     @State private var isExporting = false
@@ -30,9 +31,8 @@ struct AdvancedSettingsView: View {
             }
 
             Section("Browsing") {
-                NavigationLink("Downloads") {
-                    DownloadSettingsView().environment(model).toolbar(.visible, for: .navigationBar)
-                }
+                SpotLinkRow(title: "Downloads") { open(.downloads) }
+                    .listRowInsets(EdgeInsets())
             }
 
             Section {
@@ -45,9 +45,8 @@ struct AdvancedSettingsView: View {
             }
 
             Section("Diagnostics") {
-                NavigationLink("Performance") {
-                    PerformanceView().toolbar(.visible, for: .navigationBar)
-                }
+                SpotLinkRow(title: "Performance") { open(.performance) }
+                    .listRowInsets(EdgeInsets())
             }
         }
         .navigationTitle("Advanced")

@@ -5,7 +5,7 @@ import UIKit
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
     case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
-    case privacyReport, secureDNS, profiles, about, appearance, filters, privateSignIns, downloads
+    case privacyReport, secureDNS, profiles, about, appearance, filters, privateSignIns, downloads, performance
 }
 
 enum SettingsAppearance {
@@ -20,6 +20,8 @@ struct SettingsView: View {
     @Environment(\.settingsRisen) private var risen
     @AppStorage(SettingsAppearance.motionKey) private var animations = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage(SettingsAppearance.flatKey) private var flat = false
     private var motion: Animation? { animations && !reduceMotion ? Spot.motion : nil }
 
     var body: some View {
@@ -35,6 +37,7 @@ struct SettingsView: View {
         .animation(motion, value: risen)
         .environment(\.colorScheme, .dark)
         .environment(\.settingsDone, close)
+        .environment(\.spotGroupGlass, !flat && !reduceTransparency)
         .environment(\.settingsMotionEnabled, motion != nil)
         .containerBackground(Color.clear, for: .navigation)
         .tint(.white)
@@ -82,7 +85,7 @@ struct SettingsView: View {
             }
         case .advanced:
             SettingsFormPane(title: "Advanced", back: back) {
-                AdvancedSettingsView()
+                AdvancedSettingsView(open: open)
             }
         case .filters:
             SettingsFormPane(title: "Filter lists", back: back) {
@@ -92,6 +95,8 @@ struct SettingsView: View {
             SettingsFormPane(title: "Private sign-ins", back: back) {
                 PrivateSignInsView()
             }
+        case .performance:
+            SettingsFormPane(title: "Performance", back: back) { PerformanceView() }
         case .downloads:
             SettingsFormPane(title: "Downloads", back: back) {
                 DownloadSettingsView()
@@ -119,7 +124,7 @@ struct SettingsView: View {
     }
 }
 
-/// The title and controls share one row; there's no independent top bar.
+/// Shared inline title and navigation. No system navigation bar is shown.
 private struct SettingsHeading: View {
     let title: String
     var root = false
@@ -128,7 +133,17 @@ private struct SettingsHeading: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if !root { SpotCircleButton(symbol: "chevron.backward", label: "Back", action: back) }
+            if !root {
+                Button(action: back) {
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background { SettingsControlSurface(shape: Circle()) }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+            }
             Text(title)
                 .font(root ? .largeTitle.bold() : .title2.bold())
                 .accessibilityAddTraits(.isHeader)
@@ -136,13 +151,24 @@ private struct SettingsHeading: View {
             Button("Done", action: root ? back : done)
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .background(.thinMaterial, in: Capsule())
+                .frame(minWidth: 44, minHeight: 44)
+                .background { SettingsControlSurface(shape: Capsule()) }
+                .contentShape(Capsule())
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.top, 10)
         .foregroundStyle(.white)
+    }
+}
+
+private struct SettingsControlSurface<S: Shape>: View {
+    @Environment(\.spotGroupGlass) private var glass
+    let shape: S
+
+    var body: some View {
+        if glass { shape.fill(.thinMaterial) }
+        else { shape.fill(Color.white.opacity(0.10)) }
     }
 }
 
@@ -152,18 +178,42 @@ private struct SettingsFormPane<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(spacing: 6) {
-            SettingsHeading(title: title, back: back).padding(.horizontal, 16)
-            content
-                .scrollContentBackground(.hidden)
-                .scrollDismissesKeyboard(.interactively)
+        SettingsPaneLayout(title: title, back: back) {
+            content.scrollContentBackground(.hidden)
         }
-        .containerBackground(Color.clear, for: .navigation)
-        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
-/// A custom pane's frame: page background, scrolling column, no system bar.
+/// Places Form and custom panes in the same navigation and scrolling chrome.
+private struct SettingsPaneLayout<Content: View>: View {
+    let title: String
+    var root = false
+    let back: () -> Void
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(spacing: 8) {
+            SettingsHeading(title: title, root: root, back: back)
+                .padding(.horizontal, 16)
+                .skyRise(-1, enabled: root)
+            content
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
+        }
+        .foregroundStyle(.white)
+        .containerBackground(Color.clear, for: .navigation)
+        .toolbar(.hidden, for: .navigationBar)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .onEnded { value in
+                    guard !root, value.startLocation.x < 28, value.translation.width > 80,
+                          abs(value.translation.height) < value.translation.width * 0.6 else { return }
+                    back()
+                }
+        )
+    }
+}
+
 private struct SpotPane<Content: View>: View {
     let title: String
     var large = false
@@ -171,28 +221,36 @@ private struct SpotPane<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                SettingsHeading(title: title, root: large, back: back)
-                    .skyRise(large ? -1 : 0, enabled: large)
-                content
-                Color.clear.frame(height: 40)
+        SettingsPaneLayout(title: title, root: large, back: back) {
+            ScrollView {
+                VStack(spacing: 0) { content }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 32)
             }
-            .padding(.horizontal, 16)
-            .foregroundStyle(.white)
         }
-        .scrollIndicators(.hidden)
-        .scrollDismissesKeyboard(.interactively)
-        .containerBackground(Color.clear, for: .navigation)
-        .environment(\.spotGroupGlass, true)
-        .toolbar(.hidden, for: .navigationBar)
-        // The bar is hidden, so swiping from the edge goes back by hand.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20)
-                .onEnded { value in
-                    if value.startLocation.x < 28, value.translation.width > 80 { back() }
-                }
-        )
+    }
+}
+
+/// Matching choice rows for Settings, with an announced selection.
+private struct SettingsChoiceRow: View {
+    let title: String
+    var subtitle: String? = nil
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            SpotRow(title: title, subtitle: subtitle) {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Spot.accent)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -233,19 +291,9 @@ private struct SettingsAppearancePane: View {
     }
 
     private func backgroundOption(_ title: String, subtitle: String, useFlat: Bool) -> some View {
-        Button {
+        SettingsChoiceRow(title: title, subtitle: subtitle, selected: flat == useFlat) {
             flat = useFlat
-        } label: {
-            SpotRow(title: title, subtitle: subtitle) {
-                if flat == useFlat {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(Spot.accent)
-                        .accessibilityHidden(true)
-                }
-            }
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(flat == useFlat ? .isSelected : [])
     }
 }
 
@@ -283,6 +331,7 @@ private struct SettingsIndex {
         .init("Passwords", "Apple Passwords and AutoFill", "login credential keychain passkeys ios", .passwords),
         .init("Downloads", "Choose where files are saved", "save folder files download", .downloads),
         .init("Advanced", "Launch behavior, backup and performance", "import export restore diagnostic startup history", .advanced),
+        .init("Performance", "Launch timings, recent page loads and crash reports", "diagnostics startup crash speed logs", .performance),
         .init("About", "Version, build number and What’s New", "release notes changelog install ipa", .about)
     ]
 
@@ -404,13 +453,12 @@ private struct SettingsRootPane: View {
         }
         .padding(.horizontal, 14)
         .frame(minHeight: 50)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 19))
+        .background { SettingsControlSurface(shape: RoundedRectangle(cornerRadius: 19)) }
     }
 
     private var categories: some View {
         VStack(spacing: 0) {
-            SpotLabel("Customize")
-            SpotGroup {
+            category("Customize", step: 1) {
                 Button { open(.custom) } label: {
                     HStack(spacing: 14) {
                         BackgroundPreview(spotlight: background == StartBackground.spotlight.rawValue, cornerRadius: 14)
@@ -431,36 +479,39 @@ private struct SettingsRootPane: View {
                 .buttonStyle(.plain)
                 SpotLinkRow(title: "Settings appearance", subtitle: "Frosted Glass, Flat Gray and motion") { open(.appearance) }
             }
-            .skyRise(1)
-            SpotLabel("Browse & protect")
-            SpotGroup {
+            category("Browse & protect", step: 2) {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
                 SpotLinkRow(title: "Privacy and blocking",
                             value: model.settings.contentBlocking ? "On" : "Off") { open(.privacy) }
                 SpotLinkRow(title: "Sign-in profiles", value: model.profiles.label(for: model.profiles.preferredID)) { open(.profiles) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
-            .skyRise(2)
-            Color.clear.frame(height: 14)
-            SpotGroup {
+            category("Tabs and websites", step: 3) {
                 SpotLinkRow(title: "Tabs & Spaces", value: model.archiveAfter == .never ? "Keep open"
                             : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
                 SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
             }
-            .skyRise(3)
-            SpotLabel("On this device")
-            SpotGroup {
+            category("On this device", step: 4) {
                 SpotLinkRow(title: "Downloads", subtitle: "Choose where files are saved") { open(.downloads) }
                 SpotLinkRow(title: "Advanced", subtitle: "Launch, backups and performance") { open(.advanced) }
                 SpotLinkRow(title: "About") { open(.about) }
             }
-            .skyRise(4)
             Text("Poyolu for iPhone")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
                 .padding(.vertical, 22)
                 .skyRise(5)
         }
+    }
+
+    private func category<Content: View>(_ title: String, step: Int,
+                                         @ViewBuilder rows: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            SpotLabel(title)
+                .accessibilityAddTraits(.isHeader)
+            SpotGroup { rows() }
+        }
+        .skyRise(step)
     }
 
     private var websitesSummary: String {
@@ -538,21 +589,11 @@ private struct EnginePane: View {
 
     var body: some View {
         SpotPane(title: "Search engine", back: back) {
-            Color.clear.frame(height: 18)
             SpotGroup {
                 ForEach(SearchEngine.allCases.filter { $0 != .custom }, id: \.self) { engine in
-                    Button {
+                    SettingsChoiceRow(title: engine.displayName, selected: model.settings.searchEngine == engine) {
                         model.updateSettings { $0.searchEngine = engine }
-                    } label: {
-                        SpotRow(title: engine.displayName) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Spot.accent)
-                                .opacity(model.settings.searchEngine == engine ? 1 : 0)
-                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(model.settings.searchEngine == engine ? .isSelected : [])
                 }
             }
             SpotCustomSearchEditor().padding(.top, 14)
@@ -568,24 +609,15 @@ private struct TabsPane: View {
     let back: () -> Void
 
     var body: some View {
-        SpotPane(title: "Tabs", back: back) {
+        SpotPane(title: "Tabs & Spaces", back: back) {
             SpotLabel("Tab overview")
             SpotTabOrganizerSettings()
             SpotLabel("Archive tabs")
             SpotGroup {
                 ForEach(BrowserModel.ArchiveAfter.allCases) { option in
-                    Button {
+                    SettingsChoiceRow(title: option.title, selected: model.archiveAfter == option) {
                         model.archiveAfter = option
-                    } label: {
-                        SpotRow(title: option.title) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Spot.accent)
-                                .opacity(model.archiveAfter == option ? 1 : 0)
-                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(model.archiveAfter == option ? .isSelected : [])
                 }
             }
             Text("Tabs you haven't looked at for this long move to their Space's archive. Pinned tabs, the current tab and Private tabs stay.")
@@ -643,7 +675,6 @@ private struct WebsitesPane: View {
 
     var body: some View {
         SpotPane(title: "Websites", back: back) {
-            Color.clear.frame(height: 18)
             SpotGroup {
                 SpotToggleRow(title: "Dark pages",
                               subtitle: "Darken sites that have no dark look of their own",
@@ -658,19 +689,11 @@ private struct WebsitesPane: View {
             SpotLabel("Dark page shade")
             SpotGroup {
                 ForEach(DarkShade.allCases) { shade in
-                    Button {
+                    SettingsChoiceRow(title: shade.title,
+                                      subtitle: shade == .black ? "True black, for OLED screens" : "Dark gray, like the system's dark mode",
+                                      selected: model.darkShade == shade) {
                         model.darkShade = shade
-                    } label: {
-                        SpotRow(title: shade.title,
-                                subtitle: shade == .black ? "True black, for OLED screens" : "Dark grey, like the system's dark mode") {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Spot.accent)
-                                .opacity(model.darkShade == shade ? 1 : 0)
-                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(model.darkShade == shade ? .isSelected : [])
                 }
             }
             SpotLabel("Site data")
@@ -697,7 +720,7 @@ private struct PrivacyPane: View {
 
     var body: some View {
         SpotPane(title: "Privacy and blocking", back: back) {
-            Color.clear.frame(height: 18)
+            SpotLabel("Content blocking")
             SpotGroup {
                 SpotToggleRow(title: "Content blocking", subtitle: "Block trackers and ads on every site",
                               isOn: model.settings.contentBlocking) { on in
@@ -707,6 +730,7 @@ private struct PrivacyPane: View {
                 SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
                             value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
             }
+            SpotLabel("Tracking protection")
             SpotGroup {
                 SpotToggleRow(title: "Clean links", subtitle: "Remove tracking bits like utm_ from links you open, copy and share",
                               isOn: model.cleanLinks) { on in
@@ -722,17 +746,9 @@ private struct PrivacyPane: View {
             SpotLabel("Links to other apps")
             SpotGroup {
                 ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
-                    Button {
+                    SettingsChoiceRow(title: setting.displayName, selected: model.settings.externalApps == setting) {
                         model.updateSettings { $0.externalApps = setting }
-                    } label: {
-                        SpotRow(title: setting.displayName) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Spot.accent)
-                                .opacity(model.settings.externalApps == setting ? 1 : 0)
-                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
             SpotLabel("Private browsing")
@@ -1268,20 +1284,11 @@ private struct SecureDNSPane: View {
     var body: some View {
         let dns = model.secureDNS
         SpotPane(title: "Secure DNS", back: back) {
-            Color.clear.frame(height: 18)
             SpotGroup {
                 ForEach(DNSProvider.allCases) { provider in
-                    Button {
+                    SettingsChoiceRow(title: provider.name, subtitle: provider.detail, selected: dns.provider == provider) {
                         Task { await dns.choose(provider) }
-                    } label: {
-                        SpotRow(title: provider.name, subtitle: provider.detail) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Spot.accent)
-                                .opacity(dns.provider == provider ? 1 : 0)
-                        }
                     }
-                    .buttonStyle(.plain)
                     .disabled(dns.isWorking)
                 }
             }
