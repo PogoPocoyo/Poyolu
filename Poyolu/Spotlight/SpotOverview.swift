@@ -7,6 +7,7 @@ import SwiftUI
 /// top to show the Settings gear.
 struct SpotOverview: View, Equatable {
     @Environment(BrowserModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let size: CGSize
     let insets: EdgeInsets
     let cardFrames: CardFrames
@@ -56,13 +57,26 @@ struct SpotOverview: View, Equatable {
     // Safari-style reordering: hold a card to lift it, drag it, and the
     // other cards slide aside live; let go and it settles in its new slot.
     // Hold and let go without moving for the card's menu.
-    @State private var dragID: UUID?
-    @State private var dragOrder: [UUID]?
-    @State private var dragPoint: CGPoint?
-    @State private var dragGrab: CGSize = .zero
-    @State private var dragStart: CGPoint?
-    @State private var dragSlot: CGRect = .zero
-    @State private var dragHover: TabSection?
+    private struct CardLift {
+        let id: UUID
+        let section: TabSection
+        let original: [UUID]
+        let indices: [UUID: Int]
+        let source: Int
+        let slots: TabDragSlots
+        let start: CGPoint
+        let anchor: CGRect
+        var target: Int
+        var point: CGPoint
+        var hasMoved = false
+        var hover: TabSection?
+    }
+    @State private var cardLift: CardLift?
+    private var dragID: UUID? { cardLift?.id }
+    private var dragHover: TabSection? { cardLift?.hover }
+    private var reorderMotion: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)
+    }
     /// Where each group sits in the switcher, for dropping a lifted card on
     /// it. Not observed: only read while dragging.
     @State private var segmentFrames = SegmentFrames()
@@ -137,6 +151,7 @@ struct SpotOverview: View, Equatable {
                 .frame(width: W, height: H)
                 .onTapGesture { if groupsMenu { withAnimation(Spot.motion) { groupsMenu = false } } }
             grid
+            liftedCard
             searchField
             gear
             if groupsMenu { groupsPanel }
@@ -160,6 +175,7 @@ struct SpotOverview: View, Equatable {
             Button("Cancel", role: .cancel) { renaming = nil }
         }
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
+            if !showing { cancelLift() }
             if showing {
                 shown = model.overviewSection ?? currentSection
                 groupsMenu = false
@@ -170,6 +186,7 @@ struct SpotOverview: View, Equatable {
             }
         }
         .onChange(of: model.profiles.preferredID) { _, _ in
+            cancelLift()
             shown = currentSection
             query = ""
             searching = false
@@ -177,8 +194,15 @@ struct SpotOverview: View, Equatable {
             pillOffset = 0
         }
         .onAppear { shown = currentSection }
+        .onDisappear { cancelLift() }
+        .onChange(of: size) { _, _ in cancelLift() }
+        .onChange(of: overviewSize) { _, _ in cancelLift() }
+        .onChange(of: layout) { _, _ in cancelLift() }
+        .onChange(of: canReorder) { _, _ in cancelLift() }
+        .onChange(of: model.isPrivateLocked) { _, locked in if locked && isPrivate { cancelLift() } }
         .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
         .onChange(of: shown, initial: true) { _, section in
+            if cardLift?.section != section { cancelLift() }
             if case .space(let id) = section { shownGroupChanged(id) } else { shownGroupChanged(nil) }
         }
     }
@@ -194,12 +218,8 @@ struct SpotOverview: View, Equatable {
     // MARK: Grid
 
     private var grid: some View {
-        let base = gridTabs
-        let list = dragOrder.map { order in
-            let byID = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
-            return order.compactMap { byID[$0] }
-        } ?? base
-        let cardWidth = max(1, (W - 32 - 14 * CGFloat(columnCount - 1)) / CGFloat(columnCount))
+        let list = gridTabs
+        let cardWidth = tabCardWidth
         let groups = TabArrangement.arrange(list, sort: sort, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {
@@ -235,8 +255,7 @@ struct SpotOverview: View, Equatable {
                         tabCards(groups.first?.tabs ?? [], width: cardWidth)
                     }
                 }
-                .animation(dragID == nil ? .easeOut(duration: 0.26) : .spring(response: 0.32, dampingFraction: 0.82),
-                           value: list.map(\.id))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: list.map(\.id))
             }
         }
         .contentMargins(.top, insets.top + (searchShown ? 68 : 17), for: .scrollContent)
@@ -253,7 +272,7 @@ struct SpotOverview: View, Equatable {
             GridScrollSample(topInset: geometry.contentInsets.top,
                              position: geometry.contentOffset.y + geometry.contentInsets.top)
         } action: { old, new in
-            guard searchPull == .tracking, abs(new.topInset - old.topInset) < 0.5 else { return }
+            guard dragID == nil, searchPull == .tracking, abs(new.topInset - old.topInset) < 0.5 else { return }
             let reveal = !gearShown && (new.position < -24 ||
                 (new.position < 40 && new.position < old.position - 4))
             let hide = gearShown && new.position > old.position + 4
@@ -267,18 +286,43 @@ struct SpotOverview: View, Equatable {
     private func tabCards(_ tabs: [TabRecord], width: CGFloat) -> some View {
         ForEach(tabs, id: \.id) { tab in
             card(tab, width: width)
-                .zIndex(dragID == tab.id || menuTab == tab.id ? 10 : 0)
+                .zIndex(menuTab == tab.id ? 10 : 0)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
         }
     }
 
+    private var tabCardWidth: CGFloat {
+        max(1, (W - 32 - 14 * CGFloat(columnCount - 1)) / CGFloat(columnCount))
+    }
+
     private func card(_ tab: TabRecord, width: CGFloat) -> some View {
+        cardContent(tab, width: width)
+            .scaleEffect(menuTab == tab.id ? 1.04 : 1)
+            .offset(previewShift(for: tab.id))
+            // Keep the original recognizer in place for the whole lift.
+            .opacity(dragID == tab.id ? 0 : 1)
+            .offset(x: swipeID == tab.id ? swipeX : 0)
+            .opacity(swipeID == tab.id ? max(0, 1 - abs(swipeX) / (W * 0.8)) : 1)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if dragID == nil, let frame = cardFrames[tab.id] { open(tab.id, frame) }
+            }
+            .gesture(liftGesture(tab))
+            .gesture(swipeGesture(tab, width: width))
+            .accessibilityElement(children: .contain)
+            .accessibilityActions {
+                Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
+                Button("Close Tab") { closeTab(tab.id) }
+            }
+    }
+
+    private func cardContent(_ tab: TabRecord, width: CGFloat, lifted: Bool = false) -> some View {
         let selected = tab.id == model.tabs.selectedID && model.selectedMode == tab.mode
         let rowHeight = overviewSize.listRowHeight
         return Group {
             if layout == .list {
                 HStack(spacing: 12) {
-                    preview(tab, selected: selected, radius: 10)
+                    preview(tab, selected: selected, radius: 10, recordsFrame: !lifted)
                         .frame(width: rowHeight - 10, height: rowHeight - 16)
                     VStack(alignment: .leading, spacing: 3) {
                         tabTitle(tab)
@@ -295,7 +339,7 @@ struct SpotOverview: View, Equatable {
                 .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
             } else {
                 VStack(spacing: 0) {
-                    preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22)
+                    preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22, recordsFrame: !lifted)
                         .overlay(alignment: .topTrailing) { closeButton(tab) }
                         .frame(width: width, height: overviewSize == .large ? min(width * 0.95, H * 0.62) : width * 1.372)
                     tabTitle(tab, showProfile: true)
@@ -304,26 +348,9 @@ struct SpotOverview: View, Equatable {
                 }
             }
         }
-        // The card itself lifts and follows the finger.
-        .scaleEffect(dragID == tab.id ? 1.07 : (menuTab == tab.id ? 1.04 : 1))
-        .shadow(color: .black.opacity(dragID == tab.id ? 0.45 : 0), radius: 24, y: 18)
-        .offset(dragID == tab.id ? dragShift(tab.id) : .zero)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: dragID == tab.id)
-        // Swiped sideways, the card follows the finger and fades.
-        .offset(x: swipeID == tab.id ? swipeX : 0)
-        .opacity(swipeID == tab.id ? max(0, 1 - abs(swipeX) / (W * 0.8)) : 1)
-        .contentShape(Rectangle())
-        .onTapGesture { if let frame = cardFrames[tab.id] { open(tab.id, frame) } }
-        .gesture(liftGesture(tab))
-        .gesture(swipeGesture(tab, width: width))
-        .accessibilityElement(children: .contain)
-        .accessibilityActions {
-            Button(model.pinnedTabIDs.contains(tab.id) ? "Unpin Tab" : "Pin Tab") { model.togglePinned(tab.id) }
-            Button("Close Tab") { closeTab(tab.id) }
-        }
     }
 
-    private func preview(_ tab: TabRecord, selected: Bool, radius: CGFloat) -> some View {
+    private func preview(_ tab: TabRecord, selected: Bool, radius: CGFloat, recordsFrame: Bool) -> some View {
         GeometryReader { proxy in
             let live = model.webTab(for: tab.id)?.snapshot
             ZStack(alignment: .top) {
@@ -341,8 +368,10 @@ struct SpotOverview: View, Equatable {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
-            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in record(frame, for: tab.id) }
+            .onAppear { if recordsFrame { record(proxy.frame(in: .named("spot")), for: tab.id) } }
+            .onChange(of: proxy.frame(in: .named("spot"))) { _, frame in
+                if recordsFrame { record(frame, for: tab.id) }
+            }
             .opacity(hiddenCard == tab.id ? 0 : 1)
         }
     }
@@ -505,7 +534,6 @@ struct SpotOverview: View, Equatable {
                 // could keep the first group's action, so it renamed the
                 // wrong one.)
                 .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { shown = .space(space.id) }
                     model.enterSpace(space.id)
                     startRenaming(spaceID: space.id)
@@ -551,7 +579,6 @@ struct SpotOverview: View, Equatable {
             // As in Safari, name it straight away (or keep the default).
             startRenaming(spaceID: space.id, new: true)
         }
-        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     /// Deletes a group. Its tabs aren't lost: they move to the first
@@ -576,7 +603,6 @@ struct SpotOverview: View, Equatable {
     }
 
     private func selectGroup(_ section: TabSection) {
-        if shown != section { UISelectionFeedbackGenerator().selectionChanged() }
         withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
             pillOffset = 0
             shown = section
@@ -842,7 +868,6 @@ struct SpotOverview: View, Equatable {
             let flick = dx + velocity * 0.2
             if abs(dx) > width * 0.45 || (abs(flick) > width * 1.2 && abs(velocity) > 500) {
                 let direction: CGFloat = (abs(flick) > abs(dx) ? flick : dx) < 0 ? -1 : 1
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(.easeOut(duration: 0.2)) { swipeX = direction * W }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
                     closeTab(tab.id)
@@ -864,103 +889,105 @@ struct SpotOverview: View, Equatable {
 
     private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
         CardLiftGesture { point in
-            // Not while this tab's page is still landing in its card.
-            guard swipeID == nil, hiddenCard != tab.id else { return }
-            if dragID == nil { lift(tab) }
-            guard dragID == tab.id else { return }
-            let slot = dragSlot
-            dragStart = point
-            dragGrab = CGSize(width: point.x - slot.minX, height: point.y - slot.minY)
-            dragPoint = point
+            guard swipeID == nil, cardLift == nil, hiddenCard != tab.id,
+                  let frame = cardFrames[tab.id], !frame.isEmpty else { return }
+            let order = gridTabs.map(\.id)
+            guard let source = order.firstIndex(of: tab.id) else { return }
+            let anchor = layout == .list
+                ? CGRect(x: 16, y: frame.midY - overviewSize.listRowHeight / 2,
+                         width: tabCardWidth, height: overviewSize.listRowHeight)
+                : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height + 28)
+            let slots = TabDragSlots(anchor: anchor, anchorIndex: source, columns: columnCount,
+                                     count: order.count, gapX: 14, gapY: 16)
+            groupsMenu = false
+            menuTab = nil
+            searchPull = .idle
+            cardLift = CardLift(id: tab.id, section: shown, original: order,
+                                indices: Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) }),
+                                source: source, slots: slots, start: point, anchor: anchor,
+                                target: source, point: point)
         } moved: { point in
-            guard dragID == tab.id else { return }
-            dragPoint = point
-            reorder(at: point)
-        } ended: {
+            updateLift(tab.id, at: point)
+        } ended: { point in
+            updateLift(tab.id, at: point)
             if dragID == tab.id { drop() }
+        } cancelled: {
+            if dragID == tab.id { cancelLift() }
         }
     }
 
-    private func lift(_ tab: TabRecord) {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        withAnimation(Spot.motion) { groupsMenu = false; menuTab = nil }
-        dragOrder = canReorder ? gridTabs.map(\.id) : nil
-        dragSlot = cardFrames[tab.id] ?? .zero
-        dragID = tab.id
-        dragPoint = nil
-        dragStart = nil
-        dragHover = nil
-    }
-
-    /// How far the lifted card sits from its slot, so it stays under the
-    /// finger while its slot moves.
-    private func dragShift(_ id: UUID) -> CGSize {
-        guard let point = dragPoint else { return .zero }
-        let slot = currentSlot(of: id) ?? dragSlot
-        return CGSize(width: point.x - dragGrab.width - slot.minX, height: point.y - dragGrab.height - slot.minY)
-    }
-
-    /// Where the lifted card's slot is now, worked out from a card that
-    /// isn't moving (the lifted card's own measured frame includes its drag).
-    private func currentSlot(of id: UUID) -> CGRect? {
-        guard let order = dragOrder, let index = order.firstIndex(of: id),
-              let ref = order.first(where: { $0 != id && cardFrames[$0] != nil }),
-              let refIndex = order.firstIndex(of: ref), let frame = cardFrames[ref] else { return nil }
-        let dx = frame.width + 14
-        let dy = (layout == .list ? overviewSize.listRowHeight : frame.height + 28) + 16
-        return CGRect(x: frame.minX + CGFloat(index % columnCount - refIndex % columnCount) * dx,
-                      y: frame.minY + CGFloat(index / columnCount - refIndex / columnCount) * dy,
-                      width: frame.width, height: frame.height)
-    }
-
-    /// Slides the other cards aside as the lifted one passes over them, or
-    /// lights a tab group in the pill when it hovers there.
-    private func reorder(at point: CGPoint) {
-        guard let id = dragID else { return }
-        let hover = segmentFrames.section(containing: point)
-        if hover != dragHover {
-            if hover != nil { UISelectionFeedbackGenerator().selectionChanged() }
-            dragHover = hover
+    @ViewBuilder private var liftedCard: some View {
+        if let lift = cardLift, let tab = model.tabs.tab(lift.id) {
+            cardContent(tab, width: lift.anchor.width, lifted: true)
+                .scaleEffect(reduceMotion ? 1 : 1.07)
+                .shadow(color: .black.opacity(0.45), radius: 24, y: 18)
+                .position(x: lift.anchor.midX + lift.point.x - lift.start.x,
+                          y: lift.anchor.midY + lift.point.y - lift.start.y)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transaction { $0.animation = nil }
         }
-        guard canReorder, hover == nil, var order = dragOrder,
-              let target = order.first(where: { other in
-                  guard other != id, let frame = cardFrames[other] else { return false }
-                  if layout == .list {
-                      return CGRect(x: 16, y: frame.midY - overviewSize.listRowHeight / 2,
-                                    width: W - 32, height: overviewSize.listRowHeight).contains(point)
-                  }
-                  return frame.contains(point)
-              }),
-              let from = order.firstIndex(of: id), let to = order.firstIndex(of: target) else { return }
-        order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
-        UISelectionFeedbackGenerator().selectionChanged()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { dragOrder = order }
+    }
+
+    private func previewShift(for id: UUID) -> CGSize {
+        guard let lift = cardLift, let index = lift.indices[id], index != lift.source else { return .zero }
+        let next = TabDragSlots.previewIndex(of: index, lifting: lift.source, targeting: lift.target)
+        let original = lift.slots.frame(for: index)
+        let proposed = lift.slots.frame(for: next)
+        return CGSize(width: proposed.minX - original.minX, height: proposed.minY - original.minY)
+    }
+
+    private var dragViewport: CGRect {
+        let top = insets.top + (searchShown ? 56 : 0)
+        return CGRect(x: 0, y: top, width: W, height: max(0, rowY - top))
+    }
+
+    private func updateLift(_ id: UUID, at point: CGPoint) {
+        guard var lift = cardLift, lift.id == id else { return }
+        lift.point = point
+        lift.hasMoved = lift.hasMoved || hypot(point.x - lift.start.x, point.y - lift.start.y) > 10
+        let hover: TabSection? = groupPickerFrame.contains(point) && !isPrivate
+            ? segmentFrames.exactSection(containing: point) : nil
+        if case .space(let spaceID) = hover, hover != shown, model.spaces.space(spaceID) != nil {
+            lift.hover = hover
+        } else {
+            lift.hover = nil
+        }
+        let previousTarget = lift.target
+        if canReorder, lift.hasMoved, lift.hover == nil, dragViewport.contains(point),
+           let target = lift.slots.index(at: point) {
+            lift.target = target
+        }
+        if lift.target != previousTarget {
+            withAnimation(reorderMotion) { cardLift = lift }
+        } else {
+            cardLift = lift
+        }
+    }
+
+    private func cancelLift() {
+        guard cardLift != nil else { return }
+        withAnimation(reorderMotion) { cardLift = nil }
     }
 
     private func drop() {
-        guard let id = dragID, let tab = model.tabs.tab(id) else {
-            dragID = nil
-            dragOrder = nil
+        guard let lift = cardLift, lift.section == shown,
+              let tab = model.tabs.tab(lift.id), gridTabs.map(\.id) == lift.original else {
+            cancelLift()
             return
         }
-        let moved = dragStart.flatMap { start in dragPoint.map { hypot($0.x - start.x, $0.y - start.y) } } ?? 0
-        let order = dragOrder ?? []
-        let hover = dragHover
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-            if case .space(let spaceID) = hover, model.tabs.tab(tab.id)?.mode == .normal,
-               model.spaces.spaceID(for: tab.id) != spaceID {
+        withAnimation(reorderMotion) {
+            if lift.hasMoved, case .space(let spaceID) = lift.hover, tab.mode == .normal {
                 model.moveTab(tab.id, toSpace: spaceID)
                 model.showToast("Moved to \(model.spaces.space(spaceID).map(groupName) ?? "group")")
-            } else if canReorder, moved > 10, let index = order.firstIndex(of: tab.id), order != gridTabs.map(\.id) {
-                model.moveTab(tab.id, before: index + 1 < order.count ? order[index + 1] : nil)
-            } else if moved <= 10 {
+            } else if canReorder, lift.hasMoved, lift.target != lift.source, dragViewport.contains(lift.point) {
+                let index = TabDragSlots.insertionAnchor(lifting: lift.source, targeting: lift.target,
+                                                        count: lift.original.count)
+                model.moveTab(tab.id, before: index.map { lift.original[$0] })
+            } else if !lift.hasMoved {
                 menuTab = tab.id
             }
-            dragID = nil
-            dragOrder = nil
-            dragPoint = nil
-            dragStart = nil
-            dragHover = nil
+            cardLift = nil
         }
     }
 
@@ -1091,9 +1118,5 @@ final class SegmentFrames {
 
     func exactSection(containing point: CGPoint) -> TabSection? {
         frames.first { $0.value.contains(point) }?.key
-    }
-
-    func section(containing point: CGPoint) -> TabSection? {
-        frames.first { $0.value.insetBy(dx: -4, dy: -10).contains(point) }?.key
     }
 }

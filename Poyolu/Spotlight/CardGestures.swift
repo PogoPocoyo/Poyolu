@@ -11,11 +11,13 @@ struct CardLiftGesture: UIGestureRecognizerRepresentable {
     /// The hold was recognized, at this point in the "spot" space.
     let began: (CGPoint) -> Void
     let moved: (CGPoint) -> Void
-    let ended: () -> Void
+    let ended: (CGPoint) -> Void
+    let cancelled: () -> Void
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let recognizer = UILongPressGestureRecognizer()
         recognizer.minimumPressDuration = minimumDuration
+        recognizer.numberOfTouchesRequired = 1
         recognizer.allowableMovement = 10
         return recognizer
     }
@@ -25,7 +27,8 @@ struct CardLiftGesture: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began: began(point)
         case .changed: moved(point)
-        case .ended, .cancelled, .failed: ended()
+        case .ended: ended(point)
+        case .cancelled, .failed: cancelled()
         default: break
         }
     }
