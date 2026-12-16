@@ -389,7 +389,7 @@ struct SpotBrowser: View {
         instant.disablesAnimations = true
         withTransaction(instant) {
             transition = .fade
-            model.close(draft.id)
+            model.close(draft.id, keepPrivateMode: false)
             model.select(previous)
         }
         // Back to the grid on the section + was pressed in (Private stays
