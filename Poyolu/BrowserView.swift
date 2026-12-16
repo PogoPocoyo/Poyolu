@@ -12,6 +12,7 @@ struct BrowserView: View {
     @AppStorage(SettingsAppearance.flatKey) private var settingsFlat = false
     @State private var settingsMounted = false
     @State private var settingsRisen = false
+    @State private var settingsDismissal: UUID?
     @State private var settingsTask: Task<Void, Never>?
 
     var body: some View {
@@ -48,6 +49,11 @@ struct BrowserView: View {
                         .animation(settingsAnimations && !reduceMotion ? .easeOut(duration: 0.22) : nil,
                                    value: settingsRisen)
                     }
+                    // Fade the entire Settings layer together, including its
+                    // material, headings, and search results.
+                    .opacity(settingsDismissal == nil ? 1 : 0)
+                    .allowsHitTesting(settingsDismissal == nil)
+                    .accessibilityHidden(settingsDismissal != nil)
                     .accessibilityElement(children: .contain)
                     .transition(.identity)
                     .zIndex(6)
@@ -58,22 +64,29 @@ struct BrowserView: View {
             guard settingsAnimations && !reduceMotion else {
                 settingsMounted = showing
                 settingsRisen = showing
+                settingsDismissal = nil
                 return
             }
             if showing {
+                settingsDismissal = nil
                 settingsMounted = true
                 // One frame on screen hidden, then rise.
                 settingsTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(16))
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, model.isShowingSettings else { return }
                     settingsRisen = true
                 }
-            } else {
-                settingsRisen = false
-                settingsTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(700))
-                    guard !Task.isCancelled, !model.isShowingSettings else { return }
+            } else if settingsMounted {
+                // Do not run the entry cascade in reverse: its delayed
+                // labels would remain after the glass had disappeared.
+                let dismissal = UUID()
+                withAnimation(.easeInOut(duration: 0.22), completionCriteria: .removed) {
+                    settingsDismissal = dismissal
+                } completion: {
+                    guard settingsDismissal == dismissal, !model.isShowingSettings else { return }
                     settingsMounted = false
+                    settingsRisen = false
+                    settingsDismissal = nil
                 }
             }
         }
