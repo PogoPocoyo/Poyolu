@@ -88,6 +88,15 @@ final class WebTab: NSObject, Identifiable {
     /// A small picture of the visible page, for the drifting background and
     /// the tab overview's cards.
     private(set) var snapshot: UIImage?
+    private var snapshotPage: URL?
+    private var snapshotNavigationRevision: UInt64?
+    /// Reuse the overview snapshot only for the same document, not the
+    /// previous website while a new page is loading in this WebView.
+    var viewportSnapshot: UIImage? {
+        guard !isLoading, let url, url == snapshotPage,
+              snapshotNavigationRevision == readerNavigationRevision else { return nil }
+        return snapshot
+    }
     /// The colour the page asks browsers to use (its theme colour, or the
     /// colour behind its content), for tinting the island.
     private(set) var siteColor: UIColor?
@@ -195,6 +204,8 @@ final class WebTab: NSObject, Identifiable {
         guard webView.window != nil, webView.bounds.width > 1, webView.url != nil,
               force || now - lastSnapshot > 1.2 else { return }
         lastSnapshot = now
+        let page = webView.url
+        let revision = readerNavigationRevision
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = NSNumber(value: 400)
         configuration.afterScreenUpdates = false
@@ -210,7 +221,13 @@ final class WebTab: NSObject, Identifiable {
                 let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
                     image.draw(in: CGRect(origin: .zero, size: target))
                 }
-                Task { @MainActor in self?.snapshot = small }
+                Task { @MainActor in
+                    guard let self, self.readerNavigationRevision == revision,
+                          self.webView.url == page else { return }
+                    self.snapshotPage = page
+                    self.snapshotNavigationRevision = revision
+                    self.snapshot = small
+                }
             }
         }
     }

@@ -25,6 +25,7 @@ enum PageTransition: Equatable {
 struct SpotBrowser: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(StartLook.welcomeKey) private var showsWelcome = true
     @AppStorage(StartLook.tabsStripKey) private var showsStrip = false
     @AppStorage(StartLook.backgroundKey) private var background = StartBackground.haze.rawValue
@@ -865,7 +866,9 @@ struct SpotBrowser: View {
         .padding(insets)
         .frame(width: W, height: H, alignment: .topLeading)
         .background {
-            if hasPage { Color.black }
+            if let webTab = model.selectedWebTab {
+                pageEdgeBackdrop(for: webTab)
+            }
         }
         .frame(width: W, height: inTabs ? card.height / k : H, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -878,6 +881,30 @@ struct SpotBrowser: View {
                    value: pinch)
         .allowsHitTesting(mode == .page)
         .accessibilityHidden(mode == .tabs || mode == .home)
+    }
+
+    /// Continue the page behind the system bars, without extending WebKit's
+    /// viewport or placing anything interactive under the notch.
+    private func pageEdgeBackdrop(for tab: WebTab) -> some View {
+        let fallback = tab.siteColor ?? (tab.mode == .private ? .black : .white)
+        return ZStack {
+            Color(uiColor: fallback)
+            if !reduceTransparency, let shot = tab.viewportSnapshot,
+               insets.top + insets.bottom + insets.leading + insets.trailing > 0 {
+                Image(uiImage: shot)
+                    .resizable()
+                    .interpolation(.low)
+                    .frame(width: W, height: H)
+                    .blur(radius: 22, opaque: true)
+                    .saturation(isPrivate ? 0 : 1)
+                    .overlay(Color(uiColor: fallback).opacity(0.18))
+                    .clipped()
+            }
+            // The browser uses light system indicators in both modes.
+            Color.black.opacity(fallback.prefersDarkInk ? 0.54 : 0.14)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// Whether the tab grid shows the current page, blurred, behind it.
