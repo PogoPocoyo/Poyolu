@@ -10,7 +10,8 @@ struct BrowserProxyEndpoint: Equatable {
 
     init?(_ text: String) {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URLComponents(string: input),
+        guard input.range(of: #"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$"#, options: [.regularExpression, .caseInsensitive]) != nil,
+              let url = URLComponents(string: input),
               url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
               url.path.isEmpty, url.query == nil, url.fragment == nil,
               let host = url.host?.lowercased(), !host.isEmpty, host.utf8.count <= 253,
