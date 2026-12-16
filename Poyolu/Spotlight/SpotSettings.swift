@@ -29,8 +29,8 @@ struct SettingsView: View {
                     destination(pane)
                 }
         }
-        // Opened straight on an inner pane: that pane fades in and out
-        // (the root's groups rise and sink on their own).
+        // Opened straight on an inner pane: that pane fades in while
+        // the root uses its entrance cascade. The browser owns dismissal.
         .opacity(risen || path.isEmpty ? 1 : 0)
         .animation(motion, value: risen)
         .environment(\.colorScheme, .dark)
@@ -115,7 +115,7 @@ struct SettingsView: View {
     }
 
     private func close() {
-        withAnimation(motion) { model.isShowingSettings = false }
+        model.isShowingSettings = false
     }
 }
 
@@ -1104,8 +1104,8 @@ private struct SpotGroupGlassKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// False while Settings is arriving or leaving: its groups wait below,
-    /// faded, and rise into place when this turns true.
+    /// False before the opening cascade: groups wait below, faded,
+    /// and rise into place when this turns true.
     var settingsRisen: Bool {
         get { self[SettingsRisenKey.self] }
         set { self[SettingsRisenKey.self] = newValue }
@@ -1128,20 +1128,18 @@ extension EnvironmentValues {
     }
 }
 
-/// One piece of the Settings root floating up into place, each a little
-/// later and from a little further down than the one above it; leaving,
-/// they sink away in the opposite order.
+/// One piece of the Settings entrance cascade, each floating in a little
+/// later and from a little further down than the one above it.
 private struct SkyRise: ViewModifier {
     @Environment(\.settingsRisen) private var risen
     @Environment(\.settingsMotionEnabled) private var motion
     let index: Int
     let enabled: Bool
-    private static let count = 6
 
     func body(content: Content) -> some View {
         let lift: CGFloat = index < 0 ? 40 : 90 + CGFloat(index) * 30
         let shown = risen || !enabled || !motion
-        let delay = risen ? 0.12 + 0.06 * Double(index + 1) : 0.03 * Double(Self.count - index)
+        let delay = 0.12 + 0.06 * Double(index + 1)
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown ? 0 : lift)
