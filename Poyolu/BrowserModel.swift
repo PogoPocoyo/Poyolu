@@ -655,7 +655,7 @@ final class BrowserModel {
         scheduleSave()
     }
 
-    func close(_ id: UUID) {
+    func close(_ id: UUID, keepPrivateMode: Bool = true) {
         guard accessibleTab(id) else { return }
         let wasSelected = id == tabs.selectedID
         let closed = tabs.tab(id)
@@ -687,7 +687,12 @@ final class BrowserModel {
             }
         }
         if wasSelected && closed?.isPrivate == true && selectedMode == .normal {
-            spaces.resolveSelection(&tabs, returningFromPrivate: true)
+            if keepPrivateMode {
+                // Start fresh in Incognito after the last tab's web view is torn down.
+                tabs.open(mode: .private)
+            } else {
+                spaces.resolveSelection(&tabs, returningFromPrivate: true)
+            }
         }
         materializeSelectedTab()
         webViewRevision += 1
@@ -700,11 +705,11 @@ final class BrowserModel {
 
     func closeAllPrivateTabs() {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
-        let leavingPrivate = selectedMode == .private
+        let wasPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
         privateDesktopLayouts.removeAll()
         privateHiddenItems.removeAll()
-        if leavingPrivate { spaces.resolveSelection(&tabs, returningFromPrivate: true) }
+        if wasPrivate { tabs.open(mode: .private) }
         materializeSelectedTab()
         webViewRevision += 1
         scheduleSave()
