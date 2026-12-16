@@ -849,15 +849,28 @@ struct SpotBrowser: View {
             : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
         let radius: CGFloat = inTabs ? 22 / k
             : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
+        // The glass chrome and the transition canvas remain full-bleed, but
+        // WebKit must get a genuinely smaller viewport. Scroll padding alone
+        // does not constrain a site's fixed headers or viewport-fit=cover.
+        let viewportWidth = max(0, W - insets.leading - insets.trailing)
+        let viewportHeight = max(0, H - insets.top - insets.bottom)
         return ZStack {
             if let webTab = model.selectedWebTab {
-                WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
-                    .background(Color.white)
-                    .id(selectedID)
-                    .transition(pageTransition)
+                if viewportWidth > 0, viewportHeight > 0 {
+                    WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
+                        .background(Color.white)
+                        .id(selectedID)
+                        .transition(pageTransition)
+                }
             }
         }
-        .frame(width: W, height: H)
+        .frame(width: viewportWidth, height: viewportHeight)
+        .clipped()
+        .padding(insets)
+        .frame(width: W, height: H, alignment: .topLeading)
+        .background {
+            if hasPage { Color.black }
+        }
         .frame(width: W, height: inTabs ? card.height / k : H, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .shadow(color: .black.opacity(pinch < 1 ? 0.45 : 0), radius: 30, y: 16)
@@ -909,9 +922,10 @@ struct SpotBrowser: View {
     }
 
     private var pageInset: CGFloat {
-        if onTop { return isCompact ? 0 : 0 }
-        if isCompact { return 30 }
-        return config.twoRows ? 120 : 66
+        guard !onTop else { return 0 }
+        let clearance: CGFloat = isCompact ? 30 : (config.twoRows ? 120 : 66)
+        // The viewport already excludes the home-indicator area.
+        return max(0, clearance - insets.bottom)
     }
 
     /// Where the selected tab's card sits in the grid if it hasn't been
