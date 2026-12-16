@@ -324,6 +324,16 @@ struct SpotPageMenu: View {
                 model.updateSelectedSiteBar { $0.shrink = !shrink }
             }
             divider
+            if model.showsCanvasSiteControl {
+                toggleRow("Canvas Protection", symbol: "fingerprint", on: model.selectedSiteCanvasProtected) {
+                    model.toggleSelectedSiteCanvasProtection()
+                }
+                divider
+            }
+            if let webTab, let origin = SitePermissionRules.origin(of: webTab.webView.url) {
+                SpotSitePermissions(tab: webTab, origin: origin)
+                divider
+            }
             listRow("Custom Style…", symbol: "paintbrush.pointed") { then { model.isEditingSiteStyle = true } }
         }
         .transition(.opacity.combined(with: .move(edge: .top)))

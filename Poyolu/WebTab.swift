@@ -32,6 +32,9 @@ protocol WebTabHost: AnyObject {
     var httpsOnly: Bool { get }
     /// Settings: strip tracking parameters (utm_ and friends) from links.
     var cleanLinks: Bool { get }
+    var globalPrivacyControl: Bool { get }
+    var trimLinkReferrer: Bool { get }
+    func canvasProtectionScript(for url: URL?, mode: BrowsingMode) -> String?
     /// Settings: close cookie banners, choosing "reject" where offered.
     var dismissCookieBanners: Bool { get }
     /// The person hid an item with Hide Distracting Items.
@@ -148,6 +151,7 @@ final class WebTab: NSObject, Identifiable {
         } else {
             configuration.websiteDataStore = SignInStores.store(for: profileID)
         }
+        BrowserProxy.configure(configuration.websiteDataStore)
         configuration.allowsInlineMediaPlayback = true
         configuration.allowsPictureInPictureMediaPlayback = true
         // Look like Mobile Safari to sites, not like an in-app web view.
@@ -394,7 +398,7 @@ final class WebTab: NSObject, Identifiable {
         refreshContentRules(for: url)
         prepareScripts(for: url)
         applyDesktopMode(for: url)
-        webView.load(URLRequest(url: url))
+        webView.load(PrivacySignals.addGPC(to: URLRequest(url: url), enabled: host?.globalPrivacyControl == true))
     }
 
     func goBack() { webView.goBack() }
@@ -496,6 +500,18 @@ final class WebTab: NSObject, Identifiable {
     private func prepareScripts(for url: URL?) {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
+        if let script = host?.canvasProtectionScript(for: url, mode: mode) {
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true, in: .page))
+        }
+        if host?.globalPrivacyControl == true {
+            controller.addUserScript(WKUserScript(source: PrivacySignals.globalPrivacyControl,
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        }
+        if host?.trimLinkReferrer == true {
+            controller.addUserScript(WKUserScript(source: PrivacySignals.trimLinkReferrer,
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        }
         controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
         if host?.desktopLayout(for: url, mode: mode) == .forced,
@@ -805,7 +821,7 @@ extension WebTab: WKNavigationDelegate {
                 return (.cancel, preferences)
             }
             upgradedFrom = destination
-            webView.load(URLRequest(url: secure))
+            webView.load(PrivacySignals.addGPC(to: URLRequest(url: secure), enabled: host?.globalPrivacyControl == true))
             return (.cancel, preferences)
         }
         if destination.scheme?.lowercased() == "https", upgradedFrom?.host != destination.host {
@@ -821,7 +837,7 @@ extension WebTab: WKNavigationDelegate {
             let cleaned = LinkCleaner.clean(destination)
             if cleaned != destination, cleaned != lastCleanedLink {
                 lastCleanedLink = cleaned
-                webView.load(URLRequest(url: cleaned))
+                webView.load(PrivacySignals.addGPC(to: URLRequest(url: cleaned), enabled: host?.globalPrivacyControl == true))
                 return (.cancel, preferences)
             }
         }
@@ -997,6 +1013,26 @@ extension WebTab: WKNavigationDelegate {
 // MARK: - UI
 
 extension WebTab: WKUIDelegate {
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        let permissions: [SitePermission]
+        switch type {
+        case .camera: permissions = [.camera]
+        case .microphone: permissions = [.microphone]
+        case .cameraAndMicrophone: permissions = [.camera, .microphone]
+        @unknown default: decisionHandler(.deny); return
+        }
+        decisionHandler(canUsePermission(permissions, origin: origin, frame: frame) ? .prompt : .deny)
+    }
+
+    @available(iOS 27.0, *)
+    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        decisionHandler(canUsePermission([.location], origin: origin, frame: frame) ? .prompt : .deny)
+    }
+
     /// Long-pressing a link shows ONE menu, the system's, with Quick Peek as
     /// its preview (the real page, loading live) and Poyolu's own actions
     /// under it. (Returning nil here would show WebKit's own link menu,

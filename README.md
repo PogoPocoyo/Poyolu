@@ -30,10 +30,17 @@ Zen and Z Browser are behaviour references only; no code or assets come from the
 - Content blocking: EasyList, EasyPrivacy, cookie-banner and uBO lists compiled to WebKit content rules, plus cosmetic filters and a set of Poyolu's own scriptlets; list updates, per-site off switch and approximate per-page counts. Unsolicited popups and redirects are blocked; links to other apps ask first (setting for links you tapped). This is not uBlock Origin parity: WebKit rules can't do everything uBO does.
 - Private: normal tabs share one persistent store; each Private tab has its own in-memory store. Optional Face ID/passcode lock. Per-site Stay Signed In, and Forget Private Sign-ins.
 
+### Additional privacy controls
+- **Private canvas protection** is opt-in. It lightly varies 2D readback, not rendering; the change is consistent per host until the Private session ends. A session-only site exception is under Site Controls. Reload to apply. Subframes, WebGL and workers are not covered.
+- **Site permissions** let you block or ask for camera and microphone on HTTPS sites. Location controls require iOS 27; otherwise iOS manages access. Reset clears Poyolu's rules, not system permissions.
+- **Referrer trimming** omits the referrer on cross-origin links you tap on newly loaded pages. It is not a network-wide rule and does not cover script-made requests.
+- **Global Privacy Control** provides a page signal and adds `Sec-GPC` to app-created HTTPS navigations. It does not guarantee a header on WebKit-generated requests or cover workers.
+- **Browser proxy** uses a trusted TLS CONNECT endpoint you provide. It applies after restarting Poyolu, disables direct fallback for proxied WebKit traffic, and disables Poyolu's native Download Video helper. It is not a VPN or a guarantee for UDP or other apps.
+
 ### Passwords and passkeys
 - **Apple Passwords:** native iOS AutoFill in web forms. Poyolu never reads or copies credentials from Apple Passwords.
 - **Passkeys:** iOS allows passkeys in a WKWebView browser only with Apple's `com.apple.developer.web-browser.public-key-credential` entitlement, which Apple grants to approved browsers. A sideloaded build can't have it. Poyolu reads its provisioning profile and shows whether passkeys are available (Settings → Passwords & Passkeys). When they aren't and a site's passkey request fails, Poyolu offers **Open in Safari**. There's no substitute passkey provider.
-Deferred: the browser-only WireGuard VPN (not implemented).
+The browser proxy supports a trusted TLS HTTP CONNECT endpoint you provide. It is not a VPN and does not route other apps.
 
 ## Repository layout
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalAuthentication
 import Observation
@@ -301,6 +302,59 @@ final class BrowserModel {
     // MARK: - Tab archive
 
     // MARK: - Website settings (Settings › Websites)
+
+    var globalPrivacyControl = UserDefaults.standard.bool(forKey: "poyolu.globalPrivacyControl") {
+        didSet { UserDefaults.standard.set(globalPrivacyControl, forKey: "poyolu.globalPrivacyControl"); refreshPrivacyScripts() }
+    }
+    var trimLinkReferrer = UserDefaults.standard.bool(forKey: "poyolu.trimLinkReferrer") {
+        didSet { UserDefaults.standard.set(trimLinkReferrer, forKey: "poyolu.trimLinkReferrer"); refreshPrivacyScripts() }
+    }
+    var protectPrivateCanvas = UserDefaults.standard.bool(forKey: "poyolu.protectPrivateCanvas") {
+        didSet { UserDefaults.standard.set(protectPrivateCanvas, forKey: "poyolu.protectPrivateCanvas"); refreshPrivacyScripts() }
+    }
+    @ObservationIgnored private var privateCanvasKey = SymmetricKey(size: .bits256)
+    private var privateCanvasExceptions: Set<String> = []
+
+    private func resetPrivateCanvas() {
+        privateCanvasKey = SymmetricKey(size: .bits256)
+        privateCanvasExceptions.removeAll()
+    }
+
+    private func canvasHost(_ url: URL?) -> String? {
+        guard let url, ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url.host?.lowercased()
+    }
+
+    var showsCanvasSiteControl: Bool {
+        selectedMode == .private && protectPrivateCanvas && canvasHost(selectedWebTab?.webView.url) != nil
+    }
+
+    var selectedSiteCanvasProtected: Bool {
+        guard let host = canvasHost(selectedWebTab?.webView.url) else { return false }
+        return !privateCanvasExceptions.contains(host)
+    }
+
+    func toggleSelectedSiteCanvasProtection() {
+        guard showsCanvasSiteControl, let host = canvasHost(selectedWebTab?.webView.url) else { return }
+        if privateCanvasExceptions.remove(host) == nil { privateCanvasExceptions.insert(host) }
+        refreshPrivacyScripts()
+        showToast("Canvas protection changes on reload")
+    }
+
+    func canvasProtectionScript(for url: URL?, mode: BrowsingMode) -> String? {
+        guard mode == .private, protectPrivateCanvas, let host = canvasHost(url),
+              !privateCanvasExceptions.contains(host),
+              let data = try? JSONEncoder().encode(host),
+              let encodedHost = String(data: data, encoding: .utf8) else { return nil }
+        let digest = HMAC<SHA256>.authenticationCode(for: Data(host.utf8), using: privateCanvasKey)
+        let seed = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        // Do not run with the preceding site's seed after a cross-site redirect.
+        return "if (location.hostname.toLowerCase() === " + encodedHost + ") {" + CanvasPrivacy.script(seed: seed) + "}"
+    }
+
+    private func refreshPrivacyScripts() {
+        for tab in webTabs.values { tab.refreshPageScripts() }
+    }
 
     /// Strip tracking parameters from links opened, copied and shared.
     var cleanLinks: Bool = UserDefaults.standard.object(forKey: "poyolu.cleanLinks") as? Bool ?? true {
@@ -672,6 +726,8 @@ final class BrowserModel {
         if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty {
             privateDesktopLayouts.removeAll()
             privateHiddenItems.removeAll()
+            resetPrivateCanvas()
+            SitePermissionRules.shared.clearPrivate()
         }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
@@ -707,8 +763,10 @@ final class BrowserModel {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
         let wasPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
+        resetPrivateCanvas()
         privateDesktopLayouts.removeAll()
         privateHiddenItems.removeAll()
+        SitePermissionRules.shared.clearPrivate()
         if wasPrivate { tabs.open(mode: .private) }
         materializeSelectedTab()
         webViewRevision += 1
@@ -1139,6 +1197,7 @@ final class BrowserModel {
     /// Download Video (··· menu): saves the best video on the page. A
     /// stream is saved at its highest quality; otherwise the tallest file.
     func downloadVideo() {
+        guard BrowserProxy.active == nil else { showToast("Download Video is unavailable with the browser proxy on"); return }
         guard let webTab = selectedWebTab, let pageURL = webTab.url else { return }
         let revision = webTab.readerNavigationRevision
         let lockEpoch = privateLockEpoch

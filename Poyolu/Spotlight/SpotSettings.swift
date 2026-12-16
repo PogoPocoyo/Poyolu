@@ -273,7 +273,7 @@ private struct SettingsIndex {
         .init("Tabs & Spaces", "Grid or list, size, grouping, sorting and archives", "tab organizer layout card pinned group sort archive", .tabs),
         .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
         .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
-        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "adblock tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "adblock tracking cookies face id passcode lock private incognito canvas fingerprinting gpc referrers proxy network", .privacy),
         .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update", .filters),
         .init("Privacy Report", "Review blocked trackers", "statistics privacy report clear", .privacyReport),
         .init("Secure DNS", "Choose an encrypted DNS provider", "dns cloudflare quad9 network", .secureDNS),
@@ -704,6 +704,15 @@ private struct PrivacyPane: View {
                 SpotLinkRow(title: "Secure DNS", subtitle: "Encrypted lookups through a provider you pick",
                             value: model.secureDNS.provider == .off ? "Off" : model.secureDNS.provider.name) { open(.secureDNS) }
             }
+            SpotGroup {
+                SpotToggleRow(title: "Trim cross-site referrers",
+                              subtitle: "Hide the source of links you tap to other sites. Applies on newly loaded pages.",
+                              isOn: model.trimLinkReferrer) { model.trimLinkReferrer = $0 }
+                SpotToggleRow(title: "Global Privacy Control",
+                              subtitle: "Ask sites not to sell or share your data. Signal coverage varies.",
+                              isOn: model.globalPrivacyControl) { model.globalPrivacyControl = $0 }
+            }
+            BrowserProxySettingsControls()
             SpotLabel("Links to other apps")
             SpotGroup {
                 ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
@@ -722,6 +731,10 @@ private struct PrivacyPane: View {
             }
             SpotLabel("Private browsing")
             SpotGroup {
+                SpotToggleRow(title: "Canvas fingerprint protection",
+                              subtitle: "Vary 2D canvas readback in Private tabs. Does not cover WebGL or background workers.",
+                              isOn: model.protectPrivateCanvas) { model.protectPrivateCanvas = $0 }
+
                 SpotToggleRow(title: "Lock Private tabs", subtitle: "Face ID or passcode after you leave Poyolu",
                               isOn: model.settings.lockPrivateTabs) { on in
                     model.updateSettings { $0.lockPrivateTabs = on }
