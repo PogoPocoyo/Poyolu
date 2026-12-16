@@ -672,6 +672,7 @@ final class BrowserModel {
         if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty {
             privateDesktopLayouts.removeAll()
             privateHiddenItems.removeAll()
+            SitePermissionRules.shared.clearPrivate()
         }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
@@ -709,6 +710,7 @@ final class BrowserModel {
         tabs.closeAll(in: .private)
         privateDesktopLayouts.removeAll()
         privateHiddenItems.removeAll()
+        SitePermissionRules.shared.clearPrivate()
         if wasPrivate { tabs.open(mode: .private) }
         materializeSelectedTab()
         webViewRevision += 1
