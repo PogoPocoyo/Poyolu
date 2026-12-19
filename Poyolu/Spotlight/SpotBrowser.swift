@@ -46,6 +46,8 @@ struct SpotBrowser: View {
     @State private var compact = false
     @State private var revealed = false
     @State private var query = ""
+    @State private var historyTerm = ""
+    @State private var historyResults: [HistoryEntry] = []
     @State private var selection: TextSelection?
     @State private var searchFrom: SpotMode = .home
     @State private var pillDX: CGFloat = 0
@@ -368,7 +370,13 @@ struct SpotBrowser: View {
         if showing {
             searchFrom = hasPage ? .page : .home
             query = searchFrom == .page ? (model.selectedWebTab?.url?.absoluteString ?? "") : ""
-            selection = query.isEmpty ? nil : TextSelection(range: query.startIndex..<query.endIndex)
+            if model.startWithCommands {
+                model.startWithCommands = false
+                query = ">"
+                selection = nil
+            } else {
+                selection = query.isEmpty ? nil : TextSelection(range: query.startIndex..<query.endIndex)
+            }
             awaitingKeyboard = !onTop
             // The keyboard rises with the bar, not after it.
             fieldFocused = true
@@ -411,6 +419,12 @@ struct SpotBrowser: View {
     private func submit(_ text: String? = nil) {
         let typed = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else { return }
+        if typed.hasPrefix(">") {
+            guard typed != ">" else { return }
+            if let run = suggestionRows.first?.run { performCommand(run) }
+            else { model.showToast("No matching command") }
+            return
+        }
         draftTab = nil
         fieldFocused = false
         let from = searchRect
@@ -997,9 +1011,65 @@ struct SpotBrowser: View {
         .onTapGesture(perform: cancelSearch)
     }
 
+    private func performCommand(_ action: () -> Void) {
+        fieldFocused = false
+        if let draft = draftTab, model.tabs.tab(draft.id)?.url == nil,
+           let previous = draft.previous, model.tabs.tab(previous)?.mode == model.selectedMode {
+            model.close(draft.id, keepPrivateMode: false)
+            model.select(previous)
+        }
+        draftTab = nil
+        model.isShowingSearch = false
+        action()
+    }
+
+    private func commandRows(_ term: String) -> [SpotSuggestion] {
+        var results: [SpotSuggestion] = []
+        func add(_ title: String, _ symbol: String, _ action: @escaping () -> Void) {
+            guard term.isEmpty || title.localizedCaseInsensitiveContains(term) else { return }
+            results.append(SpotSuggestion(title: title, subtitle: "Command", url: nil,
+                                          symbol: symbol, color: .indigo, run: action))
+        }
+        add("Smart paste & redirect preview", "doc.on.clipboard") { model.browserTool = .paste }
+        add("Disposable window", "eraser") { model.browserTool = .disposable }
+        if model.selectedMode == .normal {
+            add("Session snapshots", "square.stack") { model.browserTool = .sessions }
+            add("History", "clock") { model.showLibrary(.history) }
+        }
+        add("Show tabs", "square.on.square") { model.showTabOverview() }
+        add("Bookmarks", "book") { model.showLibrary(.bookmarks) }
+        add("Downloads", "arrow.down.circle") { model.showLibrary(.downloads) }
+        add("New tab", "plus") { model.newTab(mode: model.selectedMode, focus: false) }
+        if hasPage {
+            add("Copy link", "link") { model.copySelectedLink() }
+            add("Find in page", "magnifyingglass") { model.findInPage() }
+            add("Reader", "text.alignleft") { model.showReader() }
+            add("Reload or stop", "arrow.clockwise") { model.reloadOrStop() }
+        }
+        let entries = term.isEmpty ? SettingsIndex.entries : SettingsIndex.matches(term)
+        for entry in entries {
+            results.append(SpotSuggestion(title: entry.title, subtitle: "Settings · " + entry.detail,
+                                          url: nil, symbol: "gearshape", color: .gray, run: {
+                model.settingsStart = entry.pane
+                model.isShowingSettings = true
+            }))
+        }
+        return results
+    }
+
     private var suggestionRows: [SpotSuggestion] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty, mode == .search else { return [] }
+        guard mode == .search else { return [] }
+        if needle.hasPrefix(">") {
+            return commandRows(String(needle.dropFirst()).trimmingCharacters(in: .whitespaces))
+        }
+        if needle.isEmpty {
+            return [SpotSuggestion(title: "Commands", subtitle: "Type > for actions and settings",
+                                   url: nil, symbol: "command", color: .indigo),
+                    SpotSuggestion(title: "Smart paste", subtitle: "Inspect a link or search copied text",
+                                   url: nil, symbol: "doc.on.clipboard", color: .blue,
+                                   run: { model.browserTool = .paste })]
+        }
         var rows: [SpotSuggestion] = []
         // A sum typed in the bar is worked out as you type.
         if let value = Calculator.evaluate(needle) {
@@ -1010,53 +1080,88 @@ struct SpotBrowser: View {
         }
         rows.append(SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
                                    url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18)))
-        var seen = Set<String>()
-        func add(_ title: String, _ url: URL?) {
-            guard let url, rows.count < 5, seen.insert(url.absoluteString).inserted else { return }
-            guard title.localizedCaseInsensitiveContains(needle) || url.absoluteString.localizedCaseInsensitiveContains(needle) else { return }
-            rows.append(SpotSuggestion(title: title.isEmpty ? AddressResolver.displayHost(for: url) : title,
-                                       subtitle: AddressResolver.displayHost(for: url), url: url, symbol: "link",
-                                       color: spotSiteColor(url)))
+        var seen = Set<URL>()
+        func add(_ title: String, _ url: URL?, _ label: String, _ symbol: String, id: UUID? = nil) {
+            guard let url, !seen.contains(url),
+                  title.localizedCaseInsensitiveContains(needle) || url.absoluteString.localizedCaseInsensitiveContains(needle)
+            else { return }
+            seen.insert(url)
+            let host = AddressResolver.displayHost(for: url)
+            var row = SpotSuggestion(title: title.isEmpty ? host : title, subtitle: "\(label) · \(host)",
+                                     url: url, symbol: symbol, color: spotSiteColor(url))
+            if let id { row.run = { model.select(id) } }
+            rows.append(row)
         }
-        for pin in model.essentials.pins { add(pin.title, pin.url) }
-        for tab in (model.selectedMode == .private ? model.tabs.tabs(in: .private) : model.activeNormalTabs) { add(tab.displayTitle, tab.url) }
-        if model.selectedMode == .normal {
-            for entry in model.history.search(needle, limit: 8) { add(entry.title, entry.url) }
+        let normal = model.selectedMode == .normal
+        let tabs = normal ? model.activeNormalTabs : model.sectionTabs
+        for tab in tabs where tab.id != model.tabs.selectedID {
+            add(tab.displayTitle, tab.url, "Switch to tab", "square.on.square", id: tab.id)
+            if seen.count >= 5 { break }
+        }
+        if normal {
+            let spaces = Set(model.spaces.spaces.map(\.id))
+            for item in model.bookmarks.bookmarks where spaces.contains(item.spaceID) {
+                add(item.title, item.url, "Bookmark", "book")
+                if seen.count >= 10 { break }
+            }
+        }
+        for pin in model.essentials.pins {
+            add(pin.title, pin.url, "Essential", "pin")
+            if seen.count >= 13 { break }
+        }
+        if normal && historyTerm == needle {
+            for entry in historyResults {
+                add(entry.title, entry.url, "History", "clock")
+            }
+        }
+        if needle.count >= 2 && needle.count <= 48 && !needle.contains("://") {
+            rows.insert(contentsOf: commandRows(needle).prefix(3), at: 1)
         }
         return rows
     }
 
     private var suggestions: some View {
         let rows = suggestionRows
+        let historyQuery = mode == .search && !isPrivate
+            ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let shown = !rows.isEmpty
         return VStack(alignment: .leading, spacing: 0) {
-            Text("Suggestions")
+            Text(query.hasPrefix(">") ? "Commands" : "Suggestions")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Spot.label)
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
                 .padding(.bottom, 4)
-            ForEach(rows) { row in
-                Button {
-                    if let answer = row.answer {
-                        UIPasteboard.general.string = answer
-                        model.showToast("Copied \(answer)")
-                    } else if let url = row.url { go(url) } else { submit() }
-                } label: {
-                    HStack(spacing: 12) {
-                        SpotIconSquare(symbol: row.symbol, color: row.color)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(row.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            Text(row.subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary).lineLimit(1)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        Button {
+                            if let action = row.run { performCommand(action) }
+                            else if row.symbol == "command" { query = ">"; selection = nil }
+                            else if let answer = row.answer {
+                                UIPasteboard.general.string = answer
+                                model.showToast("Copied \(answer)")
+                            } else if let url = row.url { go(url) } else { submit() }
+                        } label: {
+                            HStack(spacing: 12) {
+                                SpotIconSquare(symbol: row.symbol, color: row.color)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(row.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                                    Text(row.subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 50)
+                            .contentShape(Rectangle())
                         }
-                        Spacer(minLength: 0)
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 50)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
+            .id(query)
+            .frame(height: max(0, min(CGFloat(rows.count) * 50,
+                (onTop ? H - keyboard - searchRect.maxY : searchRect.minY - insets.top) - 62)))
         }
         .padding(.vertical, 6)
         .frame(width: W - 32, alignment: .leading)
@@ -1070,6 +1175,21 @@ struct SpotBrowser: View {
         .offset(y: shown ? 0 : 24)
         .allowsHitTesting(shown)
         .animation(Spot.motion, value: shown)
+        .task(id: historyQuery) {
+            historyTerm = ""
+            historyResults = []
+            guard !historyQuery.isEmpty, !historyQuery.hasPrefix(">") else { return }
+            // Don't scan up to 10,000 visits on every keyboard frame.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, !isPrivate else { return }
+            let history = model.history
+            let matches = await Task.detached(priority: .userInitiated) {
+                history.search(historyQuery, limit: 5)
+            }.value
+            guard !Task.isCancelled, !isPrivate else { return }
+            historyResults = matches
+            historyTerm = historyQuery
+        }
     }
 
     private var cancelButton: some View {
@@ -1261,7 +1381,30 @@ struct SpotBrowser: View {
         return AddressResolver.displayHost(for: url)
     }
 
-    private var pillTap: some Gesture {
+    private func quick(_ action: QuickAction) {
+        switch action {
+        case .disabled: break
+        case .commands: model.startWithCommands = true; startSearch()
+        case .tabs: showTabs()
+        case .copy: model.copySelectedLink()
+        case .reload: model.reloadOrStop()
+        case .paste: model.browserTool = .paste
+        case .disposable: model.browserTool = .disposable
+        case .newTab: model.newTab(mode: model.selectedMode)
+        }
+    }
+
+    private var pillTap: AnyGesture<Void> {
+        let action = config.doubleTap ?? .disabled
+        if action == .disabled || mode != .page || compact {
+            return AnyGesture(singlePillTap.map { _ in () })
+        }
+        let double = SpatialTapGesture(count: 2, coordinateSpace: .named("spot"))
+            .onEnded { _ in quick(action) }
+        return AnyGesture(double.exclusively(before: singlePillTap).map { _ in () })
+    }
+
+    private var singlePillTap: some Gesture {
         SpatialTapGesture(coordinateSpace: .named("spot")).onEnded { tap in
             // A tap on a bar button belongs to the button, even if the pill
             // (drawn above the buttons) was still sliding back over it.
@@ -1325,6 +1468,8 @@ struct SpotBrowser: View {
                     case .backForward: if dx > 0 { model.goBack() } else { model.goForward() }
                     case .off: break
                     }
+                } else if dy > 40, dy > abs(dx), !compact {
+                    quick(config.swipeDown ?? .disabled)
                 } else if dy < -40 {
                     runGesture(up: true)
                 }
@@ -1437,7 +1582,7 @@ struct SpotBrowser: View {
 
 /// A search suggestion row.
 struct SpotSuggestion: Identifiable {
-    var id: String { (url?.absoluteString ?? "search") + title }
+    var id: String { (url?.absoluteString ?? symbol) + title }
     let title: String
     let subtitle: String
     let url: URL?
@@ -1445,6 +1590,7 @@ struct SpotSuggestion: Identifiable {
     let color: Color
     /// A worked-out sum (address bar calculator), copied when tapped.
     var answer: String? = nil
+    var run: (() -> Void)? = nil
 }
 
 /// Where the bar's pieces sit, as in the mockup: round 48-point buttons
