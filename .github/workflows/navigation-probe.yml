@@ -1,0 +1,17 @@
+name: Measure Poyolu navigation
+on:
+  push:
+    branches: [bench/poyolu-navigation]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: xcodebuild -version
+      - run: python3 Benchmarks/navigation.py 69eca6a68f5b2c1ff206f1b1fd26cc9dbaf99520
