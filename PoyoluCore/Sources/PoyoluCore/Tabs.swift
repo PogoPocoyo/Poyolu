@@ -108,6 +108,14 @@ public struct TabStore: Equatable, Sendable {
         return open(url: url, title: title, mode: source.mode, after: sourceID, select: select, id: id, profileID: source.profileID)
     }
 
+    /// Insert the complete batch once, preserving the order of any Private tabs.
+    mutating func appendNormalPages(_ pages: [TabRecord], selected: UUID?) {
+        guard !pages.isEmpty, pages.allSatisfy({ !$0.isPrivate }) else { return }
+        let index = tabs.lastIndex(where: { !$0.isPrivate }).map { $0 + 1 } ?? tabs.endIndex
+        tabs.insert(contentsOf: pages, at: index)
+        if let selected { select(selected) }
+    }
+
     public mutating func select(_ id: UUID) {
         guard let tab = tab(id) else { return }
         selectedID = id
