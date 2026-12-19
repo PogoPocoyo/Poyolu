@@ -1,3 +1,4 @@
+import Foundation
 import PoyoluCore
 import SwiftUI
 import UIKit
@@ -22,6 +23,7 @@ struct SpotPageMenu: View {
     var tint: Color? = nil
     var ink: Color = .white
     @State private var siteOpen = false
+    @State private var showingGameClaim = false
     @State private var eligiblePiPPage: PiPPage?
     @State private var readerPage: PiPPage?
     @State private var downloadablePage: PiPPage?
@@ -74,6 +76,13 @@ struct SpotPageMenu: View {
         .animation(shown ? .spring(response: 0.42, dampingFraction: 0.8) : .spring(response: 0.3, dampingFraction: 0.95),
                    value: shown)
         .accessibilityHidden(!shown)
+        .sheet(isPresented: $showingGameClaim) {
+            GameClaimPanel { destination in
+                showingGameClaim = false
+                guard model.selectedMode == .normal else { return }
+                model.load(destination)
+            }
+        }
         .task(id: pipPage) {
             readerPage = nil
             translationPage = nil
@@ -145,6 +154,9 @@ struct SpotPageMenu: View {
             siteGroup
             actionList
             placesRow
+            if model.selectedMode == .normal {
+                listRow("Game Claim", symbol: "gift") { then { showingGameClaim = true } }
+            }
         }
         .padding(14)
         .foregroundStyle(ink)
@@ -669,5 +681,193 @@ struct SpotMiniSwitch: View {
                     .padding(2)
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
+    }
+}
+
+// The public offers feed is fetched on demand, independently of web tabs.
+// Never read account cookies, sign users in, or submit checkout from here.
+private enum EpicGiveaways {
+    static let store = URL(string: "https://store.epicgames.com/free-games")!
+
+    struct Offer: Identifiable {
+        let id: String
+        let title: String
+        let ends: Date
+        let url: URL
+    }
+
+    private struct Feed: Decodable {
+        struct Payload: Decodable {
+            struct CatalogPayload: Decodable {
+                struct Search: Decodable { let elements: [Entry] }
+                let searchStore: Search
+            }
+            let catalog: CatalogPayload
+            enum CodingKeys: String, CodingKey { case catalog = "Catalog" }
+        }
+        let data: Payload
+    }
+
+    private struct Entry: Decodable {
+        struct Price: Decodable {
+            struct Total: Decodable { let discountPrice: Int? }
+            let totalPrice: Total?
+        }
+        struct Promos: Decodable {
+            struct Group: Decodable {
+                struct Promotion: Decodable {
+                    struct Discount: Decodable { let discountType: String?; let discountPercentage: Int? }
+                    let startDate: String
+                    let endDate: String
+                    let discountSetting: Discount?
+                }
+                let promotionalOffers: [Promotion]
+            }
+            let promotionalOffers: [Group]
+        }
+        struct Mapping: Decodable { let pageSlug: String?; let pageType: String? }
+        struct Namespace: Decodable { let mappings: [Mapping]? }
+        let id: String
+        let title: String
+        let price: Price?
+        let promotions: Promos?
+        let catalogNs: Namespace?
+        let offerMappings: [Mapping]?
+        let productSlug: String?
+        let urlSlug: String?
+    }
+
+    static func fetch() async throws -> [Offer] {
+        // Use the device region, not a region override or an account API.
+        let country = Locale.current.region?.identifier ?? "US"
+        var target = URLComponents(string: "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions")!
+        target.queryItems = [URLQueryItem(name: "locale", value: "en-US"),
+                             URLQueryItem(name: "country", value: country),
+                             URLQueryItem(name: "allowCountries", value: country)]
+        guard let url = target.url else { throw URLError(.badURL) }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 18
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(from: url)
+        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+            throw URLError(.badServerResponse)
+        }
+        return try currentOffers(from: data, now: Date())
+    }
+
+    static func currentOffers(from data: Data, now: Date) throws -> [Offer] {
+        let feed = try JSONDecoder().decode(Feed.self, from: data)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let wholeSeconds = ISO8601DateFormatter()
+        func date(_ string: String) -> Date? { iso.date(from: string) ?? wholeSeconds.date(from: string) }
+        var results: [String: Offer] = [:]
+        for entry in feed.data.catalog.searchStore.elements {
+            guard entry.price?.totalPrice?.discountPrice == 0,
+                  let groups = entry.promotions?.promotionalOffers else { continue }
+            let ends = groups.flatMap(\.promotionalOffers).compactMap { rule -> Date? in
+                guard rule.discountSetting?.discountType == "PERCENTAGE",
+                      rule.discountSetting?.discountPercentage == 0,
+                      let start = date(rule.startDate), let end = date(rule.endDate),
+                      start <= now, now < end else { return nil }
+                return end
+            }.min()
+            guard let ends else { continue }
+            let mappings = (entry.catalogNs?.mappings ?? []) + (entry.offerMappings ?? [])
+            var product: URL?
+            for mapping in mappings {
+                if let url = productURL(slug: mapping.pageSlug, isBundle: mapping.pageType == "bundle") {
+                    product = url
+                    break
+                }
+            }
+            if product == nil { product = productURL(slug: entry.productSlug) ?? productURL(slug: entry.urlSlug) }
+            let url = product ?? store
+            results[entry.id] = Offer(id: entry.id, title: entry.title, ends: ends, url: url)
+        }
+        return results.values.sorted { $0.ends == $1.ends ? $0.id < $1.id : $0.ends < $1.ends }
+    }
+
+    private static func productURL(slug: String?, isBundle: Bool = false) -> URL? {
+        guard let slug, !slug.isEmpty, slug.utf8.count <= 200,
+              slug.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
+            return nil
+        }
+        return URL(string: "https://store.epicgames.com/" + (isBundle ? "bundle/" : "p/") + slug)
+    }
+}
+
+private struct GameClaimPanel: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var offers: [EpicGiveaways.Offer]?
+    @State private var failed = false
+    @State private var request = 0
+    let open: (URL) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let offers {
+                        if offers.isEmpty {
+                            Label("No active Epic giveaways found", systemImage: "gift")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(offers) { offer in
+                            Button { open(offer.url) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(offer.title).font(.headline)
+                                        Text("Ends \(offer.ends.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right").font(.footnote)
+                                }
+                            }
+                            .accessibilityHint("Opens the offer on Epic Games")
+                        }
+                    } else if failed {
+                        Label("Couldn’t load Epic’s offers", systemImage: "wifi.exclamationmark")
+                        Button("Try Again") { request += 1 }
+                    } else {
+                        ProgressView("Checking Epic Games…")
+                    }
+                } header: {
+                    Text("Free now on Epic Games")
+                } footer: {
+                    Text("Finish claiming on Epic. Check the price before you confirm.")
+                }
+                Button { open(EpicGiveaways.store) } label: {
+                    Label("Open Epic’s Free Games page", systemImage: "arrow.up.right")
+                }
+            }
+            .navigationTitle("Game Claim")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { request += 1 } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                }
+            }
+            .task(id: request) {
+                offers = nil
+                failed = false
+                do {
+                    let loaded = try await EpicGiveaways.fetch()
+                    guard !Task.isCancelled else { return }
+                    offers = loaded
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failed = true
+                }
+            }
+        }
     }
 }
