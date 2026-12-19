@@ -106,6 +106,9 @@ struct BrowserView: View {
                 PrivateLockView()
             }
         }
+        .sheet(item: $model.browserTool) { tool in
+            BrowserToolSheet(tool: tool).environment(model)
+        }
         .sheet(item: $model.peek, onDismiss: { model.peekDidDismiss() }) { peek in
             PeekView(webTab: peek)
                 .environment(model)
