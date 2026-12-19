@@ -83,8 +83,13 @@ final class Probe: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         fatalError(error.localizedDescription)
     }
 }
-let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
-let probe = Probe()
-DispatchQueue.main.async { probe.next() }
-app.run()
+@main
+struct HelperBenchmark {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let probe = Probe()
+        DispatchQueue.main.async { probe.next() }
+        withExtendedLifetime(probe) { app.run() }
+    }
+}

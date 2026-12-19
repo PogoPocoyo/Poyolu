@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         interaction = extract(source,'interactions') if 'static let interactions =' in source else ''
         (work/(variant+'-resources.js')).write_text(interaction+extract(source,'pageObserver'))
         (work/(variant+'-cookies.js')).write_text(extract(read(rev,'PageTools'),'cookieBanners'))
-    subprocess.run(['swiftc','-O',str(ROOT/'Benchmarks/PageHelpers.swift'),'-o','probe'],cwd=work,check=True)
+    subprocess.run(['swiftc','-O','-parse-as-library',str(ROOT/'Benchmarks/PageHelpers.swift'),'-o','probe'],cwd=work,check=True)
     with ThreadingHTTPServer(('127.0.0.1',18753), Fixture) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         subprocess.run(['./probe'],cwd=work,check=True,timeout=150)
