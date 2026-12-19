@@ -169,6 +169,18 @@ public final class ProfileSpaces {
         save()
     }
 
+    /// Batch assignments so restoring N tabs doesn't rewrite the Spaces file N times.
+    public func assignRestoredTabs(_ mapping: [UUID: UUID], store: TabStore) {
+        let ids = Set(visibleTabs(in: store).map(\.id))
+        let valid = Set(spaces.map(\.id))
+        var changed = false
+        for (id, target) in mapping where ids.contains(id) && valid.contains(target) {
+            assignment[id] = target
+            changed = true
+        }
+        if changed { save() }
+    }
+
     public func move(tabID: UUID, to spaceID: UUID) {
         guard let from = assignment[tabID], space(from) != nil, space(spaceID) != nil else { return }
         assignment[tabID] = spaceID
