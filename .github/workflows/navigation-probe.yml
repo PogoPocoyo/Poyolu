@@ -2,6 +2,7 @@ name: Measure Poyolu navigation
 on:
   push:
     branches: [bench/poyolu-navigation]
+    paths: ["Benchmarks/navigation.py", "Benchmarks/NavigationProbe.swift"]
 permissions:
   contents: read
 jobs:
