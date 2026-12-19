@@ -2,7 +2,7 @@
 Run on a clean checkout with python3 Benchmarks/navigation.py REVISION [REVISION...].
 Only temporary copies contain the probe. No network requests to filter publishers.
 """
-import csv, json, os, shutil, statistics, subprocess, sys, tempfile, threading, time
+import csv, json, shutil, statistics, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -33,7 +33,7 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(PAGES[name])
 
 def sim(*args):
-    return subprocess.check_output(['xcrun','simctl',*args], text=True).strip()
+    return subprocess.check_output(['xcrun','simctl',*args], text=True,timeout=240).strip()
 
 def build(rev, work, udid):
     src = work / 'src'
@@ -52,10 +52,22 @@ def build(rev, work, udid):
     assert code.count(update) == 1
     swift.write_text(code.replace(update, 'if false {'))
     shutil.copy(ROOT/'Benchmarks/NavigationProbe.swift', swift.parent)
+    def inject(file, source, replacement):
+        target = swift.parent / file
+        text = target.read_text()
+        assert source in text, source
+        target.write_text(text.replace(source, replacement))
+    inject('PoyoluApp.swift', 'PerformanceLog.shared.mark(.appInit)',
+           'UserDefaults.standard.set(false, forKey: StartLook.driftKey)\n        PerformanceLog.shared.mark(.appInit)')
+    inject('Design/DriftBackground.swift', 'buffer.present(drawable)',
+           'NavigationProbe.driftFrames += 1\n        buffer.present(drawable)')
+    inject('WebTab.swift', 'webView.takeSnapshot(with: configuration)',
+           'NavigationProbe.snapshots += 1\n        webView.takeSnapshot(with: configuration)')
+    print('Building',rev,flush=True)
     subprocess.run(['xcodebuild','-quiet','-project','Poyolu.xcodeproj','-scheme','Poyolu',
         '-configuration','Release','-destination','platform=iOS Simulator,id='+udid,
         '-derivedDataPath', str(work/'dd'), 'CODE_SIGNING_ALLOWED=NO', 'ONLY_ACTIVE_ARCH=YES',
-        'build'], cwd=src, check=True)
+        'build'], cwd=src, check=True, timeout=660)
     return work/'dd/Build/Products/Release-iphonesimulator/Poyolu.app'
 
 def measure(udid, app, rev, count, repeat):
@@ -68,13 +80,16 @@ def measure(udid, app, rev, count, repeat):
             f'd{i}.example##+js(set, sample, true)\n' for i in range(count)))
     result = data / 'Documents/navigation.csv'
     print('Running',rev,count,repeat,sim('launch',udid,BUNDLE),flush=True)
-    for _ in range(240):
+    status = data / 'Documents/probe-status.txt'
+    for _ in range(180):
         if result.exists():
             break
         time.sleep(.5)
     else:
+        print('Probe status', status.read_text() if status.exists() else 'no status')
         print('Sandbox files', [p.name for p in folder.glob('*')])
-        raise RuntimeError('No result within 120 s')
+        raise RuntimeError('No result within 90 s')
+    print('WORK',rev,count,repeat,status.read_text(),flush=True)
     rows = list(csv.reader(result.read_text().splitlines()))
     assert len(rows) == 36
     for kind in PAGES:
@@ -91,7 +106,7 @@ def main(revs):
     devices = json.loads(sim('list','devices','available','-j'))['devices']
     phones = [(runtime, p) for runtime, entries in devices.items() if '.iOS-' in runtime
               for p in entries if p['name'].startswith('iPhone')]
-    runtime, phone = sorted(phones, key=lambda x:x[0])[-1]
+    runtime, phone = max(phones, key=lambda x:(x[0], 'Pro' in x[1]['name']))
     print('Using',runtime,phone['name'],flush=True)
     udid = sim('create','PoyoluNavigation',phone['deviceTypeIdentifier'],runtime)
     try:

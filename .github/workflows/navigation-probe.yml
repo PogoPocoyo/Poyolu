@@ -14,4 +14,4 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: xcodebuild -version
-      - run: python3 Benchmarks/navigation.py 69eca6a68f5b2c1ff206f1b1fd26cc9dbaf99520
+      - run: python3 Benchmarks/navigation.py 69eca6a68f5b2c1ff206f1b1fd26cc9dbaf99520 a1abb828e1aa8624213f023387fb7496ee622a8a
