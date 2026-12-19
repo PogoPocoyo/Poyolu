@@ -133,7 +133,7 @@ async function main() {
     } finally {
         socket?.close();
         child.kill();
-        fs.rmSync(dir, {recursive: true, force: true});
+        fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
     }
 }
 
