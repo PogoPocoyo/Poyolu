@@ -164,6 +164,17 @@ enum HoldAction: String, Codable, CaseIterable, Identifiable {
 }
 
 /// How the floating island is laid out, like Quiche's customisable toolbar.
+enum QuickAction: String, Codable, CaseIterable {
+    case disabled = "Off"
+    case commands = "Command bar"
+    case tabs = "Tab overview"
+    case reload = "Reload or stop"
+    case copy = "Copy link"
+    case paste = "Smart paste"
+    case disposable = "Disposable window"
+    case newTab = "New tab"
+}
+
 /// Saved as JSON in user defaults.
 struct ToolbarConfig: Codable, Equatable {
     struct Entry: Codable, Equatable, Identifiable {
@@ -182,6 +193,8 @@ struct ToolbarConfig: Codable, Equatable {
     var sideSwipe: SideSwipeAction?
     var upSwipe: UpSwipeAction?
     var hold: HoldAction?
+    var doubleTap: QuickAction?
+    var swipeDown: QuickAction?
     /// Tint the bar to the page's own colour.
     var siteTint: Bool?
 
