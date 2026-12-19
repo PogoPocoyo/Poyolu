@@ -71,6 +71,32 @@ final class BrowserModel {
         didSet { isEditingAddress = isShowingSearch }
     }
     var isShowingPageMenu = false
+    var browserTool: BrowserTool?
+    var startWithCommands = false
+
+    private var sessionFile: String {
+        "sessions-" + (profiles.preferredID?.uuidString ?? "default") + ".json"
+    }
+
+    func savedSessions() throws -> [NamedSession] {
+        let url = stateStore.fileURL(sessionFile)
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([NamedSession].self, from: Data(contentsOf: url))
+    }
+
+    func saveSessions(_ sessions: [NamedSession]) throws {
+        guard selectedMode == .normal, sessions.allSatisfy({ $0.profile == profiles.preferredID })
+        else { throw CocoaError(.fileWriteNoPermission) }
+        try stateStore.save(sessions, to: sessionFile)
+    }
+
+    func restoreSession(_ session: NamedSession) {
+        guard selectedMode == .normal, session.profile == profiles.preferredID else { return }
+        let mapping = session.append(to: &tabs, profile: profiles.preferredID)
+        spaces.assignRestoredTabs(mapping, store: tabs)
+        materializeSelectedTab()
+        scheduleSave()
+    }
     /// Opens Settings straight on the navigation bar's settings.
     var isShowingToolbarCustomizer: Bool {
         get { false }
@@ -1459,6 +1485,7 @@ final class BrowserModel {
 
     /// Locks Private tabs (if enabled) when Poyolu goes to the background.
     func appDidEnterBackground() {
+        browserTool = nil
         leftApp = true
         scheduleSiteCleanup(immediate: true)
         saveNow()
