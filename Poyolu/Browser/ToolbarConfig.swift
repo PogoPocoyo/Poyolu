@@ -293,10 +293,6 @@ struct ToolbarConfig: Codable, Equatable {
         entries[index].placement = placement
     }
 
-    mutating func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
-        entries.move(fromOffsets: offsets, toOffset: destination)
-    }
-
     /// The preset this matches, if any.
     var matchingPreset: Preset? {
         Preset.allCases.first { ToolbarConfig.preset($0).barKinds == barKinds }
