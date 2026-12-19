@@ -297,7 +297,7 @@ private struct SettingsAppearancePane: View {
     }
 }
 
-private struct SettingsIndex {
+struct SettingsIndex {
     struct Entry: Identifiable {
         var id: String { title }
         let title: String
@@ -316,12 +316,12 @@ private struct SettingsIndex {
     static let entries: [Entry] = [
         .init("Settings appearance", "Frosted Glass, Flat Gray and motion", "animation cascade blur reduce motion transparency", .appearance),
         .init("Customize", "Start page and browser toolbar", "wallpaper haze spotlight palette drift grain essentials", .custom),
-        .init("Navigation bar", "Choose and reorder toolbar controls", "address menu bottom top customize toolbar", .toolbar),
+        .init("Navigation bar", "Choose and reorder toolbar controls", "address menu bottom top customize toolbar gestures double tap swipe hold", .toolbar),
         .init("Search engine", "Default provider and custom search URL", "duckduckgo google query template", .engine),
         .init("Tabs & Spaces", "Grid or list, size, grouping, sorting and archives", "tab organizer layout card pinned group sort archive", .tabs),
         .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
         .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
-        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "adblock tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "presets standard strict custom adblock tracking cookies face id passcode lock private incognito", .privacy),
         .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update", .filters),
         .init("Privacy Report", "Review blocked trackers", "statistics privacy report clear", .privacyReport),
         .init("Secure DNS", "Choose an encrypted DNS provider", "dns cloudflare quad9 network", .secureDNS),
@@ -720,6 +720,7 @@ private struct PrivacyPane: View {
 
     var body: some View {
         SpotPane(title: "Privacy and blocking", back: back) {
+            PrivacyPresetPicker()
             SpotLabel("Content blocking")
             SpotGroup {
                 SpotToggleRow(title: "Content blocking", subtitle: "Block trackers and ads on every site",
@@ -915,6 +916,12 @@ private struct NavigationBarPane: View {
             SpotGroup {
                 cycleRow("Swipe bar sideways", value: toolbar.sideSwipeAction.title) {
                     model.toolbar.sideSwipeAction = next(toolbar.sideSwipeAction)
+                }
+                cycleRow("Double-tap address", value: (toolbar.doubleTap ?? .disabled).rawValue) {
+                    model.toolbar.doubleTap = next(toolbar.doubleTap ?? .disabled)
+                }
+                cycleRow("Swipe bar down", value: (toolbar.swipeDown ?? .disabled).rawValue) {
+                    model.toolbar.swipeDown = next(toolbar.swipeDown ?? .disabled)
                 }
                 cycleRow("Swipe bar up", value: toolbar.upSwipeAction.title) {
                     model.toolbar.upSwipeAction = next(toolbar.upSwipeAction)
@@ -1330,5 +1337,45 @@ private struct SecureDNSPane: View {
                 .padding(.top, 10)
         }
         .task { await dns.refresh() }
+    }
+}
+
+private struct PrivacyPresetPicker: View {
+    @Environment(BrowserModel.self) private var model
+    @AppStorage("privacy.custom") private var manual = false
+
+    private func lists(_ strict: Bool) -> [String] {
+        strict ? FilterListCatalog.all.map(\.id) : FilterListCatalog.defaultEnabledIDs
+    }
+
+    private func matches(_ strict: Bool) -> Bool {
+        let settings = model.settings
+        return settings.contentBlocking && settings.externalApps == .alwaysAsk &&
+            model.cleanLinks && model.dismissCookieBanners && model.httpsOnly == strict &&
+            Set(settings.enabledFilterLists) == Set(lists(strict))
+    }
+
+    private func apply(_ strict: Bool) {
+        manual = false
+        model.cleanLinks = true
+        if !model.dismissCookieBanners { model.dismissCookieBanners = true }
+        model.httpsOnly = strict
+        model.updateSettings {
+            $0.contentBlocking = true
+            $0.enabledFilterLists = lists(strict)
+            $0.externalApps = .alwaysAsk
+        }
+    }
+
+    var body: some View {
+        SpotLabel("Privacy preset")
+        SpotGroup {
+            SettingsChoiceRow(title: "Standard", subtitle: "Default lists, clean links, close banners and ask before opening apps. HTTPS-only off.",
+                              selected: !manual && matches(false)) { apply(false) }
+            SettingsChoiceRow(title: "Strict", subtitle: "Adds all filter lists and HTTPS-only. Some sites may break.",
+                              selected: !manual && matches(true)) { apply(true) }
+            SettingsChoiceRow(title: "Custom", subtitle: "Keep current protections and adjust them below.",
+                              selected: manual || (!matches(false) && !matches(true))) { manual = true }
+        }
     }
 }
