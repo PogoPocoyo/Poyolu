@@ -110,79 +110,102 @@ enum PageScripts {
     })();
     """#
 
-    /// Reports the URLs of resources a page tries to load (so blocked ones can
-    /// be counted) and remembers when the user last interacted with the page
-    /// (so script redirects without a tap can be told apart).
-    static let pageObserver = #"""
+    /// Interaction tracking also runs when blocking is disabled. Redirect
+    /// policy must never depend on whether resource counting is enabled.
+    static let interactions = #"""
     (() => {
-      if (window.__poyoluObserver) { return; }
-      window.__poyoluObserver = true;
+      if (window.__poyoluInteractions) { return; }
+      window.__poyoluInteractions = true;
       window.__poyoluLastInteraction = 0;
       const mark = () => { window.__poyoluLastInteraction = Date.now(); };
       for (const type of ['pointerdown', 'touchstart', 'keydown', 'click']) {
         window.addEventListener(type, mark, { capture: true, passive: true });
       }
-      const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.poyoluResources;
+    })();
+    """#
+
+    /// WebKit enforces blocking separately. Delaying the estimate gives page
+    /// scripts and layout priority without delaying the interaction listeners.
+    static let pageObserver = interactions + #"""
+    (() => {
+      if (window.__poyoluObserver) { return; }
+      window.__poyoluObserver = true;
+      const handler = window.webkit?.messageHandlers?.poyoluResources;
       if (!handler) { return; }
-      const seen = new Set();
-      let pending = [];
-      let timer = null;
-      const flush = () => { timer = null; if (pending.length) { handler.postMessage(pending); pending = []; } };
+      const LIMIT = 3000;
+      const seen = new Set(), queue = new Set();
+      const selector = 'img[src],script[src],iframe[src],frame[src],link[href],video[src],audio[src],source[src]';
+      const types = { IMG: 'image', SCRIPT: 'script', IFRAME: 'document', FRAME: 'document',
+                      VIDEO: 'media', AUDIO: 'media', SOURCE: 'media' };
+      const initiators = { img: 'image', script: 'script', link: 'style-sheet', css: 'style-sheet',
+                           iframe: 'document', beacon: 'ping', video: 'media', audio: 'media' };
+      let pending = [], timer = null, scanTimer = null;
+      const flush = () => {
+        timer = null;
+        if (pending.length) { handler.postMessage(pending); pending = []; }
+      };
       const report = (url, type) => {
-        if (!url || seen.has(url) || !/^https?:/i.test(url)) { return; }
+        if (seen.size >= LIMIT || !url || seen.has(url) || !/^https?:/i.test(url)) { return; }
         seen.add(url);
         pending.push({ u: url, t: type });
         if (!timer) { timer = setTimeout(flush, 400); }
-      };
-      const typeOf = (el) => {
-        switch (el.tagName) {
-          case 'IMG': return 'image';
-          case 'SCRIPT': return 'script';
-          case 'IFRAME': case 'FRAME': return 'document';
-          case 'LINK': return (el.rel || '').toLowerCase().includes('stylesheet') ? 'style-sheet' : 'raw';
-          case 'VIDEO': case 'AUDIO': case 'SOURCE': return 'media';
-          default: return 'raw';
+        if (seen.size === LIMIT) {
+          observer.disconnect();
+          queue.clear();
+          clearTimeout(scanTimer);
         }
       };
-      const scan = (root) => {
-        if (!root.querySelectorAll) { return; }
-        const nodes = root.matches && root.matches('img,script,iframe,frame,link,video,audio,source') ? [root] : [];
-        nodes.push(...root.querySelectorAll('img[src],script[src],iframe[src],frame[src],link[href],video[src],audio[src],source[src]'));
-        for (const el of nodes) { report(el.src || el.href, typeOf(el)); }
+      const resource = el => {
+        const type = el.tagName === 'LINK' && (el.rel || '').toLowerCase().includes('stylesheet')
+          ? 'style-sheet' : (types[el.tagName] || 'raw');
+        report(el.src || el.href, type);
       };
-      scan(document);
-      try {
-        for (const entry of performance.getEntriesByType('resource')) {
-          const map = { img: 'image', script: 'script', link: 'style-sheet', css: 'style-sheet', iframe: 'document',
-                        xmlhttprequest: 'raw', fetch: 'raw', beacon: 'ping', video: 'media', audio: 'media' };
-          report(entry.name, map[entry.initiatorType] || 'raw');
+      const scan = root => {
+        if (root.matches?.(selector)) { resource(root); }
+        if (seen.size >= LIMIT || !root.firstElementChild) { return; }
+        for (const el of root.querySelectorAll(selector)) {
+          resource(el);
+          if (seen.size >= LIMIT) { break; }
         }
-      } catch (e) {}
-      // Added elements are scanned in batches, off the mutation callback,
-      // so pages that add content all the time (feeds, infinite scroll)
-      // don't pay a querySelectorAll for every node as it is added. After
-      // a few thousand addresses the page has been counted enough: the
-      // observer stops, so long sessions don't slow the page down.
-      const LIMIT = 3000;
-      let queue = [];
-      let scanTimer = null;
-      let observer = null;
+      };
       const drain = () => {
         scanTimer = null;
-        const batch = queue.splice(0, 300);
-        for (const node of batch) { scan(node); }
-        if (seen.size >= LIMIT) { queue = []; if (observer) { observer.disconnect(); } return; }
-        if (queue.length) { scanTimer = setTimeout(drain, 250); }
-      };
-      observer = new MutationObserver((mutations) => {
-        for (const m of mutations) {
-          if (m.type === 'attributes') { report(m.target.src || m.target.href, typeOf(m.target)); continue; }
-          for (const node of m.addedNodes) { if (node.nodeType === 1) { queue.push(node); } }
+        let left = 300;
+        for (const node of queue) {
+          queue.delete(node);
+          scan(node);
+          if (--left === 0 || seen.size >= LIMIT) { break; }
         }
-        if (queue.length > 3000) { queue.splice(0, queue.length - 3000); }
-        if (queue.length && !scanTimer) { scanTimer = setTimeout(drain, 250); }
+        if (queue.size) { scanTimer = setTimeout(drain, 250); }
+      };
+      const observer = new MutationObserver(mutations => {
+        for (const m of mutations) {
+          if (seen.size >= LIMIT) { return; }
+          if (m.type === 'attributes') { resource(m.target); continue; }
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== 1) { continue; }
+            // Non-resource leaves are common in feeds. Children appended
+            // later produce their own mutations.
+            if (!node.firstElementChild && !types[node.tagName] && node.tagName !== 'LINK') { continue; }
+            if (queue.size >= LIMIT) { queue.delete(queue.values().next().value); }
+            queue.add(node);
+          }
+        }
+        if (queue.size && !scanTimer) { scanTimer = setTimeout(drain, 250); }
       });
-      observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'href'] });
+      observer.observe(document.documentElement, { childList: true, subtree: true,
+                        attributes: true, attributeFilter: ['src', 'href'] });
+      const initial = () => {
+        if (seen.size >= LIMIT) { return; }
+        scan(document);
+        if (seen.size >= LIMIT) { return; }
+        for (const entry of performance.getEntriesByType('resource')) {
+          report(entry.name, initiators[entry.initiatorType] || 'raw');
+          if (seen.size >= LIMIT) { break; }
+        }
+      };
+      if (window.requestIdleCallback) { window.requestIdleCallback(initial, { timeout: 250 }); }
+      else { setTimeout(initial, 32); }
     })();
     """#
 

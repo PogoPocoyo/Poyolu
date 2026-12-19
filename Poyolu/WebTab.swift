@@ -8,6 +8,7 @@ import WebKit
 protocol WebTabHost: AnyObject {
     /// The content rule lists for a page (none where blocking is off for its site).
     func contentRuleLists(for url: URL?) -> [WKContentRuleList]
+    func countsResources(for url: URL?) -> Bool
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
     func hiddenItems(for url: URL?, mode: BrowsingMode) -> [String]
@@ -122,7 +123,8 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var hideNonce: UUID?
     @ObservationIgnored private var lastSnapshot: CFTimeInterval = 0
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
-    @ObservationIgnored private var pageShotTask: Task<Void, Never>?
+    @ObservationIgnored private var needsPageShot = false
+    @ObservationIgnored private var snapshotSequence: UInt64 = 0
     @ObservationIgnored private var pinchArmed = false
     /// HTTPS-only: the plain-HTTP address now being tried securely.
     @ObservationIgnored private var upgradedFrom: URL?
@@ -198,32 +200,56 @@ final class WebTab: NSObject, Identifiable {
 
     // MARK: - Snapshot
 
-    /// Takes a small picture of the visible page. Throttled unless forced.
+    /// A single capture feeds both the live card and (at the top of a normal
+    /// page) its saved preview. WKSnapshotConfiguration takes points, so ask
+    /// for only the pixels the card needs, even on a 3x screen.
     func captureSnapshot(force: Bool = false) {
         let now = CACurrentMediaTime()
-        guard webView.window != nil, webView.bounds.width > 1, webView.url != nil,
-              force || now - lastSnapshot > 1.2 else { return }
+        let scroll = webView.scrollView
+        guard let window = webView.window, webView.bounds.width > 1, webView.bounds.height > 1,
+              let page = webView.url else { return }
+        if !force {
+            guard window.windowScene?.activationState == .foregroundActive,
+                  !webView.isLoading, !scroll.isTracking, !scroll.isDecelerating,
+                  !scroll.isZooming, !isPinching else { return }
+        }
+        let save = needsPageShot && !webView.isLoading && mode == .normal && tabID != nil
+            && PageShots.shared.isEnabled && ["http", "https"].contains(page.scheme?.lowercased() ?? "")
+            && scroll.contentOffset.y <= -scroll.adjustedContentInset.top + 60
+        guard force || save || snapshotNavigationRevision != readerNavigationRevision
+                || now - lastSnapshot > 1.2 else { return }
         lastSnapshot = now
-        let page = webView.url
+        snapshotSequence &+= 1
+        let sequence = snapshotSequence
         let revision = readerNavigationRevision
         let configuration = WKSnapshotConfiguration()
-        configuration.snapshotWidth = NSNumber(value: 400)
-        configuration.afterScreenUpdates = false
+        let pixels = save ? 600.0 : 400.0
+        configuration.snapshotWidth = NSNumber(value: pixels / Double(max(window.traitCollection.displayScale, 1)))
+        configuration.afterScreenUpdates = save && !force
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-            guard let image else { return }
-            // Scaling the picture down takes a few milliseconds: do it off
-            // the main thread so scrolling and gestures never wait for it.
-            Self.downscaleQueue.async {
-                let target = CGSize(width: 400, height: max(1, (400 * image.size.height / max(image.size.width, 1)).rounded()))
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                format.opaque = true
-                let small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-                    image.draw(in: CGRect(origin: .zero, size: target))
+            guard let image, let self, self.snapshotSequence == sequence,
+                  self.readerNavigationRevision == revision, self.webView.url == page else { return }
+            if save, self.needsPageShot, self.mode == .normal, !self.webView.isLoading,
+               self.webView.scrollView.contentOffset.y <= -self.webView.scrollView.adjustedContentInset.top + 60 {
+                self.needsPageShot = false
+                PageShots.shared.save(image, for: page, profileID: self.profileID)
+            }
+            Self.downscaleQueue.async { [weak self] in
+                let small: UIImage
+                if let cg = image.cgImage, cg.width == 400, image.imageOrientation == .up {
+                    small = UIImage(cgImage: cg, scale: 1, orientation: .up)
+                } else {
+                    let target = CGSize(width: 400, height: max(1, (400 * image.size.height / max(image.size.width, 1)).rounded()))
+                    let format = UIGraphicsImageRendererFormat()
+                    format.scale = 1
+                    format.opaque = true
+                    small = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                        image.draw(in: CGRect(origin: .zero, size: target))
+                    }
                 }
-                Task { @MainActor in
-                    guard let self, self.readerNavigationRevision == revision,
-                          self.webView.url == page else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.snapshotSequence == sequence,
+                          self.readerNavigationRevision == revision, self.webView.url == page else { return }
                     self.snapshotPage = page
                     self.snapshotNavigationRevision = revision
                     self.snapshot = small
@@ -336,8 +362,12 @@ final class WebTab: NSObject, Identifiable {
     /// Asks the page whether Dark Page is on (auto mode decides only once
     /// the page has loaded).
     private func refreshDarkActive() {
+        let revision = readerNavigationRevision
         webView.evaluateJavaScript(PageScripts.darkModeActive) { [weak self] result, _ in
-            onMain { self?.darkActive = (result as? Int ?? 0) == 1 }
+            onMain {
+                guard let self, self.readerNavigationRevision == revision else { return }
+                self.darkActive = (result as? Int ?? 0) == 1
+            }
         }
     }
 
@@ -364,22 +394,38 @@ final class WebTab: NSObject, Identifiable {
         // WebKit posts these KVO changes on the main thread.
         observations = [
             webView.observe(\.title, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: true) }
+                onMain { self?.syncPageIdentity() }
             },
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: true) }
+                onMain { self?.syncPageIdentity() }
             },
             webView.observe(\.canGoBack, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: false) }
+                onMain {
+                    guard let self else { return }
+                    let value = self.webView.canGoBack
+                    if self.canGoBack != value { self.canGoBack = value }
+                }
             },
             webView.observe(\.canGoForward, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: false) }
+                onMain {
+                    guard let self else { return }
+                    let value = self.webView.canGoForward
+                    if self.canGoForward != value { self.canGoForward = value }
+                }
             },
             webView.observe(\.isLoading, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: false) }
+                onMain {
+                    guard let self else { return }
+                    let value = self.webView.isLoading
+                    if self.isLoading != value { self.isLoading = value }
+                }
             },
             webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in
-                onMain { self?.syncFromWebView(pageChanged: false) }
+                onMain {
+                    guard let self else { return }
+                    let value = self.webView.estimatedProgress
+                    if self.progress != value { self.progress = value }
+                }
             },
             webView.observe(\.themeColor, options: [.new]) { [weak self] _, _ in
                 onMain { self?.updateSiteColor() }
@@ -392,15 +438,13 @@ final class WebTab: NSObject, Identifiable {
 
     /// Copies WebKit's state, writing only what changed so views that read a
     /// value are only redrawn when it really moves.
-    private func syncFromWebView(pageChanged: Bool) {
+    private func syncPageIdentity() {
         let newTitle = webView.title ?? ""
+        let newURL = webView.url ?? url
+        guard title != newTitle || url != newURL else { return }
         if title != newTitle { title = newTitle }
-        if let current = webView.url, current != url { url = current }
-        if canGoBack != webView.canGoBack { canGoBack = webView.canGoBack }
-        if canGoForward != webView.canGoForward { canGoForward = webView.canGoForward }
-        if isLoading != webView.isLoading { isLoading = webView.isLoading }
-        if progress != webView.estimatedProgress { progress = webView.estimatedProgress }
-        if pageChanged { host?.webTabPageChanged(self) }
+        if url != newURL { url = newURL }
+        host?.webTabPageChanged(self)
     }
 
     // MARK: - Commands
@@ -409,7 +453,11 @@ final class WebTab: NSObject, Identifiable {
         self.url = url
         contentProcessEnded = false
         refreshContentRules(for: url)
-        prepareScripts(for: url)
+        // Web navigations get their scripts in decidePolicyFor after URL
+        // cleaning and store selection. Other schemes bypass that path.
+        if !["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            prepareScripts(for: url)
+        }
         applyDesktopMode(for: url)
         webView.load(URLRequest(url: url))
     }
@@ -488,7 +536,7 @@ final class WebTab: NSObject, Identifiable {
         pageTranslation.documentReplaced(on: self)
         observations.removeAll()
         snapshotTask?.cancel()
-        pageShotTask?.cancel()
+        needsPageShot = false
         readerNavigationRevision &+= 1
         hideEffect?.removeFromSuperview()
         hideNonce = nil
@@ -510,34 +558,62 @@ final class WebTab: NSObject, Identifiable {
     /// Rebuilds the scripts later loads of this page start with.
     func refreshPageScripts() { prepareScripts(for: url) }
 
+    private struct Scripts: Equatable {
+        let countResources: Bool
+        let viewport: String?
+        let dark: String?
+        let scriptlets: String?
+        let watchPasskeys: Bool
+        let cookies: Bool
+        let style: String?
+    }
+
+    @ObservationIgnored private var installedScripts: Scripts?
+
     private func prepareScripts(for url: URL?) {
+        let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
+        let hidden = host?.hiddenItems(for: url, mode: mode) ?? []
+        let forced = host?.desktopLayout(for: url, mode: mode) == .forced
+        let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
+        let scripts = Scripts(
+            countResources: host?.countsResources(for: url) == true,
+            viewport: forced ? url.flatMap(PageScripts.forceDesktopViewport(for:)) : nil,
+            dark: dark ? PageScripts.setDarkMode(true, auto: prefs.darkMode == nil) : nil,
+            scriptlets: host?.scriptletSource(for: url),
+            watchPasskeys: host?.passkeysAvailable == false,
+            cookies: host?.dismissCookieBanners == true,
+            style: prefs.customCSS?.isEmpty == false || !hidden.isEmpty
+                ? PageTools.siteStyle(css: prefs.customCSS, hidden: hidden) : nil)
+        // Compare the complete sources, including the URL guard in scriptlets.
+        // A host-only cache could apply a script to an exempt path.
+        guard installedScripts != scripts else { return }
+        installedScripts = scripts
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        controller.addUserScript(WKUserScript(source: PageScripts.pageObserver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
-        let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
-        if host?.desktopLayout(for: url, mode: mode) == .forced,
-           let url, let viewport = PageScripts.forceDesktopViewport(for: url) {
+        let observer = scripts.countResources ? PageScripts.pageObserver : PageScripts.interactions
+        controller.addUserScript(WKUserScript(source: observer, injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true, in: Self.observationWorld))
+        if let viewport = scripts.viewport {
             controller.addUserScript(WKUserScript(source: viewport, injectionTime: .atDocumentStart,
                                                   forMainFrameOnly: true, in: Self.observationWorld))
         }
         // Dark Page: on for this site, or for every site without a dark
         // look of its own (Settings), unless switched off for this site.
-        if prefs.darkMode ?? (host?.darkPagesEverywhere ?? false) {
-            controller.addUserScript(WKUserScript(source: PageScripts.setDarkMode(true, auto: prefs.darkMode == nil),
+        if let source = scripts.dark {
+            controller.addUserScript(WKUserScript(source: source,
                                                   injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if let scriptlets = host?.scriptletSource(for: url) {
+        if let scriptlets = scripts.scriptlets {
             controller.addUserScript(WKUserScript(source: scriptlets, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if host?.passkeysAvailable == false {
+        if scripts.watchPasskeys {
             controller.addUserScript(WKUserScript(source: PageScripts.passkeyWatcher, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        if host?.dismissCookieBanners == true {
+        if scripts.cookies {
             controller.addUserScript(WKUserScript(source: PageTools.cookieBanners, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.observationWorld))
         }
-        let hidden = host?.hiddenItems(for: url, mode: mode) ?? []
-        if prefs.customCSS?.isEmpty == false || !hidden.isEmpty {
-            controller.addUserScript(WKUserScript(source: PageTools.siteStyle(css: prefs.customCSS, hidden: hidden),
+        if let style = scripts.style {
+            controller.addUserScript(WKUserScript(source: style,
                                                   injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.hideWorld))
         }
     }
@@ -566,10 +642,11 @@ final class WebTab: NSObject, Identifiable {
     fileprivate func receivedResources(_ body: Any) {
         // A page reports at most a few thousand addresses (see pageObserver);
         // past that, counting them isn't worth the work.
-        guard let pageURL = url, countedResources.count < 4000,
+        guard let pageURL = url, host?.countsResources(for: pageURL) == true, countedResources.count < 3000,
               let entries = body as? [[String: String]] else { return }
         var resources: [(URL, FilterResourceType)] = []
         for entry in entries {
+            if countedResources.count >= 3000 { break }
             guard let string = entry["u"], countedResources.insert(string).inserted,
                   let resourceURL = URL(string: string) else { continue }
             resources.append((resourceURL, FilterResourceType(rawValue: entry["t"] ?? "") ?? .raw))
@@ -845,7 +922,11 @@ extension WebTab: WKNavigationDelegate {
 
         // Block scripts that bounce a loaded page to another site on their own.
         let type = navigationAction.navigationType
-        if pageFinishedLoading, type == .other {
+        // Both policies only consult the interaction timestamp for a
+        // cross-site navigation. Keep the Private replay check against
+        // WebKit's source URL even when the model has moved ahead.
+        if pageFinishedLoading, type == .other,
+           (mode == .private || SiteKey.site(for: url) != SiteKey.site(for: destination)) {
             let seconds = await secondsSinceUserInteraction()
             if LinkPolicy.isUnsolicitedRedirect(from: url, to: destination, isMainFrame: true,
                                                 isLinkActivation: false, isFormOrHistory: false,
@@ -926,6 +1007,8 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        snapshotTask?.cancel()
+        needsPageShot = false
         readerNavigationRevision &+= 1
         if isHidingItems { setHidingItems(false) }
         hideEffect?.removeFromSuperview()
@@ -950,48 +1033,17 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageFinishedLoading = true
         upgradedFrom = nil
-        if let start = navigationStart, tabID != nil {
+        if let start = navigationStart, tabID != nil, mode == .normal {
             PerformanceLog.shared.recordPageLoad(host: AddressResolver.displayHost(for: webView.url),
                                                  seconds: CACurrentMediaTime() - start)
         }
         navigationStart = nil
         endRefreshing()
         updateSiteColor()
-        refreshDarkActive()
+        if darkActive { refreshDarkActive() }
         host?.webTabDidFinishLoad(self)
-        scheduleSnapshot(after: 0.6)
-        schedulePageShot()
-    }
-
-    /// Saves a picture of how the page looks, from the top, for the start
-    /// page and the tab cards. Waits a moment for the page to settle, and
-    /// skips it if you've already scrolled down. Never in Private tabs.
-    private func schedulePageShot() {
-        guard mode == .normal, tabID != nil, PageShots.shared.isEnabled else { return }
-        pageShotTask?.cancel()
-        pageShotTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
-            guard !Task.isCancelled else { return }
-            self?.capturePageShot()
-        }
-    }
-
-    private func capturePageShot() {
-        guard let page = webView.url, let scheme = page.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              webView.window != nil, webView.bounds.width > 1, !isLoading else { return }
-        let scrollView = webView.scrollView
-        guard scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 60 else { return }
-        let configuration = WKSnapshotConfiguration()
-        configuration.rect = webView.bounds
-        configuration.snapshotWidth = NSNumber(value: 600)
-        configuration.afterScreenUpdates = true
-        webView.takeSnapshot(with: configuration) { image, _ in
-            guard let image else { return }
-            Task { @MainActor [weak self] in
-                guard let self, self.webView.url == page else { return }
-                PageShots.shared.save(image, for: page, profileID: self.profileID)
-            }
-        }
+        needsPageShot = mode == .normal && tabID != nil && PageShots.shared.isEnabled
+        if webView.window != nil { scheduleSnapshot(after: 0.8) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

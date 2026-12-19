@@ -115,6 +115,7 @@ struct DriftBackground: UIViewRepresentable {
     var monochrome = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.poyoluLowPower) private var lowPower
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -133,25 +134,35 @@ struct DriftBackground: UIViewRepresentable {
         view.colorPixelFormat = .bgra8Unorm
         view.framebufferOnly = true
         view.contentScaleFactor = DriftSettings.drawScale
+        view.isPaused = true
         view.preferredFramesPerSecond = 30
         view.isOpaque = true
         view.backgroundColor = .black
         view.delegate = renderer
         view.isUserInteractionEnabled = false
-        renderer.setImage(image ?? DriftPalette.defaultImage)
         return view
     }
 
     func updateUIView(_ view: UIView, context: Context) {
         let source = image ?? DriftPalette.defaultImage
         if let mtk = view as? MTKView, let renderer = context.coordinator.renderer {
-            renderer.speed = still ? 0 : (reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed)
+            let visible = isActive && scenePhase == .active
+            let frozen = still || lowPower
+            let paused = !visible || frozen
+            if mtk.isPaused != paused { mtk.isPaused = paused }
+            if mtk.enableSetNeedsDisplay != paused { mtk.enableSetNeedsDisplay = paused }
+            guard visible else { return }
+            let fps = reduceMotion ? 10 : 30
+            if mtk.preferredFramesPerSecond != fps { mtk.preferredFramesPerSecond = fps }
+            renderer.speed = frozen ? 0 : (reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed)
             renderer.warpScale = warp
             renderer.saturation = monochrome ? 0 : DriftSettings.saturation
             renderer.pushIn = pushIn && !reduceMotion
             renderer.setImage(source)
-            let paused = !isActive || scenePhase == .background
-            if mtk.isPaused != paused { mtk.isPaused = paused }
+            if frozen {
+                renderer.finishTransition()
+                mtk.setNeedsDisplay()
+            }
         } else if let imageView = view as? UIImageView, imageView.image !== source {
             UIView.transition(with: imageView, duration: 0.6, options: .transitionCrossDissolve) {
                 imageView.image = source
@@ -257,7 +268,8 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
         lastImage = image
         if !hasImage {
             blurSource(source, into: nextAlbum, buffer)
-            blurSource(source, into: currentAlbum, buffer)
+            // The next change swaps the two textures before writing.
+            // The first frame samples only nextAlbum.
             hasImage = true
             transitionStart = nil
         } else {
@@ -266,6 +278,11 @@ final class DriftRenderer: NSObject, MTKViewDelegate {
             transitionStart = CACurrentMediaTime()
         }
         buffer.commit()
+    }
+
+    func finishTransition() {
+        transitionStart = nil
+        lastFrame = nil
     }
 
     private func pass(_ buffer: MTLCommandBuffer, target: MTLTexture, clear: Bool = false,

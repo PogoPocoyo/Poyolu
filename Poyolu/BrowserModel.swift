@@ -233,12 +233,12 @@ final class BrowserModel {
     /// visits made meanwhile.
     private func loadHistory() async {
         let store = stateStore
-        let saved: [HistoryEntry] = await withCheckedContinuation { continuation in
+        var loaded: History = await withCheckedContinuation { continuation in
             Self.historyQueue.async {
-                continuation.resume(returning: store.load([HistoryEntry].self, from: "history.json") ?? [])
+                let saved = store.load([HistoryEntry].self, from: "history.json") ?? []
+                continuation.resume(returning: History(entries: saved))
             }
         }
-        var loaded = History(entries: saved)
         let queued = pendingHistoryMutations
         pendingHistoryMutations.removeAll()
         for mutation in queued { loaded.apply(mutation) }
@@ -295,6 +295,10 @@ final class BrowserModel {
 
     /// Content rule lists for a page: none where the user turned blocking
     /// off for the site, so that needs no recompiling.
+    func countsResources(for url: URL?) -> Bool {
+        settings.contentBlocking && url?.host != nil && sitePreferences.blockingEnabled(for: url)
+    }
+
     func contentRuleLists(for url: URL?) -> [WKContentRuleList] {
         guard settings.contentBlocking, sitePreferences.blockingEnabled(for: url) else { return [] }
         return blocker.ruleLists
@@ -1708,11 +1712,16 @@ extension BrowserModel: WebTabHost {
     }
 
     func webTabPageChanged(_ webTab: WebTab) {
-        guard let id = webTab.tabID else { return }
+        guard let id = webTab.tabID, let record = tabs.tab(id),
+              record.url != webTab.url || record.title != webTab.title else { return }
         if webTab.mode == .normal { markUsed(id) }
         tabs.update(id, url: webTab.url, title: webTab.title)
         if webTab.mode == .normal {
-            if let url = webTab.url { mutateHistory(.title(webTab.title, url)) }
+            // A finished load records the final title in recordHistory.
+            // Only later title changes need to search the existing history.
+            if !webTab.webView.isLoading, !webTab.title.isEmpty, let url = webTab.url {
+                mutateHistory(.title(webTab.title, url))
+            }
             scheduleSave()
         }
     }
@@ -1873,7 +1882,7 @@ extension BrowserModel: WebTabHost {
         let items = resources
         Task {
             let blockedURLs = await Task.detached(priority: .utility) {
-                items.filter { matcher.shouldBlock($0.0, pageURL: pageURL, type: $0.1) }.map(\.0)
+                matcher.blockedResources(items, pageURL: pageURL)
             }.value
             guard !blockedURLs.isEmpty, self.settings.contentBlocking,
                   self.sitePreferences.blockingEnabled(for: pageURL),

@@ -17,6 +17,7 @@ const body = {};
 const link = Object.assign(create("A"), { nodeType: 1, id: "article-link", parentElement: body });
 const document = {
   body, documentElement: { appendChild() {} }, createElement: create,
+  querySelector: selector => selector === "#article-link" ? link : null,
   querySelectorAll: () => [link],
   addEventListener: (event, handler) => listeners.set(event, handler),
   removeEventListener: event => listeners.delete(event),

@@ -82,14 +82,47 @@ enum PageTools {
           if (s.position === 'fixed' && el === document.body) { el.style.setProperty('position', 'static', 'important'); }
         });
       };
-      var done = false;
+      // A single selector traversal on the common path (no banner).
+      // Later passes inspect only inserted subtrees and their consent box.
+      var boxSelector = '[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[id*="gdpr" i],[class*="gdpr" i],[aria-label*="cookie" i],[aria-label*="consent" i],[role="dialog"],[aria-modal="true"]';
+      var rejectSelector = rejectSelectors.join(',');
+      var bannerSelector = bannerSelectors.join(',');
+      var selector = [rejectSelector, boxSelector, bannerSelector].join(',');
+      var pending = null, expiry = null, roots = new Set(), done = false;
+      var stop = function() {
+        done = true;
+        observer.disconnect();
+        clearTimeout(pending);
+        clearTimeout(expiry);
+        roots.clear();
+      };
+      var reject = function(button) {
+        stop();
+        button.click();
+        setTimeout(restoreScroll, 300);
+      };
       var check = function() {
+        pending = null;
         if (done) { return; }
-        for (var i = 0; i < rejectSelectors.length; i++) {
-          var button = document.querySelector(rejectSelectors[i]);
-          if (visible(button)) { button.click(); done = true; setTimeout(restoreScroll, 300); return; }
+        var candidates = new Set();
+        for (var root of roots) {
+          if (!root.isConnected) { continue; }
+          if (root !== document) {
+            var owner = root.closest(boxSelector + ',' + bannerSelector);
+            if (owner) { candidates.add(owner); }
+            if (root.matches(selector)) { candidates.add(root); }
+          }
+          if (root.firstElementChild) {
+            for (var node of root.querySelectorAll(selector)) { candidates.add(node); }
+          }
         }
-        var containers = document.querySelectorAll('[id*="cookie" i],[class*="cookie" i],[id*="consent" i],[class*="consent" i],[id*="gdpr" i],[class*="gdpr" i],[aria-label*="cookie" i],[aria-label*="consent" i],[role="dialog"],[aria-modal="true"]');
+        roots.clear();
+        var containers = [], banners = [];
+        for (var node of candidates) {
+          if (node.matches(rejectSelector) && visible(node)) { reject(node); return; }
+          if (node.matches(boxSelector)) { containers.push(node); }
+          if (node.matches(bannerSelector)) { banners.push(node); }
+        }
         for (var c = 0; c < containers.length && c < 60; c++) {
           var box = containers[c];
           if (!visible(box)) { continue; }
@@ -99,26 +132,36 @@ enum PageTools {
           for (var b = 0; b < buttons.length; b++) {
             var label = ((buttons[b].innerText || buttons[b].value || buttons[b].getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim();
             if (label.length < 40 && rejectWords.test(label) && visible(buttons[b])) {
-              buttons[b].click(); done = true; setTimeout(restoreScroll, 300); return;
+              reject(buttons[b]); return;
             }
           }
         }
-        for (var h = 0; h < bannerSelectors.length; h++) {
-          var banner = document.querySelector(bannerSelectors[h]);
+        for (var banner of banners) {
           if (visible(banner)) {
             banner.style.setProperty('display', 'none', 'important');
             restoreScroll();
           }
         }
       };
-      var pending = null;
-      var schedule = function() { if (!pending) { pending = setTimeout(function() { pending = null; check(); }, 250); } };
+      var observer = new MutationObserver(function(records) {
+        if (roots.has(document)) { return; }
+        for (var record of records) {
+          for (var node of record.addedNodes) {
+            var root = node.nodeType === 1 ? node : node.parentElement;
+            if (!root) { continue; }
+            if (roots.size >= 128) { roots.clear(); roots.add(document); break; }
+            roots.add(root);
+          }
+          if (roots.has(document)) { break; }
+        }
+        if (roots.size && !pending) { pending = setTimeout(check, 250); }
+      });
       var start = function() {
-        check();
-        if (done) { return; }
-        var observer = new MutationObserver(schedule);
+        roots.add(document);
         observer.observe(document.documentElement, { childList: true, subtree: true });
-        setTimeout(function() { observer.disconnect(); }, 15000);
+        expiry = setTimeout(stop, 15000);
+        if (window.requestIdleCallback) { window.requestIdleCallback(check, { timeout: 150 }); }
+        else { pending = setTimeout(check, 32); }
       };
       if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', start, { once: true }); }
       else { start(); }

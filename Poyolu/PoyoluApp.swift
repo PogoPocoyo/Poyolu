@@ -2,9 +2,14 @@ import AVFoundation
 import PoyoluCore
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var poyoluLowPower = false
+}
+
 @main
 struct PoyoluApp: App {
     @State private var model: BrowserModel
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -22,6 +27,10 @@ struct PoyoluApp: App {
         WindowGroup {
             BrowserView()
                 .environment(model)
+                .environment(\.poyoluLowPower, lowPower)
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                    lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                }
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
                     if scenePhase != .active && model.selectedMode == .private {
@@ -46,6 +55,7 @@ struct PoyoluApp: App {
                         model.saveNow()
                         if previousPhase == .active { model.appWillResignActive() }
                     case .active:
+                        lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
                         model.appDidBecomeActive()
                         model.openPendingSharedURLs()
                         model.archiveStaleTabs()

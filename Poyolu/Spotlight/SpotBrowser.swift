@@ -743,7 +743,7 @@ struct SpotBrowser: View {
                 .offset(y: mode == .home ? 0 : -28)
                 .scaleEffect(mode == .home ? 1 : 0.96)
 
-            SpotTabStrip(tabs: stripTabs, active: mode == .home && hasStrip, open: { id, rect in
+            SpotTabStrip(tabs: stripTabs, active: mode == .home && hasStrip && !backdropCovered, open: { id, rect in
                 transition = .zoom(rect)
                 DispatchQueue.main.async { withAnimation(Spot.motion) { model.select(id) } }
             })
@@ -1660,6 +1660,8 @@ struct PoyoluLogo: View {
 /// The open tabs as tilted cards drifting right to left, as in the
 /// mockup. Drag a card up to close it; tap it to open.
 private struct SpotTabStrip: View {
+    @Environment(\.poyoluLowPower) private var lowPower
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let tabs: [TabRecord]
@@ -1677,9 +1679,10 @@ private struct SpotTabStrip: View {
         let loop = tabs.count >= 3
         let setWidth = CGFloat(tabs.count) * 114
         let duration = Double(tabs.count) * 7
-        TimelineView(.animation(paused: !active || !loop || dragging != nil || reduceMotion)) { context in
+        let paused = !active || !loop || dragging != nil || reduceMotion || lowPower || scenePhase != .active
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { context in
             let elapsed = context.date.timeIntervalSince(started)
-            let shift = loop && !reduceMotion
+            let shift = loop && !reduceMotion && !lowPower
                 ? CGFloat((elapsed / duration).truncatingRemainder(dividingBy: 1)) * setWidth : 0
             HStack(spacing: 14) {
                 ForEach(0..<(loop ? 2 : 1), id: \.self) { copy in

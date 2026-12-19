@@ -54,3 +54,33 @@ public enum ScriptletLibrary {
 }
 
 extension ScriptletLibrary.Invocation: Hashable {}
+
+/// Built once per filter generation. Keep offsets so a rule mentioning multiple
+/// domains runs only once, in subscription order alongside global exceptions.
+public struct ScriptletIndex: Sendable {
+    private let filters: [ScriptletFilter]
+    private var domains: [String: [Int]] = [:]
+    private var global: [Int] = []
+    public var isEmpty: Bool { filters.isEmpty }
+
+    public init(_ filters: [ScriptletFilter]) {
+        self.filters = filters
+        for (offset, filter) in filters.enumerated() {
+            if filter.includeDomains.isEmpty { global.append(offset) }
+            for domain in filter.includeDomains {
+                domains[SiteKey.normalizedHost(domain), default: []].append(offset)
+            }
+        }
+    }
+
+    public func invocations(for host: String) -> [ScriptletLibrary.Invocation] {
+        var offsets = global
+        for suffix in FilterMatcher.hostSuffixes(SiteKey.normalizedHost(host)) {
+            if let matches = domains[suffix] { offsets.append(contentsOf: matches) }
+        }
+        guard !offsets.isEmpty else { return [] }
+        // The existing evaluator handles exclusions, aliases and exceptions.
+        let candidates = Set(offsets).sorted().map { filters[$0] }
+        return ScriptletLibrary.invocations(for: host, in: candidates)
+    }
+}

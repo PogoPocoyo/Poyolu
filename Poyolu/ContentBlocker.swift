@@ -22,6 +22,8 @@ final class ContentBlocker {
         var scriptlets = 0
         var unsupported = 0
         var lastError: String?
+        var etag: String?
+        var lastModified: String?
     }
 
     private(set) var ruleLists: [WKContentRuleList] = []
@@ -36,12 +38,13 @@ final class ContentBlocker {
     /// Called when the tracker-count matcher becomes available.
     @ObservationIgnored var onMatcherReady: (() -> Void)?
 
-    @ObservationIgnored private var scriptletFilters: [ScriptletFilter] = []
+    @ObservationIgnored private var scriptletIndex = ScriptletIndex([])
     @ObservationIgnored private var scriptletPageExceptions: FilterMatcher?
     @ObservationIgnored private(set) var matcher: FilterMatcher?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var compileTask: Task<Void, Never>?
     @ObservationIgnored private var compiledIdentifiers: [String] = []
+    @ObservationIgnored private var installedFingerprint: String?
     @ObservationIgnored private var matcherTask: Task<Void, Never>?
     @ObservationIgnored private var pendingUpdateIDs: [String]?
 
@@ -49,9 +52,19 @@ final class ContentBlocker {
     static let compilerVersion = "4"
     @ObservationIgnored private var compileGeneration = 0
 
-    private struct ScriptletCache: Codable {
+    private struct ScriptletCache: Codable, Sendable {
         var filters: [ScriptletFilter]
         var pageExceptions: [NetworkFilter]
+    }
+
+    private struct PageRules: Sendable {
+        let index: ScriptletIndex
+        let exceptions: FilterMatcher?
+
+        init(_ cache: ScriptletCache) {
+            index = ScriptletIndex(cache.filters)
+            exceptions = cache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: cache.pageExceptions)
+        }
     }
 
     private struct CompiledManifest: Codable {
@@ -103,24 +116,46 @@ final class ContentBlocker {
         let generation = compileGeneration
         isUpdating = true
         let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        var changed = false
         for id in ids {
             guard let info = FilterListCatalog.info(id) else { continue }
             var status = statuses[id] ?? ListStatus()
             do {
                 var request = URLRequest(url: info.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
                 request.setValue("text/plain", forHTTPHeaderField: "Accept")
-                let (data, response) = try await session.data(for: request)
-                // Checked and written off the main thread: lists are megabytes,
-                // and counting a String's characters walks all of it.
                 let destination = listURL(id)
-                let valid = try await Task.detached(priority: .utility) { () throws -> Bool in
-                    guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url?.scheme == "https", (101...16_000_000).contains(data.count),
-                          let body = String(data: data, encoding: .utf8),
-                          !body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return false }
-                    try data.write(to: destination, options: .atomic)
-                    return true
-                }.value
-                guard valid else { throw URLError(.badServerResponse) }
+                let hasLocalCopy = FileManager.default.fileExists(atPath: destination.path)
+                if hasLocalCopy {
+                    request.setValue(status.etag, forHTTPHeaderField: "If-None-Match")
+                    request.setValue(status.lastModified, forHTTPHeaderField: "If-Modified-Since")
+                }
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else {
+                    throw URLError(.badServerResponse)
+                }
+                if http.statusCode == 200 {
+                    let written = try await Task.detached(priority: .utility) {
+                        guard (101...16_000_000).contains(data.count),
+                              let body = String(data: data, encoding: .utf8),
+                              !body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else {
+                            throw URLError(.badServerResponse)
+                        }
+                        // Publishers without validators may send the same bytes.
+                        // Preserve the mtime in that case for the compiled cache.
+                        if let old = try? Data(contentsOf: destination, options: .mappedIfSafe), old == data {
+                            return false
+                        }
+                        try data.write(to: destination, options: .atomic)
+                        return true
+                    }.value
+                    changed = changed || written
+                    status.etag = http.value(forHTTPHeaderField: "ETag")
+                    status.lastModified = http.value(forHTTPHeaderField: "Last-Modified")
+                } else if http.statusCode != 304 || !hasLocalCopy ||
+                            (status.etag == nil && status.lastModified == nil) {
+                    throw URLError(.badServerResponse)
+                }
                 status.lastUpdated = Date()
                 status.lastError = nil
             } catch {
@@ -133,7 +168,8 @@ final class ContentBlocker {
         if let pending = pendingUpdateIDs {
             pendingUpdateIDs = nil
             await update(enabled: pending, blockingOn: true)
-        } else if generation == compileGeneration {
+        } else if generation == compileGeneration,
+                  changed || installedFingerprint != fingerprint(enabled: ids) || lastCompileError != nil {
             await compile(enabled: ids, blockingOn: true)
         }
     }
@@ -173,12 +209,19 @@ final class ContentBlocker {
             lists.append(list)
         }
         guard generation == compileGeneration, !Task.isCancelled else { return true }
-        guard let cache = (try? Data(contentsOf: scriptletCache(for: manifest)))
-            .flatMap({ try? JSONDecoder().decode(ScriptletCache.self, from: $0) }) else { return false }
+        let cacheURL = scriptletCache(for: manifest)
+        let rules = await Task.detached(priority: .userInitiated) { () -> PageRules? in
+            guard let data = try? Data(contentsOf: cacheURL),
+                  let cache = try? JSONDecoder().decode(ScriptletCache.self, from: data) else { return nil }
+            return PageRules(cache)
+        }.value
+        guard generation == compileGeneration, !Task.isCancelled else { return true }
+        guard let rules else { return false }
+        installedFingerprint = manifest.fingerprint
         compiledIdentifiers = manifest.identifiers
         ruleLists = lists
-        scriptletFilters = cache.filters
-        scriptletPageExceptions = cache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: cache.pageExceptions)
+        scriptletIndex = rules.index
+        scriptletPageExceptions = rules.exceptions
         compiledRuleCount = manifest.ruleCount
         lastCompileError = manifest.failures > 0 ? "\(manifest.failures) rules couldn't be used by WebKit and were skipped." : nil
         onRuleListsChanged?(lists)
@@ -221,8 +264,9 @@ final class ContentBlocker {
         matcherTask = nil
         guard blockingOn else {
             pendingUpdateIDs = nil
+            installedFingerprint = nil
             ruleLists = []
-            scriptletFilters = []
+            scriptletIndex = ScriptletIndex([])
             scriptletPageExceptions = nil
             matcher = nil
             compiledRuleCount = 0
@@ -264,8 +308,10 @@ final class ContentBlocker {
             self.saveStatuses()
 
             let combined = parsed.1
-            let output = await Task.detached(priority: .utility) {
-                ContentRuleCompiler.compile(combined)
+            let (output, scriptletCache, pageRules, network) = await Task.detached(priority: .utility) {
+                let network = combined.effectiveNetwork
+                let cache = ScriptletCache(filters: combined.scriptlets, pageExceptions: network.filter(\.isPageAllowlist))
+                return (ContentRuleCompiler.compile(combined), cache, PageRules(cache), network)
             }.value
             if Task.isCancelled { return }
 
@@ -274,13 +320,13 @@ final class ContentBlocker {
             let savedIDs = (try? Data(contentsOf: self.manifestURL))
                 .flatMap { try? JSONDecoder().decode(CompiledManifest.self, from: $0) }?.identifiers ?? []
             let previousIdentifiers = Array(Set(self.compiledIdentifiers + savedIDs))
+            self.installedFingerprint = fingerprint
             self.compiledIdentifiers = identifiers
             self.ruleLists = lists
             self.compiledRuleCount = max(0, output.ruleCount - skipped)
             self.lastCompileError = skipped == 0 ? nil : "\(skipped) rules could not be safely applied by WebKit."
-            let scriptletCache = ScriptletCache(filters: combined.scriptlets, pageExceptions: combined.effectiveNetwork.filter(\.isPageAllowlist))
-            self.scriptletFilters = scriptletCache.filters
-            self.scriptletPageExceptions = scriptletCache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: scriptletCache.pageExceptions)
+            self.scriptletIndex = pageRules.index
+            self.scriptletPageExceptions = pageRules.exceptions
             self.matcher = nil
             self.onRuleListsChanged?(lists)
             if self.saveManifest(CompiledManifest(fingerprint: fingerprint, identifiers: identifiers,
@@ -288,7 +334,7 @@ final class ContentBlocker {
                                  scriptlets: scriptletCache) {
                 self.removeCompiled(previousIdentifiers)
             }
-            let matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: combined.effectiveNetwork) }.value
+            let matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: network) }.value
             if Task.isCancelled { return }
             self.matcher = matcher
             self.onMatcherReady?()
@@ -382,9 +428,9 @@ final class ContentBlocker {
     // MARK: - Lookups
 
     func scriptletSource(for url: URL?) -> String? {
-        guard let url, let host = url.host, !scriptletFilters.isEmpty,
+        guard let url, let host = url.host, !scriptletIndex.isEmpty,
               scriptletPageExceptions?.allowsPage(url) != true else { return nil }
-        return PageScripts.scriptletBundle(ScriptletLibrary.invocations(for: host, in: scriptletFilters), pageURL: url)
+        return PageScripts.scriptletBundle(scriptletIndex.invocations(for: host), pageURL: url)
     }
 
     private func saveStatuses() {

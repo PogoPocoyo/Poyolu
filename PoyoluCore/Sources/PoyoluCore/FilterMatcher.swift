@@ -85,7 +85,7 @@ public final class FilterMatcher: @unchecked Sendable {
         let url = Self.matchableURL(pageURL)
         let lowered = url.lowercased()
         let suffixes = Self.hostSuffixes(SiteKey.normalizedHost(host))
-        let grams = Self.grams(of: lowered)
+        let grams = pageAllowlist.byGram.isEmpty ? [] : Self.grams(of: lowered)
         lock.lock()
         defer { lock.unlock() }
         return Self.anyMatch(pageAllowlist, suffixes: suffixes, grams: grams) { entry in
@@ -99,14 +99,32 @@ public final class FilterMatcher: @unchecked Sendable {
 
     /// An estimated count: WKWebView does not publicly report actual blocked loads.
     public func shouldBlock(_ url: URL, pageURL: URL, type: FilterResourceType, frame: FilterFrameContext? = nil) -> Bool {
-        guard let rawHost = url.host, let pageHost = pageURL.host, !allowsPage(pageURL) else { return false }
-        let host = SiteKey.normalizedHost(rawHost)
+        guard let pageHost = pageURL.host, !allowsPage(pageURL) else { return false }
         let page = SiteKey.normalizedHost(pageHost)
+        return matchesResource(url, page: page, site: SiteKey.site(forHost: page), type: type, frame: frame)
+    }
+
+    /// A resource message describes a single document. Check its full URL
+    /// against the allowlist and compute its site once for the entire batch.
+    public func blockedResources(_ resources: [(URL, FilterResourceType)], pageURL: URL) -> [URL] {
+        guard !resources.isEmpty, let host = pageURL.host, !allowsPage(pageURL) else { return [] }
+        let page = SiteKey.normalizedHost(host)
+        let site = SiteKey.site(forHost: page)
+        return resources.compactMap { url, type in
+            matchesResource(url, page: page, site: site, type: type, frame: nil) ? url : nil
+        }
+    }
+
+    private func matchesResource(_ url: URL, page: String, site: String, type: FilterResourceType,
+                                 frame: FilterFrameContext?) -> Bool {
+        guard let rawHost = url.host else { return false }
+        let host = SiteKey.normalizedHost(rawHost)
         let urlString = Self.matchableURL(url)
         let lowered = urlString.lowercased()
-        let thirdParty = SiteKey.site(forHost: host) != SiteKey.site(forHost: page)
+        let thirdParty = SiteKey.site(forHost: host) != site
         let suffixes = Self.hostSuffixes(host)
-        let grams = Self.grams(of: lowered)
+        let grams = important.byGram.isEmpty && blocking.byGram.isEmpty && exceptions.byGram.isEmpty
+            ? [] : Self.grams(of: lowered)
 
         lock.lock()
         defer { lock.unlock() }
@@ -139,6 +157,7 @@ public final class FilterMatcher: @unchecked Sendable {
     }
 
     private static func anyMatch(_ index: Index, suffixes: [String], grams: [UInt32], where matches: (Entry) -> Bool) -> Bool {
+        guard index.count > 0 else { return false }
         for suffix in suffixes {
             if let list = index.byHost[suffix], list.contains(where: matches) { return true }
         }

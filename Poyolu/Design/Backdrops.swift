@@ -248,6 +248,7 @@ private struct GrainView: UIViewRepresentable {
     var active = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.poyoluLowPower) private var lowPower
 
     func makeCoordinator() -> GrainRenderer? { GrainRenderer.make() }
 
@@ -262,6 +263,7 @@ private struct GrainView: UIViewRepresentable {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         // Each speck is about two device pixels, like fine film grain.
         view.contentScaleFactor = 1.5
+        view.isPaused = true
         view.preferredFramesPerSecond = 24
         view.isUserInteractionEnabled = false
         view.delegate = renderer
@@ -272,8 +274,11 @@ private struct GrainView: UIViewRepresentable {
         guard let view = view as? MTKView else { return }
         let fps = reduceMotion ? 6 : 24
         if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
-        let paused = !active || scenePhase == .background
+        let visible = active && scenePhase == .active
+        let paused = !visible || lowPower
         if view.isPaused != paused { view.isPaused = paused }
+        if view.enableSetNeedsDisplay != paused { view.enableSetNeedsDisplay = paused }
+        if visible && lowPower { view.setNeedsDisplay() }
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: GrainRenderer?) {
