@@ -1,0 +1,68 @@
+name: Package command tools
+on:
+  push:
+    branches: [build/command-tools-69eca6a]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Test PoyoluCore
+        run: swift test --package-path PoyoluCore
+
+      - name: Build app (unsigned, iphoneos)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Poyolu.xcodeproj \
+            -scheme Poyolu \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/Poyolu.app"
+          test -d "$APP"
+          # Stamp the unsigned package with the same build number as its filename.
+          # Leave CFBundleVersion (including the share extension) unchanged.
+          [[ "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_NUMBER" "$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :PoyoluBuildNumber' "$APP/Info.plist")" = "$GITHUB_RUN_NUMBER"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          (cd dist && zip -qry Poyolu-unsigned.ipa Payload)
+          ls -lh dist/Poyolu-unsigned.ipa
+          # Check the layout signing apps expect: Payload/Poyolu.app with its
+          # Info.plist and executable at the top of the zip.
+          unzip -Z1 dist/Poyolu-unsigned.ipa > dist/listing.txt
+          grep -qx "Payload/Poyolu.app/Info.plist" dist/listing.txt
+          grep -qx "Payload/Poyolu.app/Poyolu" dist/listing.txt
+          if grep -v "^Payload/" dist/listing.txt; then echo "Unexpected entries outside Payload/"; exit 1; fi
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIdentifier|CFBundleExecutable|MinimumOSVersion|CFBundleShortVersionString"
+
+      - name: Name the IPA after the run
+        run: mv dist/Poyolu-unsigned.ipa "dist/Poyolu-unsigned-${{ github.run_id }}.ipa"
+
+      # archive: false uploads the .ipa itself, so it downloads as an .ipa, not a .zip.
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: dist/Poyolu-unsigned-${{ github.run_id }}.ipa
+          retention-days: 7
+          if-no-files-found: error
+
