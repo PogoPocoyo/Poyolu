@@ -382,7 +382,12 @@ enum PageScripts {
               let json = String(data: data, encoding: .utf8),
               let urlData = try? JSONEncoder().encode(pageURL.absoluteString),
               let urlJSON = String(data: urlData, encoding: .utf8) else { return nil }
-        return Scriptlets.runtime.replacingOccurrences(of: "__POYOLU_EXPECTED_URL__", with: urlJSON)
-            .replacingOccurrences(of: "__POYOLU_INVOCATIONS__", with: json)
+        // Substitute each placeholder once. A URL can contain literal template text.
+        let template = Scriptlets.runtime
+        guard let address = template.range(of: "__POYOLU_EXPECTED_URL__"),
+              let actions = template.range(of: "__POYOLU_INVOCATIONS__") else { return nil }
+        return String(template[..<address.lowerBound]) + urlJSON
+            + String(template[address.upperBound..<actions.lowerBound]) + json
+            + String(template[actions.upperBound...])
     }
 }

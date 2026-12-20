@@ -167,6 +167,7 @@ final class ContentBlocker {
             pendingUpdateIDs = ids
             compileGeneration += 1
             compileTask?.cancel()
+            isCompiling = false
             return
         }
         let generation = compileGeneration
@@ -180,22 +181,32 @@ final class ContentBlocker {
         defer { session.finishTasksAndInvalidate() }
         var changes: [String: UUID] = [:]
         var updates: [String: FilterDownload.Result] = [:]
-        for id in ids {
+        // Limit concurrent downloads so a slow publisher doesn't hold up
+        // every subscription. The page loader keeps priority over refreshes.
+        let queue = ids.filter { force || due($0) }
+        for start in stride(from: 0, to: queue.count, by: 3) {
             guard generation == compileGeneration, !Task.isCancelled else { break }
-            guard force || due(id), let info = catalog.first(where: { $0.id == id }) else { continue }
-            let key = UUID()
-            let target = candidate(key)
-            let request = FilterDownload(url: info.url, current: listURL(id), etag: statuses[id]?.etag,
-                                         modified: statuses[id]?.lastModified, custom: id.hasPrefix("custom-"))
-            do {
-                let result = try await Task.detached(priority: .utility) {
+            var pending: [(String, UUID, Task<FilterDownload.Result, Error>)] = []
+            for id in queue[start..<min(start + 3, queue.count)] {
+                guard let info = catalog.first(where: { $0.id == id }) else { continue }
+                let key = UUID()
+                let target = candidate(key)
+                let request = FilterDownload(url: info.url, current: listURL(id), etag: statuses[id]?.etag,
+                                             modified: statuses[id]?.lastModified, custom: id.hasPrefix("custom-"))
+                let task = Task.detached(priority: .utility) {
                     try await request.fetch(session: session, destination: target)
-                }.value
-                if result.changed { changes[id] = key }
-                updates[id] = result
-            } catch {
-                if generation == compileGeneration {
-                    statuses[id, default: ListStatus()].lastError = "Couldn't download: \(error.localizedDescription)"
+                }
+                pending.append((id, key, task))
+            }
+            for (id, key, task) in pending {
+                do {
+                    let result = try await task.value
+                    if result.changed { changes[id] = key }
+                    updates[id] = result
+                } catch {
+                    if generation == compileGeneration {
+                        statuses[id, default: ListStatus()].lastError = "Couldn't download: \(error.localizedDescription)"
+                    }
                 }
             }
         }
@@ -284,7 +295,7 @@ final class ContentBlocker {
     /// Builds the matcher used for the tracker counts in the background. Only
     /// needed after lists were restored from the cache.
     func prepareMatcher(enabled ids: [String]) {
-        guard matcher == nil, matcherTask == nil else { return }
+        guard matcher == nil, matcherTask == nil, !isCompiling else { return }
         let sources = ids.map { listURL($0) }
         matcherTask = Task { [weak self] in
             let built = await Task.detached(priority: .background) { () -> FilterMatcher in
@@ -335,7 +346,12 @@ final class ContentBlocker {
         let task = Task { [weak self] in
             guard let self else { return }
             self.isCompiling = true
-            defer { if generation == self.compileGeneration { self.isCompiling = false } }
+            defer {
+                if generation == self.compileGeneration {
+                    self.isCompiling = false
+                    if self.matcher == nil { self.prepareMatcher(enabled: ids) }
+                }
+            }
 
             let parsed = await Task.detached(priority: .utility) { () -> ([String: ParsedFilterList], ParsedFilterList) in
                 var perList: [String: ParsedFilterList] = [:]
@@ -385,7 +401,9 @@ final class ContentBlocker {
                 let cache = ScriptletCache(filters: combined.scriptlets, pageExceptions: exceptions,
                     popupRules: network.filter { $0.resourceTypes.contains(.popup) || $0.isException },
                     hiding: hiding)
-                return (ContentRuleCompiler.compile(combined), cache, PageRules(cache), network)
+                let cacheData = try? JSONEncoder().encode(cache)
+                let output = ContentRuleCompiler.compileResolved(network: network, cosmetic: combined.cosmetic)
+                return (output, cacheData, PageRules(cache), network)
             }.value
             if Task.isCancelled { return }
 
@@ -393,7 +411,7 @@ final class ContentBlocker {
             if Task.isCancelled { self.removeCompiled(identifiers); return }
             let savedIDs = (try? Data(contentsOf: self.manifestURL))
                 .flatMap { try? JSONDecoder().decode(CompiledManifest.self, from: $0) }?.identifiers ?? []
-            let previousIdentifiers = Array(Set(self.compiledIdentifiers + savedIDs))
+            let previousIdentifiers = self.compiledIdentifiers.isEmpty ? savedIDs : self.compiledIdentifiers
             let nextFiles = self.files.merging(changes) { _, new in new }
             let manifest = CompiledManifest(fingerprint: fingerprint, identifiers: identifiers,
                 ruleCount: max(0, output.ruleCount - skipped), failures: skipped, files: nextFiles)
@@ -427,10 +445,9 @@ final class ContentBlocker {
         await task.value
     }
 
-    private func saveManifest(_ manifest: CompiledManifest, scriptlets: ScriptletCache) -> Bool {
-        let encoder = JSONEncoder()
-        guard let manifestData = try? encoder.encode(manifest),
-              let scriptletData = try? encoder.encode(scriptlets) else { return false }
+    private func saveManifest(_ manifest: CompiledManifest, scriptlets: Data?) -> Bool {
+        guard let manifestData = try? JSONEncoder().encode(manifest),
+              let scriptletData = scriptlets else { return false }
         // Write the scriptlets first: a manifest without them must not match.
         do {
             try scriptletData.write(to: scriptletCache(for: manifest), options: .atomic)
@@ -442,7 +459,10 @@ final class ContentBlocker {
     /// Retry a rejected batch only with its exception tail attached. The old
     /// generation stays installed until the new one is complete.
     private func compileIntoWebKit(_ batches: [ContentRuleCompiler.Batch]) async -> ([WKContentRuleList], [String], Int)? {
-        guard let store = WKContentRuleListStore.default() else { return nil }
+        guard let store = WKContentRuleListStore.default() else {
+            lastCompileError = "WebKit storage unavailable. Previous filters kept."
+            return nil
+        }
         let prefix = "poyolu-" + UUID().uuidString
         var lists: [WKContentRuleList] = []
         var identifiers: [String] = []
@@ -461,7 +481,9 @@ final class ContentBlocker {
             let id = "\(prefix)-\(attempts)"
             attempts += 1
             do {
-                let list = try await Self.compile(store, identifier: id, json: batch.json)
+                let json = await Task.detached(priority: .utility) { batch.json }.value
+                if Task.isCancelled { removeCompiled(identifiers); return nil }
+                let list = try await Self.compile(store, identifier: id, json: json)
                 identifiers.append(id)
                 if Task.isCancelled { removeCompiled(identifiers); return nil }
                 lists.append(list)

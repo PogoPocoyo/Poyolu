@@ -17,6 +17,13 @@ function embedded(file, name) {
 const interactions = embedded('PageScripts', 'interactions');
 const observer = embedded('PageScripts', 'pageObserver');
 const banners = embedded('PageTools', 'cookieBanners');
+const protection = embedded('Scriptlets', 'runtime')
+    .replace('__POYOLU_EXPECTED_URL__', 'location.href')
+    .replace('__POYOLU_INVOCATIONS__', JSON.stringify([
+        {name:'poyolu-text', args:['.card span','Sponsored','1']},
+        {name:'remove-attr', args:['data-ad','.card']},
+        {name:'adblock-defuser', args:[]}
+    ]));
 const fixture = `<!doctype html><html><body>
 <div id="result">WAIT</div><div id="feed"></div>
 <script>
@@ -88,6 +95,21 @@ const fixture = `<!doctype html><html><body>
     add(5000);
     await delay(850);
     check(batches.flat().length === 3000, 'observer disconnected');
+    ${protection}
+    documentScans = 0;
+    const cards = document.createElement('div');
+    document.body.append(cards);
+    await delay(350);
+    for (let i = 0; i < 100; i++) {
+        cards.insertAdjacentHTML('beforeend', '<div data-ad="1" class="card"><span>Sponsored</span></div>');
+    }
+    cards.insertAdjacentHTML('beforeend', '<div class="card"><span>Editorial</span></div>');
+    await delay(500);
+    check(cards.querySelectorAll('[data-ad]').length === 0, 'attribute removal');
+    check(cards.firstElementChild.style.display === 'none', 'sponsored card hidden');
+    check(cards.lastElementChild.style.display === '', 'editorial card retained');
+    check(typeof window.blockAdBlock.check === 'function', 'detector shim');
+    check(documentScans === 0, 'scriptlets stayed in the changed subtree');
     document.querySelector('#result').textContent = 'PASS';
 })().catch(e => document.querySelector('#result').textContent = String(e));
 </script></body></html>`;
@@ -97,12 +119,12 @@ try {
     fs.writeFileSync(file, fixture);
     const run = spawnSync(process.env.CHROME_BIN || 'chromium',
         ['--headless', '--disable-gpu', '--disable-background-networking',
-         '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=6000',
+         '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=8000',
          '--dump-dom', pathToFileURL(file).href], {encoding:'utf8', timeout:30000});
     if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.match(/<div id="result">([^<]+)</)?.[1], 'PASS');
-    console.log('PASS: interaction, idle work, consent, two 512-item feed updates without rescanning the document, resource de-duplication and 3000 URL limit');
+    console.log('PASS: interaction, idle work, consent, two 512-item feed updates without rescanning the document, resource de-duplication 3000 URL limit, dynamic protection and scoped scriptlets');
 } finally {
     fs.rmSync(dir, {recursive:true, force:true, maxRetries:10, retryDelay:100});
 }

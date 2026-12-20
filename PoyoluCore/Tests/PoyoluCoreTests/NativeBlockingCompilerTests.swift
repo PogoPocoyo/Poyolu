@@ -7,7 +7,7 @@ import XCTest
 final class NativeBlockingCompilerTests: XCTestCase {
     @MainActor
     func testWebKitAcceptsRuleBatches() async throws {
-        let filters = FilterParser.parse("""
+        var filters = FilterParser.parse("""
         ||cdn.example.test^$subdocument,domain=news.test|~member.news.test
         ||cdn.example.test/Tracker^$match-case,script,important,third-party
         @@||cdn.example.test/assets.js$script
@@ -17,6 +17,8 @@ final class NativeBlockingCompilerTests: XCTestCase {
         news.test##.inline-ad
         help.news.test#@#.inline-ad
         """)
+        filters.append(FilterParser.parse(ProtectionRules.supplemental))
+        filters.append(FilterParser.parse("news.test#?#.sponsor:has(img)"))
         let rules = ContentRuleCompiler.compile(filters, disabledSites: ["private.news.test"], chunkSize: 5)
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         XCTAssertGreaterThan(rules.chunks.count, 2)

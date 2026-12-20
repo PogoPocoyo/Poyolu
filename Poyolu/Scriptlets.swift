@@ -49,6 +49,7 @@ enum Scriptlets {
       // to be created by the page if they don't exist yet.
       const trapChain = (chain, descriptorFor) => {
         const parts = chain.split('.');
+        if (parts.length > 32 || parts.some(p => !p || ['__proto__','constructor','prototype'].includes(p))) return;
         const define = (owner, index) => {
           const prop = parts[index];
           if (index === parts.length - 1) {
@@ -75,29 +76,53 @@ enum Scriptlets {
       const onReady = fn => jobs.push(fn);
       const observe = () => {
         if (!jobs.length) return;
-        let scheduled = false, dirty = true;
+        let scheduled = false;
+        const pending = new Set([document]);
+        const later = window.setTimeout?.bind(window);
         const flush = () => {
           scheduled = false;
-          if (document.hidden || !dirty) return;
-          dirty = false;
-          for (const fn of jobs) { try { fn(); } catch {} }
+          if (document.hidden || !pending.size) return;
+          const roots = [...pending];
+          pending.clear();
+          for (const root of roots) {
+            if (root !== document && !root.isConnected) continue;
+            for (const fn of jobs) { try { fn(root); } catch {} }
+          }
         };
         const schedule = () => {
-          dirty = true;
-          if (scheduled || document.hidden) return;
+          if (scheduled || !pending.size || document.hidden) return;
           scheduled = true;
-          setTimeout(flush, 250);
+          later(flush, 250);
         };
         document.addEventListener('visibilitychange', schedule);
-        const observer = new MutationObserver(schedule);
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            if (pending.has(document)) break;
+            if (document.hidden || pending.size >= 32) {
+              pending.clear(); pending.add(document); break;
+            }
+            const root = record.target;
+            if (root === document || root === document.body || root === document.documentElement) {
+              for (const el of record.addedNodes) {
+                if (el.nodeType === 1) pending.add(el);
+                if (pending.size >= 32) { pending.clear(); pending.add(document); break; }
+              }
+            } else pending.add(root);
+          }
+          schedule();
+        });
         observer.observe(document, { childList: true, subtree: true });
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', flush, {once:true});
         else flush();
       };
+      const select = (root, query) => {
+        const children = root.querySelectorAll(query);
+        return root !== document && root.matches(query) ? [root, ...children] : children;
+      };
       const scriptlets = {
         'poyolu-text'(selector, needle, levels) {
-          onReady(() => {
-            const nodes = document.querySelectorAll(selector);
+          onReady(root => {
+            const nodes = select(root, selector);
             for (let i = 0; i < Math.min(nodes.length, 400); i++) {
               let el = nodes[i];
               if (!el.textContent.includes(needle)) continue;
@@ -208,16 +233,16 @@ enum Scriptlets {
           const names = (attributes || '').split('|').filter(Boolean);
           if (!names.length) { return; }
           const query = selector || names.map((n) => `[${CSS.escape(n)}]`).join(',');
-          onReady(() => {
-            for (const el of document.querySelectorAll(query)) { for (const n of names) { el.removeAttribute(n); } }
+          onReady(root => {
+            for (const el of select(root, query)) { for (const n of names) { el.removeAttribute(n); } }
           });
         },
         'remove-class'(classes, selector) {
           const names = (classes || '').split('|').filter(Boolean);
           if (!names.length) { return; }
           const query = selector || names.map((n) => `.${CSS.escape(n)}`).join(',');
-          onReady(() => {
-            for (const el of document.querySelectorAll(query)) { el.classList.remove(...names); }
+          onReady(root => {
+            for (const el of select(root, query)) { el.classList.remove(...names); }
           });
         },
         'json-prune'(paths, required) {

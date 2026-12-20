@@ -81,6 +81,13 @@ public enum ContentRuleCompiler {
 
     public static func compile(_ list: ParsedFilterList, disabledSites: [String] = [],
                                chunkSize: Int = defaultChunkSize) -> Output {
+        compileResolved(network: list.effectiveNetwork, cosmetic: list.cosmetic,
+                        disabledSites: disabledSites, chunkSize: chunkSize)
+    }
+
+    /// Callers preparing a matcher can share the deduplicated network rules.
+    public static func compileResolved(network: [NetworkFilter], cosmetic: [CosmeticFilter],
+                                       disabledSites: [String] = [], chunkSize: Int = defaultChunkSize) -> Output {
         var blocks: [Group: [Rule]] = [:]
         var groupOrder: [Group] = []
 
@@ -94,7 +101,7 @@ public enum ContentRuleCompiler {
         var elementExceptions: [Rule] = []
         var genericExceptions: [Rule] = []
         var specificExceptions: [Rule] = []
-        for filter in list.effectiveNetwork {
+        for filter in network {
             if let page = filter.pageException {
                 guard let rule = pageException(for: filter) else { continue }
                 switch page {
@@ -123,7 +130,7 @@ public enum ContentRuleCompiler {
             }
         }
 
-        for (group, rule) in cosmeticRules(list.cosmetic) { add(rule, to: group) }
+        for (group, rule) in cosmeticRules(cosmetic) { add(rule, to: group) }
 
         let userExceptions: [Rule] = hostException(disabledSites).map { [$0] } ?? []
         let tailByKind: [GroupKind: [String]] = [
