@@ -41,10 +41,15 @@ struct Fixture: View {
             <article><section>First row</section><section>Last row</section></article>
             <header>Fixed header</header><footer>Fixed footer</footer>
             """, baseURL: nil)
-            try? await Task.sleep(for: .seconds(10))
+            let tmp = FileManager.default.temporaryDirectory
+            while !FileManager.default.fileExists(atPath: tmp.appendingPathComponent("next").path) {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             compact = true
             try? await web.evaluateJavaScript("document.querySelectorAll('header,footer').forEach(e=>e.remove()); window.scrollTo(0, document.body.scrollHeight);")
-            try? await Task.sleep(for: .seconds(8))
+            while !FileManager.default.fileExists(atPath: tmp.appendingPathComponent("reset").path) {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             try? await web.evaluateJavaScript("window.scrollTo(0, 0)")
         }
     }
