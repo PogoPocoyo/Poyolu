@@ -1,0 +1,60 @@
+name: Check web view clearance in the iOS Simulator
+on:
+  push:
+    branches: [bench/edge-to-edge-15pm]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the production host with fixed and scrolling controls
+        run: |
+          set -euo pipefail
+          runtime=$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys; print(sorted(r["identifier"] for r in json.load(sys.stdin)["runtimes"] if ".iOS-26-" in r["identifier"] or ".iOS-27-" in r["identifier"])[-1])')
+          id=$(xcrun simctl create Poyolu15PM com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max "$runtime")
+          xcrun simctl boot "$id"
+          trap 'xcrun simctl shutdown "$id" || true' EXIT
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          mkdir EdgeProbe.app
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -O -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-simulator" \
+            PoyoluCore/Sources/PoyoluCore/PageClearance.swift Poyolu/WebViewHost.swift Benchmarks/EdgeProbe.swift -o EdgeProbe.app/EdgeProbe
+          python3 - <<'PY'
+          import plistlib
+          with open('EdgeProbe.app/Info.plist','wb') as f:
+              plistlib.dump(dict(CFBundleIdentifier='com.pogopocoyo.EdgeProbe',CFBundleExecutable='EdgeProbe',CFBundleName='EdgeProbe',CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundlePackageType='APPL',LSRequiresIPhoneOS=True,UILaunchScreen={},MinimumOSVersion='18.0',UIDeviceFamily=[1]),f)
+          PY
+          codesign -s - --force EdgeProbe.app
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" EdgeProbe.app
+          xcrun simctl launch "$id" com.pogopocoyo.EdgeProbe
+          sleep 7
+          xcrun simctl io "$id" screenshot fixed.png
+          sleep 8
+          xcrun simctl io "$id" screenshot bottom.png
+          sleep 8
+          xcrun simctl io "$id" screenshot top.png
+          python3 -m venv "$RUNNER_TEMP/analysis"
+          "$RUNNER_TEMP/analysis/bin/pip" -q install pillow
+          "$RUNNER_TEMP/analysis/bin/python" - <<'PY'
+          from PIL import Image
+          for name in ('fixed','bottom','top'):
+              image=Image.open(name+'.png').convert('RGB')
+              print(name,image.size)
+              w,h=image.size
+              last=None
+              for y in range(0,h,3):
+                  color=image.getpixel((w//4,y))
+                  if last is None or max(abs(a-b) for a,b in zip(color,last))>12:
+                      print(y//3,color)
+                      last=color
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator
+          path: '*.png'
+          retention-days: 2
