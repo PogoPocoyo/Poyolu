@@ -61,14 +61,25 @@ enum NavigationProbe {
         guard let page = pending, tab.webView.url == page else { return }
         pending = nil
         let kind = page.pathComponents[1]
-        guard tab.webView.title == kind else {
-            status("Unexpected title for " + page.path + " = " + (tab.webView.title ?? "nil"))
-            return
-        }
-        let round = step / scenarios.count
-        if round > 0 { samples.append("\(kind),\(round),\(elapsed)") }
-        step += 1
+        // The title KVO update may arrive after didFinish. Keep the original
+        // timing boundary and verify the loaded document outside the sample.
         Task { @MainActor in
+            do {
+                let result = try await tab.webView.evaluateJavaScript(
+                    "[location.pathname, document.title, document.querySelectorAll('main').length, document.querySelectorAll('article').length].join('|')"
+                )
+                let expected = page.path + "|" + kind + "|1|" + (kind == "feed" ? "1600" : "0")
+                guard result as? String == expected else {
+                    status("Wrong document: expected \(expected), got \(String(describing: result))")
+                    return
+                }
+            } catch {
+                status("Document validation failed: \(error)")
+                return
+            }
+            let round = step / scenarios.count
+            if round > 0 { samples.append("\(kind),\(round),\(elapsed)") }
+            step += 1
             if step == 39 {
                 snapshots = 0
                 try await Task.sleep(for: .seconds(2))
