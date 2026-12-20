@@ -21,13 +21,13 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['swiftc','-O','-parse-as-library',str(ROOT/'Benchmarks/PageHelpers.swift'),'-o','probe'],cwd=work,check=True)
     with ThreadingHTTPServer(('127.0.0.1',18753), Fixture) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
-        subprocess.run(['./probe'],cwd=work,check=True,timeout=240)
+        subprocess.run(['./probe'],cwd=work,check=True,timeout=340)
         server.shutdown()
     samples = json.loads((work/'helpers.json').read_text())
     for page in PAGES:
         for version in ['before','after','bare']:
             records = [r for r in samples if r['page']==page and r['version']==version]
-            assert len(records)==15
+            assert len(records)==36
             times = [r['total'] for r in records]
             commits = [r['commit'] for r in records]
             if page=='wait80':

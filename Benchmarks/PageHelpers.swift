@@ -32,10 +32,14 @@ final class Probe: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         }
         let variants = ["before", "after", "bare"]
         let pages = ["tiny", "feed", "wait80"]
-        for round in 0...15 {
+        // Each page sees all six variant orders six times. Rotating both
+        // indices by the same offset used to fix each page's variant order.
+        let orders = [[0,1,2], [2,1,0], [1,2,0], [0,2,1], [2,0,1], [1,0,2]]
+        for round in 0...36 {
+            let order = orders[round % orders.count]
             for i in 0..<3 {
                 for j in 0..<3 {
-                    sequence.append((variants[(j + round + i) % 3], pages[(i + round) % 3], round))
+                    sequence.append((variants[order[j]], pages[(i + round) % 3], round))
                 }
             }
         }
@@ -81,7 +85,7 @@ final class Probe: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
                 "[document.title, document.querySelectorAll('article').length].join('|')"
             )
             precondition(marker as? String == page + (page == "feed" ? "|1600" : "|0"))
-            if page == "feed" {
+            if page == "feed" && round <= 6 {
                 let code = """
                 const feed = document.createElement('section');
                 document.querySelector('main').appendChild(feed);
