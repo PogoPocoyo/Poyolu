@@ -43,6 +43,10 @@ struct SpotBrowser: View {
     /// Which way the last swipe between Spaces on the start page went.
     @State private var spaceSwipe: Edge = .trailing
     @State private var showProtection = false
+    @Namespace private var shieldTransition
+    @Environment(\.poyoluLowPower) private var saving
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    private var simpleMotion: Bool { reduceMotion || saving }
     @State private var compact = false
     @State private var revealed = false
     @State private var query = ""
@@ -163,24 +167,32 @@ struct SpotBrowser: View {
             .ignoresSafeArea(.keyboard)
         }
         .sheet(isPresented: $showProtection) {
-            ProtectionDashboard()
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(.ultraThinMaterial)
+            Group {
+                if !simpleMotion, hasPage, !isCompact {
+                    ProtectionDashboard()
+                        .navigationTransition(.zoom(sourceID: "shield", in: shieldTransition))
+                } else {
+                    ProtectionDashboard()
+                }
+            }
+            .modifier(ShieldPresentation())
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
         }
         .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: mode)
-        .animation(Spot.pillMotion, value: isCompact)
+        .animation(simpleMotion ? nil : Spot.pillMotion, value: isCompact)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: pickingDistractions)
         .onChange(of: mode) { _, newMode in
             if newMode != .page { model.setHidingItems(false) }
         }
-        .animation(Spot.motion, value: hasStrip)
+        .animation(simpleMotion ? nil : Spot.motion, value: hasStrip)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             keyboardChanged(note)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) { keyboard = 0 }
+            withAnimation(simpleMotion ? nil : PoyoluMotion.resize) { keyboard = 0 }
         }
         .onChange(of: model.isShowingSearch) { _, showing in searchChanged(showing) }
         // A drag the system cancelled never reaches onEnded and used to leave
@@ -256,7 +268,7 @@ struct SpotBrowser: View {
         // the page has one).
         let gridCovers = gridShowsPage && model.selectedWebTab?.snapshot != nil
         return (mode == .page && !pinching && swipeDX == 0) || (mode == .search && searchFrom == .page) || gridCovers
-            || model.isShowingLibrary
+            || model.isShowingLibrary || settingsUp || showProtection
     }
 
     /// Settings is open over this browser surface.
@@ -366,7 +378,7 @@ struct SpotBrowser: View {
     private func keyboardChanged(_ note: Notification) {
         guard let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
         let height = max(0, UIScreen.main.bounds.height - end.minY)
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) {
+        withAnimation(simpleMotion ? nil : PoyoluMotion.resize) {
             keyboard = height
             if height > 0 {
                 lastKeyboard = height
@@ -417,12 +429,12 @@ struct SpotBrowser: View {
     }
 
     private func startSearch() {
-        withAnimation(Spot.pillMotion) { model.isShowingSearch = true }
+        withAnimation(simpleMotion ? nil : PoyoluMotion.present) { model.isShowingSearch = true }
     }
 
     private func cancelSearch() {
         fieldFocused = false
-        withAnimation(Spot.pillMotion) { model.isShowingSearch = false }
+        withAnimation(simpleMotion ? nil : PoyoluMotion.dismiss) { model.isShowingSearch = false }
     }
 
     private func submit(_ text: String? = nil) {
@@ -541,7 +553,7 @@ struct SpotBrowser: View {
         if let id = model.tabs.selectedID, id != previous {
             draftTab = (id, previous, section)
         }
-        withAnimation(Spot.pillMotion) { model.isShowingSearch = true }
+        withAnimation(simpleMotion ? nil : PoyoluMotion.present) { model.isShowingSearch = true }
     }
 
     /// Opens a fresh tab on the start page; the page shrinks away into it.
@@ -982,8 +994,8 @@ struct SpotBrowser: View {
     private var searchDim: some View {
         let on = mode == .search && searchFrom == .page
         return ZStack {
-            Rectangle().fill(.ultraThinMaterial)
-            Color.black.opacity(0.4)
+            if !reduceTransparency && !saving { Rectangle().fill(.ultraThinMaterial) }
+            Color.black.opacity(reduceTransparency ? 0.85 : 0.4)
         }
         .frame(width: W, height: H)
         .opacity(on ? 1 : 0)
@@ -1007,7 +1019,7 @@ struct SpotBrowser: View {
         var results: [SpotSuggestion] = []
         func add(_ title: String, _ symbol: String, _ action: @escaping () -> Void) {
             guard term.isEmpty || title.localizedCaseInsensitiveContains(term) else { return }
-            results.append(SpotSuggestion(title: title, subtitle: "Command", url: nil,
+            results.append(SpotSuggestion(id: .command(symbol), title: title, subtitle: "Command", url: nil,
                                           symbol: symbol, color: .indigo, run: action))
         }
         add("Smart paste & redirect preview", "doc.on.clipboard") { model.browserTool = .paste }
@@ -1028,7 +1040,7 @@ struct SpotBrowser: View {
         }
         let entries = term.isEmpty ? SettingsIndex.entries : SettingsIndex.matches(term)
         for entry in entries {
-            results.append(SpotSuggestion(title: entry.title, subtitle: "Settings · " + entry.detail,
+            results.append(SpotSuggestion(id: .setting(entry.id), title: entry.title, subtitle: "Settings · " + entry.detail,
                                           url: nil, symbol: "gearshape", color: .gray, run: {
                 model.settingsStart = entry.pane
                 model.isShowingSettings = true
@@ -1044,9 +1056,9 @@ struct SpotBrowser: View {
             return commandRows(String(needle.dropFirst()).trimmingCharacters(in: .whitespaces))
         }
         if needle.isEmpty {
-            return [SpotSuggestion(title: "Commands", subtitle: "Type > for actions and settings",
+            return [SpotSuggestion(id: .commands, title: "Commands", subtitle: "Type > for actions and settings",
                                    url: nil, symbol: "command", color: .indigo),
-                    SpotSuggestion(title: "Smart paste", subtitle: "Inspect a link or search copied text",
+                    SpotSuggestion(id: .clipboard, title: "Smart paste", subtitle: "Inspect a link or search copied text",
                                    url: nil, symbol: "doc.on.clipboard", color: .blue,
                                    run: { model.browserTool = .paste })]
         }
@@ -1054,11 +1066,11 @@ struct SpotBrowser: View {
         // A sum typed in the bar is worked out as you type.
         if let value = Calculator.evaluate(needle) {
             let answer = Calculator.format(value)
-            rows.append(SpotSuggestion(title: "= \(answer)", subtitle: "\(needle) · Tap to copy", url: nil,
+            rows.append(SpotSuggestion(id: .calculator, title: "= \(answer)", subtitle: "\(needle) · Tap to copy", url: nil,
                                        symbol: "equal", color: Color(red: 1, green: 0.62, blue: 0.2).opacity(0.85),
                                        answer: answer))
         }
-        rows.append(SpotSuggestion(title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
+        rows.append(SpotSuggestion(id: .search, title: "Search for “\(needle)”", subtitle: model.settings.searchEngine.displayName,
                                    url: nil, symbol: "magnifyingglass", color: Color.white.opacity(0.18)))
         var seen = Set<URL>()
         func add(_ title: String, _ url: URL?, _ label: String, _ symbol: String, id: UUID? = nil) {
@@ -1067,7 +1079,7 @@ struct SpotBrowser: View {
             else { return }
             seen.insert(url)
             let host = AddressResolver.displayHost(for: url)
-            var row = SpotSuggestion(title: title.isEmpty ? host : title, subtitle: "\(label) · \(host)",
+            var row = SpotSuggestion(id: .destination(url), title: title.isEmpty ? host : title, subtitle: "\(label) · \(host)",
                                      url: url, symbol: symbol, color: spotSiteColor(url))
             if let id { row.run = { model.select(id) } }
             rows.append(row)
@@ -1104,72 +1116,57 @@ struct SpotBrowser: View {
         let rows = suggestionRows
         let historyQuery = mode == .search && !isPrivate
             ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        let shown = !rows.isEmpty
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(query.hasPrefix(">") ? "Commands" : "Suggestions")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Spot.label)
-                .padding(.horizontal, 18)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(rows) { row in
-                        Button {
-                            if let action = row.run { performCommand(action) }
-                            else if row.symbol == "command" { query = ">"; selection = nil }
-                            else if let answer = row.answer {
-                                UIPasteboard.general.string = answer
-                                model.showToast("Copied \(answer)")
-                            } else if let url = row.url { go(url) } else { submit() }
-                        } label: {
-                            HStack(spacing: 12) {
-                                SpotIconSquare(symbol: row.symbol, color: row.color)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(row.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                                    Text(row.subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 50)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+        let top = onTop ? searchRect.maxY + 12 : insets.top
+        let bottom = onTop ? H - max(keyboard, insets.bottom) : searchRect.minY - 12
+        let room = max(0, bottom - top)
+        let shown = !rows.isEmpty && room >= 88
+        let anchor: UnitPoint = onTop ? .top : .bottom
+        return ZStack(alignment: onTop ? .top : .bottom) {
+            if shown {
+                SuggestionPanel(rows: rows, query: query, onTop: onTop, available: room,
+                                select: selectSuggestion)
+                    .padding(.horizontal, PoyoluSpacing.screen)
+                    .transition(simpleMotion ? .opacity : .scale(scale: 0.95, anchor: anchor).combined(with: .opacity))
             }
-            .id(query)
-            .frame(height: max(0, min(CGFloat(rows.count) * 50,
-                (onTop ? H - keyboard - searchRect.maxY : searchRect.minY - insets.top) - 62)))
         }
-        .padding(.vertical, 6)
-        .frame(width: W - 32, alignment: .leading)
-        .spotDarkGlass(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        // Sits just above the search bar (below it when the bar is on top),
-        // never under the bar or the keyboard.
-        .frame(width: W, height: max(0, onTop ? H - searchRect.maxY - 12 : searchRect.minY - 12 - insets.top),
-               alignment: onTop ? .top : .bottom)
-        .position(x: W / 2, y: onTop ? (H + searchRect.maxY + 12) / 2 : (searchRect.minY - 12 + insets.top) / 2)
-        .opacity(shown ? 1 : 0)
-        .offset(y: shown ? 0 : 24)
+        .frame(width: W, height: room, alignment: onTop ? .top : .bottom)
+        .position(x: W / 2, y: top + room / 2)
         .allowsHitTesting(shown)
-        .animation(Spot.motion, value: shown)
+        .accessibilityHidden(!shown)
+        .animation(simpleMotion ? PoyoluMotion.fade : (shown ? PoyoluMotion.present : PoyoluMotion.dismiss),
+                   value: shown)
         .task(id: historyQuery) {
-            historyTerm = ""
-            historyResults = []
-            guard !historyQuery.isEmpty, !historyQuery.hasPrefix(">") else { return }
+            if historyQuery.isEmpty || historyQuery.hasPrefix(">") {
+                historyTerm = ""
+                historyResults = []
+                return
+            }
             // Don't scan up to 10,000 visits on every keyboard frame.
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, !isPrivate else { return }
             let history = model.history
-            let matches = await Task.detached(priority: .userInitiated) {
+            let lookup = Task.detached(priority: .userInitiated) {
                 history.search(historyQuery, limit: 5)
-            }.value
-            guard !Task.isCancelled, !isPrivate else { return }
+            }
+            let matches = await withTaskCancellationHandler {
+                await lookup.value
+            } onCancel: {
+                lookup.cancel()
+            }
+            guard !Task.isCancelled, !isPrivate, mode == .search,
+                  historyQuery == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             historyResults = matches
             historyTerm = historyQuery
         }
+    }
+
+    private func selectSuggestion(_ row: SpotSuggestion) {
+        if let action = row.run { performCommand(action) }
+        else if row.id == .commands { query = ">"; selection = nil }
+        else if let answer = row.answer {
+            UIPasteboard.general.string = answer
+            model.showToast("Copied \(answer)")
+        } else if let url = row.url { go(url) } else { submit() }
     }
 
     private var cancelButton: some View {
@@ -1295,7 +1292,7 @@ struct SpotBrowser: View {
             .animation(.easeOut(duration: 0.2), value: model.selectedSitePreferences.zoom)
             .foregroundStyle(barInk)
             // Room on both sides for the reload button, so the site stays centred.
-            .padding(.horizontal, isCompact ? 12 : 40)
+            .padding(.horizontal, isCompact ? 12 : PoyoluSpacing.touch)
             .opacity(mode == .page || mode == .tabs ? 1 : 0)
 
             // Reload, inside the bar on the right: a ring fills with the
@@ -1303,18 +1300,10 @@ struct SpotBrowser: View {
             if let webTab = model.selectedWebTab {
                 let on = mode == .page && !isCompact
                 if on {
-                    Button { showProtection = true } label: {
-                        Image(systemName: model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false
-                            ? "shield.lefthalf.filled" : "shield.slash")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(barInk)
-                            .frame(width: 42, height: 42)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Site protection")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 2)
+                    ShieldControl(ink: barInk) { showProtection = true }
+                        .matchedTransitionSource(id: "shield", in: shieldTransition)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 2)
                 }
                 PillReloadButton(webTab: webTab, ink: barInk) { model.reloadOrStop() }
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1340,7 +1329,9 @@ struct SpotBrowser: View {
                     .accessibilityLabel("Search or enter website")
                 if !query.isEmpty {
                     Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.5))
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Spot.secondary)
+                            .frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Clear")
                 }
@@ -1363,7 +1354,7 @@ struct SpotBrowser: View {
         // the grid's own bar.
         .animation(.easeOut(duration: visible ? 0.3 : 0.1), value: visible)
         .allowsHitTesting(visible)
-        .animation(Spot.pillMotion, value: rect)
+        .animation(simpleMotion ? nil : Spot.pillMotion, value: rect)
         .accessibilityElement(children: searching || mode == .page ? .contain : .ignore)
         .accessibilityLabel(mode == .home ? "Search or enter website" : "Address, \(address)")
         .accessibilityAddTraits(searching ? [] : .isButton)
@@ -1401,7 +1392,7 @@ struct SpotBrowser: View {
     private var singlePillTap: some Gesture {
         SpatialTapGesture(coordinateSpace: .named("spot")).onEnded { tap in
             if mode == .page, !isCompact, tap.location.x >= pillRect.minX,
-               tap.location.x <= pillRect.minX + 44 {
+               tap.location.x <= pillRect.minX + PoyoluSpacing.touch + 2 {
                 showProtection = true
                 return
             }
@@ -1579,19 +1570,6 @@ struct SpotBrowser: View {
                 .allowsHitTesting(false)
         }
     }
-}
-
-/// A search suggestion row.
-struct SpotSuggestion: Identifiable {
-    var id: String { (url?.absoluteString ?? symbol) + title }
-    let title: String
-    let subtitle: String
-    let url: URL?
-    let symbol: String
-    let color: Color
-    /// A worked-out sum (address bar calculator), copied when tapped.
-    var answer: String? = nil
-    var run: (() -> Void)? = nil
 }
 
 /// Where the bar's pieces sit, as in the mockup: round 48-point buttons
@@ -1808,7 +1786,7 @@ private struct PillReloadButton: View {
                     .symbolEffect(.rotate, value: finished)
             }
             .frame(width: 22, height: 22)
-            .frame(width: 40, height: 40)
+            .frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)

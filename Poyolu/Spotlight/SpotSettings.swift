@@ -23,7 +23,8 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(SettingsAppearance.flatKey) private var flat = false
-    private var motion: Animation? { animations && !reduceMotion ? Spot.motion : nil }
+    @Environment(\.poyoluLowPower) private var saving
+    private var motion: Animation? { animations && !reduceMotion && !saving ? Spot.motion : nil }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -40,6 +41,7 @@ struct SettingsView: View {
         .environment(\.settingsDone, close)
         .environment(\.spotGroupGlass, !flat && !reduceTransparency)
         .environment(\.settingsMotionEnabled, motion != nil)
+        .transaction { if motion == nil { $0.animation = nil; $0.disablesAnimations = true } }
         .containerBackground(Color.clear, for: .navigation)
         .tint(.white)
         .onAppear {
@@ -134,7 +136,7 @@ struct SettingsView: View {
 }
 
 /// Shared inline title and navigation. No system navigation bar is shown.
-private struct SettingsHeading: View {
+struct PoyoluNavigation: View {
     let title: String
     var root = false
     let back: () -> Void
@@ -147,37 +149,38 @@ private struct SettingsHeading: View {
                     Image(systemName: "chevron.backward")
                         .font(.body.weight(.semibold))
                         .frame(width: 44, height: 44)
-                        .background { SettingsControlSurface(shape: Circle()) }
+                        .modifier(SettingsControlSurface(shape: Circle()))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
             }
             Text(title)
-                .font(root ? .largeTitle.bold() : .title2.bold())
+                .font(root ? .largeTitle.bold() : PoyoluTypography.title)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Done", action: root ? back : done)
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
                 .frame(minWidth: 44, minHeight: 44)
-                .background { SettingsControlSurface(shape: Capsule()) }
+                .modifier(SettingsControlSurface(shape: Capsule()))
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.top, 10)
+        .padding(.top, 6)
         .foregroundStyle(.white)
     }
 }
 
-private struct SettingsControlSurface<S: Shape>: View {
+private struct SettingsControlSurface<S: Shape>: ViewModifier {
     @Environment(\.spotGroupGlass) private var glass
     let shape: S
 
-    var body: some View {
-        if glass { shape.fill(.thinMaterial) }
-        else { shape.fill(Color.white.opacity(0.10)) }
+    func body(content: Content) -> some View {
+        if glass { content.spotGlass(shape) }
+        else { content.background(shape.fill(Color.white.opacity(0.10))) }
     }
 }
 
@@ -188,7 +191,7 @@ private struct SettingsFormPane<Content: View>: View {
 
     var body: some View {
         SettingsPaneLayout(title: title, back: back) {
-            content.scrollContentBackground(.hidden)
+            content.poyoluForm()
         }
     }
 }
@@ -201,9 +204,9 @@ private struct SettingsPaneLayout<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(spacing: 8) {
-            SettingsHeading(title: title, root: root, back: back)
-                .padding(.horizontal, 16)
+        VStack(spacing: 6) {
+            PoyoluNavigation(title: title, root: root, back: back)
+                .padding(.horizontal, PoyoluSpacing.screen)
                 .skyRise(-1, enabled: root)
             content
                 .scrollIndicators(.hidden)
@@ -233,9 +236,9 @@ private struct SpotPane<Content: View>: View {
         SettingsPaneLayout(title: title, root: large, back: back) {
             ScrollView {
                 VStack(spacing: 0) { content }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, PoyoluSpacing.screen)
                     .padding(.top, 4)
-                    .padding(.bottom, 32)
+                    .padding(.bottom, PoyoluSpacing.bottom)
             }
         }
     }
@@ -313,10 +316,12 @@ struct SettingsIndex {
         let detail: String
         let keywords: String
         let pane: SettingsPane
+        let searchable: String
 
         init(_ title: String, _ detail: String, _ keywords: String, _ pane: SettingsPane) {
             self.title = title
             self.detail = detail
+            searchable = SettingsIndex.normalized([title, detail, keywords].joined(separator: " "))
             self.keywords = keywords
             self.pane = pane
         }
@@ -356,8 +361,7 @@ struct SettingsIndex {
         let tokens = normalized(query).split { !$0.isLetter && !$0.isNumber }
         guard !tokens.isEmpty else { return [] }
         return entries.filter { entry in
-            let text = normalized([entry.title, entry.detail, entry.keywords].joined(separator: " "))
-            return tokens.allSatisfy { text.contains($0) }
+            tokens.allSatisfy { entry.searchable.contains($0) }
         }
     }
 }
@@ -366,37 +370,20 @@ private struct SettingsSearchResults: View {
     let query: String
     let open: (SettingsPane) -> Void
     @Environment(\.settingsMotionEnabled) private var motion
-    @State private var revealedIDs: [String] = []
 
     var body: some View {
         let results = SettingsIndex.matches(query)
-        let ids = results.map(\.id)
-        let revealed = !motion || revealedIDs == ids
         SpotLabel(results.isEmpty ? "Search" : "\(results.count) \(results.count == 1 ? "result" : "results")")
         if results.isEmpty {
-            ContentUnavailableView.search(text: query)
-                .padding(.vertical, 12)
+            ContentUnavailableView.search(text: query).padding(.vertical, 12)
         } else {
-            VStack(spacing: 8) {
-                ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
-                    SpotGroup {
-                        SpotLinkRow(title: result.title, subtitle: result.detail) { open(result.pane) }
-                    }
-                    .opacity(revealed ? 1 : 0)
-                    .offset(y: revealed ? 0 : 8)
-                    .animation(motion && revealed ? .easeOut(duration: 0.23).delay(Double(min(index, 8)) * 0.025) : nil,
-                               value: revealed)
-                    .allowsHitTesting(revealed)
-                    .accessibilityHidden(!revealed)
+            SpotGroup {
+                ForEach(results) { result in
+                    SpotLinkRow(title: result.title, subtitle: result.detail) { open(result.pane) }
+                        .transition(motion ? PoyoluMotion.result(fromTop: true, simplified: false) : .identity)
                 }
             }
-            .task(id: ids) {
-                guard motion else { return }
-                // Let new results lay out once, then animate without restarting the keyboard.
-                try? await Task.sleep(for: .milliseconds(20))
-                guard !Task.isCancelled else { return }
-                revealedIDs = ids
-            }
+            .animation(motion ? PoyoluMotion.rearrange : nil, value: results.map(\.id))
         }
     }
 }
@@ -417,7 +404,6 @@ private struct SettingsRootPane: View {
     var body: some View {
         SpotPane(title: "Settings", large: true, back: close) {
             searchField
-                .padding(.top, 12)
                 .skyRise(0)
             if query.split(whereSeparator: \.isWhitespace).isEmpty {
                 categories
@@ -437,8 +423,8 @@ private struct SettingsRootPane: View {
                 return
             }
             guard !entranceRevealed else { return }
-            do { try await Task.sleep(for: .milliseconds(64)) }
-            catch { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
             entranceRevealed = true
         }
     }
@@ -465,8 +451,10 @@ private struct SettingsRootPane: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(minHeight: 50)
-        .background { SettingsControlSurface(shape: RoundedRectangle(cornerRadius: 19)) }
+        .frame(minHeight: PoyoluSpacing.rowHeight)
+        .background(RoundedRectangle(cornerRadius: PoyoluSpacing.controlRadius, style: .continuous)
+            .fill(.white.opacity(0.10)))
+        .accessibilityIdentifier("settings.search")
     }
 
     private var categories: some View {
@@ -475,18 +463,20 @@ private struct SettingsRootPane: View {
                 Button { open(.custom) } label: {
                     HStack(spacing: 14) {
                         BackgroundPreview(spotlight: background == StartBackground.spotlight.rawValue, cornerRadius: 14)
-                            .frame(width: 56, height: 72)
+                            .frame(width: 46, height: 60)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Customize").font(.system(size: 17, weight: .bold))
-                            Text(customSubtitle).font(.system(size: 14)).foregroundStyle(.white.opacity(0.6))
+                            Text("Customize").font(.body.bold())
+                            Text(customSubtitle).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.4))
                     }
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 96)
+                    .padding(.horizontal, PoyoluSpacing.row)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: PoyoluSpacing.preview)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -512,7 +502,7 @@ private struct SettingsRootPane: View {
             Text("Poyolu for iPhone")
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.4))
-                .padding(.vertical, 22)
+                .padding(.top, PoyoluSpacing.section)
                 .skyRise(5)
         }
     }
@@ -718,7 +708,7 @@ private struct PrivacyPane: View {
 
     var body: some View {
         SpotPane(title: "Privacy & Protection", back: back) {
-            SpotLabel("Poyolu Shields")
+            SpotLabel("Poyolu Shields", top: 4)
             SpotGroup {
                 SpotToggleRow(title: "Poyolu Shields", subtitle: "Filter ads, trackers and unwanted page content",
                               isOn: model.settings.contentBlocking) { on in
@@ -807,7 +797,7 @@ private struct CustomizePane: View {
 
     var body: some View {
         SpotPane(title: "Customize", back: back) {
-            SpotLabel("Background", top: 18)
+            SpotLabel("Background", top: 4)
             HStack(spacing: 12) {
                 tile(.haze)
                 tile(.spotlight)
@@ -981,6 +971,8 @@ private struct NavigationBarPane: View {
                             .padding(.horizontal, 12)
                             .frame(height: 32)
                             .background(Capsule().fill(.white.opacity(0.12)))
+                            .frame(minHeight: PoyoluSpacing.touch)
+                            .contentShape(Rectangle())
                             .buttonStyle(.plain)
                         }
                     }
@@ -1002,7 +994,7 @@ private struct NavigationBarPane: View {
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
-                    .frame(width: 36, height: 36)
+                    .frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1047,6 +1039,7 @@ private struct NavigationBarPane: View {
                 .padding(.horizontal, 12)
                 .frame(height: 30)
                 .background(Capsule().fill(on ? .white.opacity(0.22) : .clear))
+                .frame(minHeight: PoyoluSpacing.touch)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1192,14 +1185,13 @@ private struct SkyRise: ViewModifier {
     let enabled: Bool
 
     func body(content: Content) -> some View {
-        let lift: CGFloat = index < 0 ? 40 : 90 + CGFloat(index) * 30
+        let lift: CGFloat = index < 0 ? 12 : 22 + CGFloat(max(0, index)) * 3
         let shown = risen || !enabled || !motion
-        let delay = 0.12 + 0.06 * Double(index + 1)
         content
             .opacity(shown ? 1 : 0)
             .offset(y: shown ? 0 : lift)
             .animation(motion && enabled && risen
-                ? .timingCurve(0.22, 0.9, 0.24, 1, duration: 0.55).delay(delay) : nil,
+                ? PoyoluMotion.cascade(index) : nil,
                        value: risen)
             .allowsHitTesting(shown)
             .accessibilityHidden(!shown)

@@ -26,13 +26,14 @@ jobs:
           test -x Payload/Poyolu.app/Poyolu
           test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
           /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
-          zip -qry "Poyolu-Efficiency-$GITHUB_RUN_ID.ipa" Payload
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string $GITHUB_SHA" Payload/Poyolu.app/Info.plist
+          zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
           unzip -tq *.ipa
           shasum -a 256 *.ipa
       - uses: actions/upload-artifact@v7
         with:
           archive: false
-          path: dist/Poyolu-Efficiency-${{ github.run_id }}.ipa
+          path: dist/Poyolu-Glass-${{ github.run_id }}.ipa
           retention-days: 14
           if-no-files-found: error
   tests:

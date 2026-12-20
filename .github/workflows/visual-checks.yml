@@ -11,6 +11,21 @@ on:
 permissions:
   contents: read
 jobs:
+  appearance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate page appearance on offline fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          source "$RUNNER_TEMP/browser/bin/activate"
+          pip install -q playwright==1.55.0 pillow==11.3.0
+          CHROME_BIN="$(command -v google-chrome)" python3 Scripts/test-appearance.py
+          python3 -m playwright install --with-deps webkit
+          ENGINE=webkit python3 Scripts/test-appearance.py
   simulator:
     runs-on: macos-26
     timeout-minutes: 25

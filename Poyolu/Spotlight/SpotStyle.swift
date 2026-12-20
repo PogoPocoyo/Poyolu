@@ -4,19 +4,21 @@ import UIKit
 /// The Spotlight design's building blocks, measured from the approved
 /// mockup: glass buttons, dark glass panels, grouped rows, switches,
 /// segmented pickers and page headers.
-enum Spot {
+typealias Spot = PoyoluTheme
+
+enum PoyoluTheme {
     /// The full-page screens' background (Settings, Library).
     static let pageBackground = Color(red: 0.047, green: 0.047, blue: 0.055)
     /// Dark glass panels (menus, sheets, suggestions).
     static let darkGlass = Color.black.opacity(0.28)
     static let groupFill = Color.white.opacity(0.07)
-    static let secondary = Color.white.opacity(0.5)
-    static let label = Color.white.opacity(0.55)
+    static let secondary = Color.white.opacity(0.70)
+    static let label = Color.white.opacity(0.74)
     static let accent = Color(red: 0.353, green: 0.784, blue: 0.98)
     static let switchOn = Color(red: 0.204, green: 0.78, blue: 0.349)
     static let segmentOn = Color.white.opacity(0.2)
-    static let motion = Animation.timingCurve(0.2, 0.9, 0.25, 1, duration: 0.48)
-    static let pillMotion = Animation.spring(response: 0.5, dampingFraction: 0.78)
+    static let motion = PoyoluMotion.page
+    static let pillMotion = PoyoluMotion.pill
 }
 
 extension View {
@@ -101,21 +103,21 @@ struct SpotHeader: View {
 /// A small grey section label above a group.
 struct SpotLabel: View {
     let text: String
-    var top: CGFloat = 22
+    var top: CGFloat = PoyoluSpacing.section
 
-    init(_ text: String, top: CGFloat = 22) {
+    init(_ text: String, top: CGFloat = PoyoluSpacing.section) {
         self.text = text
         self.top = top
     }
 
     var body: some View {
         Text(text)
-            .font(.system(size: 13, weight: .medium))
+            .font(PoyoluTypography.section)
             .foregroundStyle(Spot.label)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
+            .padding(.horizontal, PoyoluSpacing.row)
             .padding(.top, top)
-            .padding(.bottom, 8)
+            .padding(.bottom, PoyoluSpacing.caption)
     }
 }
 
@@ -127,25 +129,21 @@ struct SpotGroup<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                     if index > 0 {
-                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.leading, 16)
+                        Rectangle().fill(Color.white.opacity(0.1)).frame(height: 0.5).padding(.leading, PoyoluSpacing.row)
                     }
                     row
                 }
             }
         }
         .background {
-            let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-            if glass {
-                // Frosted glass over the moving background.
-                shape.fill(.ultraThinMaterial).overlay(shape.fill(Spot.groupFill))
-                    .overlay(shape.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.6))
-            } else {
-                shape.fill(Spot.groupFill)
-            }
+            // The page or sheet already owns the blur. One compositing pass
+            // for the backdrop, with inexpensive translucent groups over it.
+            PoyoluSurfaces.group.fill(glass ? Color.white.opacity(0.09) : Spot.groupFill)
+                .overlay(PoyoluSurfaces.group.strokeBorder(.white.opacity(glass ? 0.10 : 0.04), lineWidth: 0.5))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(PoyoluSurfaces.group)
     }
 }
 
@@ -154,28 +152,38 @@ struct SpotGroup<Content: View>: View {
 struct SpotRow<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
-    var minHeight: CGFloat = 52
+    var minHeight: CGFloat = PoyoluSpacing.rowHeight
     @ViewBuilder var trailing: Trailing
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var copy: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(PoyoluTypography.row)
+            if let subtitle {
+                Text(subtitle).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 16))
-                if let subtitle {
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary)
-                }
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { copy; trailing }
+            } else {
+                HStack(spacing: 8) { copy; trailing }
             }
-            Spacer(minLength: 8)
-            trailing
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: minHeight)
+        .padding(.horizontal, PoyoluSpacing.row)
+        .padding(.vertical, subtitle == nil ? 6 : 9)
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
         .contentShape(Rectangle())
     }
 }
 
 extension SpotRow where Trailing == EmptyView {
-    init(title: String, subtitle: String? = nil, minHeight: CGFloat = 52) {
+    init(title: String, subtitle: String? = nil, minHeight: CGFloat = PoyoluSpacing.rowHeight) {
         self.init(title: title, subtitle: subtitle, minHeight: minHeight) { EmptyView() }
     }
 }
@@ -207,34 +215,39 @@ struct SpotLinkRow: View {
         Button(action: action) {
             SpotRow(title: title, subtitle: subtitle) {
                 if !value.isEmpty {
-                    Text(value).font(.system(size: 15)).foregroundStyle(Spot.secondary).lineLimit(1)
+                    Text(value).font(.subheadline).foregroundStyle(Spot.secondary).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.4))
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PoyoluControls())
     }
 }
 
 /// Segmented choices on a translucent card, the chosen one lit.
 struct SpotSegments<Value: Hashable>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.settingsMotionEnabled) private var motion
+    @Environment(\.dynamicTypeSize) private var size
     let options: [(Value, String)]
     let selection: Value
     let pick: (Value) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+        layout {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let on = option.0 == selection
                 Button {
-                    withAnimation(Spot.motion) { pick(option.0) }
+                    withAnimation(reduced || !motion ? nil : PoyoluMotion.resize) { pick(option.0) }
                 } label: {
                     Text(option.1)
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 40)
+                        .font(PoyoluTypography.result)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: PoyoluSpacing.touch)
                         .background(Capsule().fill(on ? Spot.segmentOn : .clear))
                         .contentShape(Capsule())
                 }

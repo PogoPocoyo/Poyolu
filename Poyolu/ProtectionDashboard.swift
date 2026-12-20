@@ -5,132 +5,220 @@ struct ProtectionDashboard: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.poyoluLowPower) private var saving
+    @Environment(\.dynamicTypeSize) private var size
+    @AppStorage(SettingsAppearance.flatKey) private var flat = false
+    @State private var showingHosts = false
+    @State private var showingPermissions = false
+
+    private var motion: Animation? { reduced || saving ? nil : PoyoluMotion.rearrange }
+    private var enabled: Bool { model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false }
+    private var estimates: Bool { enabled && model.settings.shields.estimates }
+
     var body: some View {
         NavigationStack {
-            List {
-                protection
-                statistics
-                access
-                Section {
-                    Button {
-                        dismiss()
-                        model.setHidingItems(true)
-                    } label: { Label("Hide distracting items", systemImage: "eye.slash") }
-                    if model.hiddenItemCountForSelectedSite > 0 {
-                        Button("Undo last hidden item") { model.restoreLastHiddenItem() }
-                        Button("Restore all hidden items") { model.showHiddenItems() }
-                    }
-                    NavigationLink { BrokenSiteReport() } label: {
-                        Label("Report broken website", systemImage: "exclamationmark.bubble")
-                    }
-                    Button {
-                        dismiss()
-                        model.settingsStart = .privacy
-                        model.isShowingSettings = true
-                    } label: {
-                        Label("Privacy & Protection", systemImage: "slider.horizontal.3")
-                    }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    identity
+                    statistics
+                    protection
+                    access
+                    actions
                 }
+                .padding(.horizontal, PoyoluSpacing.screen)
+                .padding(.bottom, PoyoluSpacing.bottom)
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle(model.selectedSite ?? "Protection")
+            .environment(\.spotGroupGlass, !solid && !flat)
+            .foregroundStyle(.white)
+            .tint(.white)
+            .containerBackground(Color.clear, for: .navigation)
+            .navigationTitle("Poyolu Shields")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+                ToolbarItem(placement: .confirmationAction) { SheetDoneButton { dismiss() } }
             }
         }
     }
 
-    private var protection: some View {
-        let prefs = model.selectedProtection
-        let enabled = prefs.blockingEnabled != false
-        return Section {
-            if model.settings.contentBlocking {
-                Toggle(isOn: Binding(get: { enabled }, set: { _ in model.toggleBlockingForSelectedSite() })) {
-                    Label("Protect this site", systemImage: enabled ? "checkmark.shield.fill" : "shield.slash")
-                }
-                if enabled && model.settings.pageFiltering {
-                    Toggle("Scriptlets and extended CSS", isOn: Binding(
-                        get: { prefs.pageFilteringDisabled != true },
-                        set: { on in model.updateProtection { $0.pageFilteringDisabled = on ? nil : true } }))
-                }
-                if enabled && model.settings.shields.cleanLinks {
-                    Toggle("Clean tracking parameters", isOn: Binding(
-                        get: { prefs.linkCleaningDisabled != true },
-                        set: { on in model.updateProtection(reload: false) { $0.linkCleaningDisabled = on ? nil : true } }))
-                }
-                if enabled && model.settings.shields.dismissBanners {
-                    Toggle("Dismiss cookie banners", isOn: Binding(
-                        get: { prefs.bannerDismissalDisabled != true },
-                        set: { on in model.updateProtection { $0.bannerDismissalDisabled = on ? nil : true } }))
-                }
-            } else {
-                Label("Poyolu Shields is off", systemImage: "shield.slash")
+    private var identity: some View {
+        let state = ShieldStatus(model)
+        let level = model.settings.protectionMode.rawValue.capitalized
+        return HStack(spacing: 10) {
+            ShieldGlyph(state: state, ink: .white, large: true)
+                .background(Circle().fill(.white.opacity(0.09)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.selectedSite ?? "This website")
+                    .font(.headline).lineLimit(2).truncationMode(.middle)
+                Text(state == .off || level == state.label ? state.label : "\(state.label) · \(level)")
+                    .font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
             }
-        } header: {
-            Text("Poyolu Shields · " + model.settings.protectionMode.rawValue.capitalized)
-        } footer: {
-            if model.selectedMode == .private { Text("Site changes last until you close all private tabs.") }
+            Spacer(minLength: 0)
         }
-    }
-
-    private func deny(_ key: WritableKeyPath<SitePreferences, Bool?>) -> Binding<Bool> {
-        Binding(get: { model.selectedProtection[keyPath: key] == true },
-                set: { on in model.updateProtection(reload: false) { $0[keyPath: key] = on ? true : nil } })
-    }
-
-    private var access: some View {
-        Section {
-            DisclosureGroup("Site permissions") {
-                Toggle("JavaScript", isOn: Binding(
-                    get: { model.isJavaScriptOnForSelectedSite },
-                    set: { _ in model.toggleJavaScriptForSelectedSite() }))
-                if model.settings.shields.denyCamera { Text("Camera blocked globally") }
-                else { Toggle("Block camera", isOn: deny(\.denyCamera)) }
-                if model.settings.shields.denyMicrophone { Text("Microphone blocked globally") }
-                else { Toggle("Block microphone", isOn: deny(\.denyMicrophone)) }
-                if #available(iOS 27.0, *) {
-                    if model.settings.shields.denyLocation { Text("Location blocked globally") }
-                    else { Toggle("Block location", isOn: deny(\.denyLocation)) }
-                }
-            }
-            if model.selectedProtection.hasShieldOverrides {
-                Button("Use global settings") { model.updateProtection { $0.resetShields() } }
-            }
-        }
+        .accessibilityElement(children: .combine)
+        .padding(.vertical, 12)
     }
 
     private var statistics: some View {
         let page = model.selectedWebTab
-        let hosts = page?.blockedHosts ?? [:]
-        let top = hosts.keys.sorted { (hosts[$0] ?? 0) > (hosts[$1] ?? 0) }.prefix(8)
-        return Section {
-            if model.settings.shields.estimates && model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false {
-                LabeledContent("Estimated matches", value: (page?.blockedCount ?? 0).formatted())
-            } else {
-                LabeledContent("Estimated matches", value: "Off")
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 8) {
+            layout {
+                statistic("Estimated matches", value: estimates ? page?.blockedCount ?? 0 : nil)
+                statistic("Popups & redirects stopped", value: page?.stoppedNavigations ?? 0)
             }
-            LabeledContent("Popups and redirects stopped", value: (page?.stoppedNavigations ?? 0).formatted())
-            if !top.isEmpty && model.settings.shields.estimates && model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false {
-                DisclosureGroup("Top matching hosts") {
-                    ForEach(Array(top), id: \.self) { host in
-                        LabeledContent(host, value: (hosts[host] ?? 0).formatted())
+            .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup("Activity details", isExpanded: $showingHosts) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if model.blocker.isUpdating || model.blocker.isCompiling {
+                        Label("Updating filters…", systemImage: "arrow.triangle.2.circlepath")
+                    } else {
+                        LabeledContent("WebKit rules", value: model.blocker.compiledRuleCount.formatted())
                     }
+                    if showingHosts && estimates, let hosts = page?.blockedHosts, !hosts.isEmpty {
+                        Text("Top matching hosts").font(PoyoluTypography.section)
+                        let top = hosts.keys.sorted {
+                            let a = hosts[$0] ?? 0, b = hosts[$1] ?? 0
+                            return a == b ? $0 < $1 : a > b
+                        }.prefix(8)
+                        ForEach(Array(top), id: \.self) { host in
+                            LabeledContent(host, value: (hosts[host] ?? 0).formatted())
+                        }
+                    }
+                    Text("WebKit doesn’t report every block. Matches are estimated from page resources.")
+                        .foregroundStyle(Spot.secondary)
                 }
+                .font(PoyoluTypography.secondary)
+                .padding(.vertical, 8)
             }
-            if model.blocker.isUpdating || model.blocker.isCompiling {
-                Label("Updating filters…", systemImage: "arrow.triangle.2.circlepath")
-            } else {
-                LabeledContent("WebKit rules", value: model.blocker.compiledRuleCount.formatted())
-            }
-        } footer: {
-            Text("WebKit doesn’t report every block. Matches are estimated from page resources.")
+            .font(.subheadline)
+            .frame(minHeight: PoyoluSpacing.touch)
+            .padding(.horizontal, PoyoluSpacing.row)
         }
     }
-}
 
+    private func statistic(_ title: String, value: Int?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value?.formatted() ?? "Off")
+                .font(PoyoluTypography.title.monospacedDigit())
+                .contentTransition(reduced || saving ? .identity : .numericText())
+                .animation(motion, value: value)
+            Text(title).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, PoyoluSpacing.row)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(PoyoluSurfaces.group.fill(.white.opacity(0.09)))
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var protection: some View {
+        let prefs = model.selectedProtection
+        SpotGroup {
+            if model.settings.contentBlocking {
+                SpotToggleRow(title: "Protect this site", isOn: enabled) { on in
+                    if on != enabled { model.toggleBlockingForSelectedSite() }
+                }
+                if enabled && model.settings.pageFiltering {
+                    SpotToggleRow(title: "Scriptlets and extended CSS", isOn: prefs.pageFilteringDisabled != true) { on in
+                        model.updateProtection { $0.pageFilteringDisabled = on ? nil : true }
+                    }
+                }
+                if enabled && model.settings.shields.cleanLinks {
+                    SpotToggleRow(title: "Clean tracking parameters", isOn: prefs.linkCleaningDisabled != true) { on in
+                        model.updateProtection(reload: false) { $0.linkCleaningDisabled = on ? nil : true }
+                    }
+                }
+                if enabled && model.settings.shields.dismissBanners {
+                    SpotToggleRow(title: "Dismiss cookie banners", isOn: prefs.bannerDismissalDisabled != true) { on in
+                        model.updateProtection { $0.bannerDismissalDisabled = on ? nil : true }
+                    }
+                }
+            } else {
+                SpotLinkRow(title: "Poyolu Shields is off", subtitle: "Open global settings", action: openPrivacy)
+            }
+        }
+        .animation(motion, value: enabled)
+        if model.selectedMode == .private {
+            Text("Site changes last until you close all private tabs.")
+                .font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
+                .padding(.horizontal, PoyoluSpacing.row).padding(.top, 8)
+        }
+    }
+
+    @ViewBuilder private func permission(_ title: String, blocked: Bool,
+                                         key: WritableKeyPath<SitePreferences, Bool?>) -> some View {
+        if blocked { SpotRow(title: "\(title) blocked globally") }
+        else {
+            SpotToggleRow(title: "Block " + title.lowercased(), isOn: model.selectedProtection[keyPath: key] == true) { on in
+                model.updateProtection(reload: false) { $0[keyPath: key] = on ? true : nil }
+            }
+        }
+    }
+
+    private var access: some View {
+        SpotGroup {
+            Button { withAnimation(motion) { showingPermissions.toggle() } } label: {
+                SpotRow(title: "Site permissions") {
+                    Image(systemName: showingPermissions ? "chevron.down" : "chevron.right")
+                        .font(PoyoluTypography.section).foregroundStyle(Spot.secondary)
+                }
+            }
+            .buttonStyle(PoyoluControls())
+            .accessibilityValue(showingPermissions ? "Expanded" : "Collapsed")
+            if showingPermissions {
+                SpotToggleRow(title: "JavaScript", isOn: model.isJavaScriptOnForSelectedSite) { _ in
+                    model.toggleJavaScriptForSelectedSite()
+                }
+                permission("Camera", blocked: model.settings.shields.denyCamera, key: \.denyCamera)
+                permission("Microphone", blocked: model.settings.shields.denyMicrophone, key: \.denyMicrophone)
+                if #available(iOS 27.0, *) {
+                    permission("Location", blocked: model.settings.shields.denyLocation, key: \.denyLocation)
+                }
+            }
+            if model.selectedProtection.hasShieldOverrides {
+                action("Use global settings", symbol: "arrow.counterclockwise") { model.updateProtection { $0.resetShields() } }
+            }
+        }
+        .padding(.top, PoyoluSpacing.section)
+    }
+
+    private func openPrivacy() {
+        dismiss()
+        model.settingsStart = .privacy
+        model.isShowingSettings = true
+    }
+
+    private func action(_ title: String, symbol: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) { actionLabel(title, symbol: symbol) }.buttonStyle(PoyoluControls())
+    }
+
+    private func actionLabel(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(PoyoluTypography.row)
+            .padding(.horizontal, PoyoluSpacing.row).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: PoyoluSpacing.rowHeight, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+
+    private var actions: some View {
+        SpotGroup {
+            action("Hide distracting items", symbol: "eye.slash") { dismiss(); model.setHidingItems(true) }
+            if model.hiddenItemCountForSelectedSite > 0 {
+                action("Undo last hidden item", symbol: "arrow.uturn.backward") { model.restoreLastHiddenItem() }
+                action("Restore all hidden items", symbol: "eye") { model.showHiddenItems() }
+            }
+            NavigationLink { BrokenSiteReport() } label: {
+                actionLabel("Report broken website", symbol: "exclamationmark.bubble")
+            }
+            .buttonStyle(PoyoluControls())
+            action("Privacy & Protection", symbol: "slider.horizontal.3", run: openPrivacy)
+        }
+        .padding(.top, PoyoluSpacing.section)
+    }
+}
 
 private struct BrokenSiteReport: View {
     @Environment(BrowserModel.self) private var model
@@ -166,6 +254,7 @@ private struct BrokenSiteReport: View {
                 ShareLink(item: summary) { Label("Share report", systemImage: "square.and.arrow.up") }
             }
         }
+        .poyoluForm()
         .navigationTitle("Report broken website")
         .navigationBarTitleDisplayMode(.inline)
     }

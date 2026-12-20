@@ -339,33 +339,20 @@ final class WebTab: NSObject, Identifiable {
 
     // MARK: - Site colour
 
-    /// Dark Page's style is on the current page: the space around the page
-    /// and the bar take its dark colour instead of the site's own.
     @ObservationIgnored private var lastCleanedLink: URL?
+    @ObservationIgnored private var provisionalAppearance: WKNavigation?
+    @ObservationIgnored private var committedPage: URL?
+    @ObservationIgnored private var appearance = PoyoluPageAppearance()
 
-    private(set) var darkActive = false {
-        didSet {
-            guard darkActive != oldValue else { return }
-            applyDarkSurroundings()
-        }
-    }
-
-    private func applyDarkSurroundings() {
-        // No white strips above and below the page (status bar, overscroll).
-        webView.underPageBackgroundColor = darkActive ? DarkShade.current.color : nil
+    // The canvas belongs to the requested appearance, independently of whether
+    // the document needs inversion. There is no asynchronous style callback
+    // that can switch a later navigation back to a white surface.
+    private func prepareAppearance(for destination: URL?) {
+        let next = PoyoluPageAppearance(shade: wantsDark(for: destination) ? DarkShade.current : nil)
+        guard next != appearance else { return }
+        appearance = next
+        next.apply(to: webView)
         updateSiteColor()
-    }
-
-    /// Asks the page whether Dark Page is on (auto mode decides only once
-    /// the page has loaded).
-    private func refreshDarkActive() {
-        let revision = readerNavigationRevision
-        webView.evaluateJavaScript(PageScripts.darkModeActive) { [weak self] result, _ in
-            onMain {
-                guard let self, self.readerNavigationRevision == revision else { return }
-                self.darkActive = (result as? Int ?? 0) == 1
-            }
-        }
     }
 
     private func wantsDark(for url: URL?) -> Bool {
@@ -375,10 +362,9 @@ final class WebTab: NSObject, Identifiable {
 
     private func updateSiteColor() {
         let canvas: UIColor? = webView.underPageBackgroundColor
-        let surface = darkActive ? DarkShade.current.color : (canvas ?? .white)
+        let surface = appearance.background ?? canvas ?? .white
         if surface != pageSurface { pageSurface = surface }
-        if darkActive {
-            let dark = DarkShade.current.color
+        if let dark = appearance.background {
             if dark != siteColor { siteColor = dark }
             return
         }
@@ -451,6 +437,7 @@ final class WebTab: NSObject, Identifiable {
 
     func load(_ url: URL) {
         self.url = url
+        prepareAppearance(for: url)
         contentProcessEnded = false
         refreshContentRules(for: url)
         // Web navigations get their scripts in decidePolicyFor after URL
@@ -483,16 +470,15 @@ final class WebTab: NSObject, Identifiable {
     func applySitePreferences(reloadForDesktopChange: Bool) {
         let prefs = host?.sitePreferences(for: url) ?? SitePreferences()
         webView.pageZoom = prefs.zoom ?? 1.0
-        let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
-        webView.evaluateJavaScript(PageScripts.setDarkMode(dark, auto: prefs.darkMode == nil)) { [weak self] _, _ in
-            onMain {
-                guard let self else { return }
-                if self.darkActive { self.applyDarkSurroundings() }
-                self.refreshDarkActive()
-            }
+        let previous = installedScripts?.dark
+        prepareAppearance(for: url)
+        prepareScripts(for: url)
+        let next = installedScripts?.dark
+        if previous != next {
+            webView.evaluateJavaScript(next ?? PageScripts.setDarkMode(false),
+                                       in: nil, in: Self.observationWorld, completionHandler: nil)
         }
         runHideScript(PageTools.siteStyle(css: prefs.customCSS, hidden: host?.hiddenItems(for: url, mode: mode) ?? []))
-        prepareScripts(for: url)
         if reloadForDesktopChange {
             applyDesktopMode(for: url)
             webView.reloadFromOrigin()
@@ -599,7 +585,7 @@ final class WebTab: NSObject, Identifiable {
         let scripts = Scripts(
             countResources: url?.host != nil && policy?.estimates == true,
             viewport: forced ? url.flatMap(PageScripts.forceDesktopViewport(for:)) : nil,
-            dark: dark ? PageScripts.setDarkMode(true, auto: prefs.darkMode == nil) : nil,
+            dark: dark ? PageScripts.setDarkMode(true) : nil,
             scriptlets: host?.scriptletSource(for: url, mode: mode),
             watchPasskeys: host?.passkeysAvailable == false,
             cookies: policy?.banners == true,
@@ -623,7 +609,8 @@ final class WebTab: NSObject, Identifiable {
         // look of its own (Settings), unless switched off for this site.
         if let source = scripts.dark {
             controller.addUserScript(WKUserScript(source: source,
-                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                                                  injectionTime: .atDocumentStart, forMainFrameOnly: true,
+                                                  in: Self.observationWorld))
         }
         if let scriptlets = scripts.scriptlets {
             controller.addUserScript(WKUserScript(source: scriptlets, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -986,6 +973,7 @@ extension WebTab: WKNavigationDelegate {
         // they aren't mistaken for unsolicited ones.
         pageFinishedLoading = false
         refreshContentRules(for: destination)
+        if !opensNewWindow, wantsDark(for: destination) { prepareAppearance(for: destination) }
         prepareScripts(for: destination)
         applyContentMode(for: destination, to: preferences)
         // JavaScript can be turned off per site from the page menu (Poyolu's
@@ -1007,6 +995,7 @@ extension WebTab: WKNavigationDelegate {
             // Some server redirects do not re-run the action delegate. Lock
             // in the final page's blocking preferences before its resources load.
             refreshContentRules(for: destination)
+            if wantsDark(for: destination) { prepareAppearance(for: destination) }
             prepareScripts(for: destination)
         }
         return .allow
@@ -1041,6 +1030,8 @@ extension WebTab: WKNavigationDelegate {
         if isHidingItems { setHidingItems(false) }
         hideEffect?.removeFromSuperview()
         pageTranslation.navigationStarted(on: self)
+        provisionalAppearance = navigation
+        if wantsDark(for: webView.url) { prepareAppearance(for: webView.url) }
         navigationStart = CACurrentMediaTime()
     }
 
@@ -1055,9 +1046,9 @@ extension WebTab: WKNavigationDelegate {
         if stoppedNavigations != 0 { stoppedNavigations = 0 }
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
-        // Dark from the first frame when the page will be darkened (checked
-        // again once it has loaded).
-        darkActive = wantsDark(for: webView.url)
+        provisionalAppearance = nil
+        committedPage = webView.url
+        prepareAppearance(for: committedPage)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1070,13 +1061,16 @@ extension WebTab: WKNavigationDelegate {
         navigationStart = nil
         endRefreshing()
         updateSiteColor()
-        if darkActive { refreshDarkActive() }
         host?.webTabDidFinishLoad(self)
         needsPageShot = mode == .normal && tabID != nil && PageShots.shared.isEnabled
         if webView.window != nil { scheduleSnapshot(after: 0.8) }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let current = provisionalAppearance, current === navigation {
+            provisionalAppearance = nil
+            prepareAppearance(for: committedPage ?? webView.url ?? url)
+        }
         pageFinishedLoading = webView.url != nil
         endRefreshing()
         if let insecure = upgradedFrom, HTTPSOnly.isSecureConnectionFailure(error) {

@@ -76,10 +76,6 @@ enum PageScripts {
         """#
     }
 
-    /// 1 when Dark Page's style is on the page now (auto mode may have
-    /// taken it off a page that is dark already).
-    static let darkModeActive = "document.getElementById('poyolu-dark-mode') ? 1 : 0"
-
     static let resourceMessage = "poyoluResources"
     static let passkeyMessage = "poyoluPasskey"
 
@@ -286,51 +282,132 @@ enum PageScripts {
     (() => { const t = window.__poyoluLastInteraction || 0; return t ? (Date.now() - t) / 1000 : -1; })()
     """#
 
-    /// Website dark mode: inverts the page and re-inverts media, so most
-    /// light sites read as dark. `auto` (Dark Pages for every site) takes
-    /// it off again once the page turns out to have a dark look of its own.
-    static func setDarkMode(_ enabled: Bool, auto: Bool = false, shade: DarkShade = .current) -> String {
-        """
-        (() => {
-          const id = 'poyolu-dark-mode';
-          let style = document.getElementById(id);
-          if (!\(enabled ? "true" : "false")) { if (style) { style.remove(); } return 0; }
-          if (style && style.dataset.shade !== '\(shade.rawValue)') { style.remove(); style = null; }
-          if (!style) {
-            style = document.createElement('style');
-            style.dataset.shade = '\(shade.rawValue)';
-            style.id = id;
-            style.textContent = `
-              html { filter: invert(\(shade.invert)) hue-rotate(180deg) !important; background: #fff !important; }
-              img, video, picture, canvas, svg image, iframe, embed, object,
-              [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }
-            `;
-            (document.head || document.documentElement).appendChild(style);
-          }
-          if (\(auto ? "true" : "false")) {
-            const check = () => {
-              const s = document.getElementById(id);
-              if (!s) { return; }
-              s.disabled = true;
-              const pick = (el) => {
-                if (!el) { return null; }
-                const c = getComputedStyle(el).backgroundColor.match(/[\\d.]+/g);
-                if (!c || (c.length > 3 && parseFloat(c[3]) === 0)) { return null; }
-                return c.slice(0, 3).map(Number);
-              };
-              const rgb = pick(document.body) || pick(document.documentElement) || [255, 255, 255];
-              s.disabled = false;
-              const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
-              if (lum < 0.45) { s.remove(); }
-            };
-            if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', check, { once: true });
-            } else { check(); }
-          }
-          return 1;
-        })()
-        """
+    /// Injected in a private content world. A site's own dark theme wins even
+    /// when the user explicitly requests dark rendering on this site.
+    static func setDarkMode(_ enabled: Bool, shade: DarkShade = .current) -> String {
+        guard enabled else { return "globalThis.__poyoluAppearance?.stop(); 0" }
+        return darkPageSource
+            .replacingOccurrences(of: "__SHADE__", with: shade == .black ? "#000" : "#1c1c1c")
+            .replacingOccurrences(of: "__INVERT__", with: String(shade.invert))
     }
+
+    static let darkPageSource = #"""
+    (() => {
+      const key = '__poyoluAppearance', mode = '__SHADE__';
+      const previous = globalThis[key];
+      if (previous?.mode === mode) { previous.refresh(); return 1; }
+      previous?.stop();
+      const style = document.createElement('style');
+      style.id = 'poyolu-dark-mode';
+      // The guard is replaced synchronously once a background can be read.
+      // Never turn a live filter off across an animation frame.
+      const guard = 'html{background:__SHADE__!important}body{opacity:0!important;transition:none!important}';
+      const filter = 'html{filter:invert(__INVERT__) hue-rotate(180deg)!important}' +
+        ':is(img,video,canvas,svg image,iframe,embed,object,[style*="background-image"])' +
+        '{filter:invert(1) hue-rotate(180deg)!important}';
+      const white = 'html{background-color:#fff!important}';
+      let stopped = false, pending = true, root, body, timer, frame, fallback = false;
+      let applied = '', lastCheck = 0, burst = 0;
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      const theme = matchMedia('(prefers-color-scheme: dark)');
+      const write = css => {
+        if (css !== applied) { style.textContent = css; applied = css; }
+      };
+      const color = el => {
+        if (!el) return null;
+        const value = getComputedStyle(el).backgroundColor;
+        if (!value.startsWith('rgb')) return null;
+        const c = value.match(/[\d.]+/g)?.map(Number);
+        if (!c || c.length < 3 || (c.length > 3 && c[3] < 0.1)) return null;
+        return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2];
+      };
+      const attrs = { attributes:true, attributeFilter:
+        ['class','style','data-theme','data-mode','data-color-scheme','data-dark-mode','color-scheme'] };
+      function resolve() {
+        if (stopped || !root) return;
+        clearTimeout(timer);
+        if (frame) { cancelAnimationFrame(frame); frame = 0; }
+        try {
+          if (!style.isConnected) root.appendChild(style);
+          if (body !== document.body) {
+            body = document.body;
+            changes.disconnect();
+            changes.observe(root, attrs);
+            if (body) changes.observe(body, attrs);
+          }
+          // Read original colours. The filter does not affect computed colours.
+          // The white fallback is only needed on a transparent canvas.
+          if (pending || fallback) write('');
+          pending = false;
+          const canvas = color(root);
+          const lum = color(body) ?? canvas;
+          const scheme = getComputedStyle(root).colorScheme;
+          const native = lum != null ? lum < 115 :
+            (scheme.split(/\s+/).includes('dark') && (theme.matches || !scheme.includes('light')));
+          fallback = !native && canvas == null;
+          write(native ? '' : filter + (fallback ? white : ''));
+        } catch (_) { stop(); }
+      }
+      function schedule() {
+        if (frame || stopped) return;
+        frame = requestAnimationFrame(() => { frame = 0; resolve(); });
+      }
+      const changes = new MutationObserver(() => {
+        // Some sites animate inline style attributes every frame. Bound this
+        // burst and coalesce until they settle instead of tracking the animation.
+        const now = performance.now();
+        burst = now - lastCheck < 100 ? burst + 1 : 0;
+        lastCheck = now;
+        if (burst < 4) schedule();
+        else {
+          clearTimeout(timer);
+          timer = setTimeout(schedule, 120);
+        }
+      });
+      const bootstrap = new MutationObserver(attach);
+      function attach() {
+        if (!document.documentElement) return;
+        if (!root) {
+          root = document.documentElement;
+          bootstrap.disconnect();
+          root.appendChild(style);
+          if (!document.body && document.readyState === 'loading') {
+            write(guard);
+            bootstrap.observe(root, {childList:true});
+            timer = setTimeout(resolve, 160);
+          }
+        }
+        if (document.body || document.readyState !== 'loading') {
+          bootstrap.disconnect();
+          if (pending && applied === guard) schedule();
+          else resolve();
+        }
+      }
+      function stop() {
+        stopped = true;
+        clearTimeout(timer);
+        if (frame) cancelAnimationFrame(frame);
+        bootstrap.disconnect(); changes.disconnect(); events.abort();
+        style.remove(); delete globalThis[key];
+      }
+      globalThis[key] = { mode, stop, refresh:resolve };
+      document.addEventListener('DOMContentLoaded', () => { bootstrap.disconnect(); resolve(); },
+                                { ...options, once:true });
+      window.addEventListener('load', schedule, { ...options, once:true });
+      window.addEventListener('pageshow', e => { if (e.persisted) resolve(); }, options);
+      theme.addEventListener('change', schedule, options);
+      document.addEventListener('load', e => {
+        if (e.target?.localName === 'link' && e.target.rel === 'stylesheet') schedule();
+      }, { ...options, capture:true });
+      document.addEventListener('transitionend', e => {
+        if ((e.target === root || e.target === body) && e.propertyName === 'background-color') schedule();
+      }, options);
+      bootstrap.observe(document, {childList:true});
+      attach();
+      return 1;
+    })()
+    """#
 
     /// Finds the main article and returns a sanitised copy as JSON.
     static let readerExtraction = #"""

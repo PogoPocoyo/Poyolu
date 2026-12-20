@@ -82,8 +82,9 @@ extension Animation {
 
 /// A surface in the chosen material. Liquid Glass needs iOS 26; older
 /// systems, and the Frosted setting, get a frosted material with a fine rim.
-private struct GlassSurface<S: Shape>: ViewModifier {
+private struct PoyoluGlass<S: Shape>: ViewModifier {
     @AppStorage(PoyoluMaterial.storageKey) private var material = PoyoluMaterial.liquidGlass.rawValue
+    @Environment(\.accessibilityReduceTransparency) private var solid
     let shape: S
     var tint: Color?
     var interactive: Bool
@@ -91,7 +92,11 @@ private struct GlassSurface<S: Shape>: ViewModifier {
     var clear: Bool = false
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if solid {
+            content.background {
+                shape.fill(Color(white: 0.14)).overlay(shape.fill(tint ?? .clear))
+            }
+        } else if #available(iOS 26.0, *) {
             if material == PoyoluMaterial.liquidGlass.rawValue {
                 content.glassEffect(glass, in: shape)
             } else {
@@ -138,7 +143,7 @@ extension View {
     /// Puts this view on a surface of the chosen material.
     func glassSurface<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = true, dark: Bool = false,
                                 clear: Bool = false) -> some View {
-        modifier(GlassSurface(shape: shape, tint: tint, interactive: interactive, dark: dark, clear: clear))
+        modifier(PoyoluGlass(shape: shape, tint: tint, interactive: interactive, dark: dark, clear: clear))
     }
 
     /// A round glass button face.
@@ -165,14 +170,7 @@ struct GlassGroup<Content: View>: View {
 }
 
 /// Buttons that sink and soften when pressed.
-struct SinkButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.9 : 1)
-            .brightness(configuration.isPressed ? -0.04 : 0)
-            .animation(.poyoluPress, value: configuration.isPressed)
-    }
-}
+typealias SinkButtonStyle = PoyoluControls
 
 /// Appears by condensing out of a blur, like breath on glass clearing.
 struct CondenseModifier: ViewModifier {

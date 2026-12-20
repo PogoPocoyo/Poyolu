@@ -1,6 +1,5 @@
 """Instrument a throwaway simulator source tree. No test hooks in the IPA."""
 from pathlib import Path
-import subprocess
 
 if (Path.cwd() / ".git").exists():
     raise SystemExit("Only run in a temporary git archive")

@@ -10,6 +10,7 @@ struct BrowserView: View {
     @AppStorage(SettingsAppearance.motionKey) private var settingsAnimations = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(SettingsAppearance.flatKey) private var settingsFlat = false
+    @Environment(\.poyoluLowPower) private var saving
     @State private var settingsMounted = false
     @State private var settingsRisen = false
     @State private var settingsDismissal: UUID?
@@ -46,7 +47,7 @@ struct BrowserView: View {
                         .environment(\.colorScheme, .dark)
                         .ignoresSafeArea()
                         .opacity(settingsRisen ? 1 : 0)
-                        .animation(settingsAnimations && !reduceMotion ? .easeOut(duration: 0.22) : nil,
+                        .animation(settingsAnimations && !reduceMotion && !saving ? PoyoluMotion.rearrange : nil,
                                    value: settingsRisen)
                     }
                     // Fade the entire Settings layer together, including its
@@ -61,7 +62,7 @@ struct BrowserView: View {
         }
         .onChange(of: model.isShowingSettings, initial: true) { _, showing in
             settingsTask?.cancel()
-            guard settingsAnimations && !reduceMotion else {
+            guard settingsAnimations && !reduceMotion && !saving else {
                 settingsMounted = showing
                 settingsRisen = showing
                 settingsDismissal = nil
@@ -80,7 +81,7 @@ struct BrowserView: View {
                 // Do not run the entry cascade in reverse: its delayed
                 // labels would remain after the glass had disappeared.
                 let dismissal = UUID()
-                withAnimation(.easeInOut(duration: 0.22), completionCriteria: .removed) {
+                withAnimation(PoyoluMotion.rearrange, completionCriteria: .removed) {
                     settingsDismissal = dismissal
                 } completion: {
                     guard settingsDismissal == dismissal, !model.isShowingSettings else { return }

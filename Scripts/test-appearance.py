@@ -1,0 +1,88 @@
+"""Run with Python Playwright + Pillow, using a local Chromium installation.
+Drive the same JavaScript embedded in PageScripts, including document start.
+"""
+import asyncio, os, io, pathlib
+from PIL import Image
+from playwright.async_api import async_playwright
+
+source = pathlib.Path("Poyolu/PageScripts.swift").read_text()
+script = source.split('static let darkPageSource = #"""')[1].split('"""#')[0]
+def js(tinted):
+    return script.replace('__SHADE__', '#1c1c1c' if tinted else '#000').replace('__INVERT__', '0.89' if tinted else '1.0')
+
+async def run():
+    async with async_playwright() as pw:
+        if os.getenv("ENGINE") == "webkit":
+            browser = await pw.webkit.launch()
+        else:
+            browser = await pw.chromium.launch(executable_path=os.getenv("CHROME_BIN", "/usr/bin/chromium"))
+        for tinted in (True,False):
+            page = await browser.new_page(viewport={"width":430,"height":800},color_scheme="dark")
+            errors = []
+            page.on('pageerror',lambda e: errors.append(str(e)))
+            async def route(r):
+                path=r.request.url.split('/')[-1]
+                if path == "redirect":
+                    return await r.fulfill(status=302,headers={"location":"https://fixture.test/night"})
+                bg = {"night":"#141414","day":"#fff","dynamic":"#fff","root":"transparent","blank":"transparent"}.get(path,"#eee")
+                canvas = "#141414" if path=="root" else "transparent"
+                html = f"""<!doctype html><html><head><style>html{{background-color:{canvas}}}
+                   body{{margin:0;min-height:100vh;background-color:{bg}}}
+                   body.night{{background-color:#141414}}</style></head>
+                   <body><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='red'/%3E%3C/svg%3E">
+                   <div id="feed"></div></body></html>"""
+                await r.fulfill(content_type='text/html',body=html)
+            await page.route("**/*",route)
+            await page.add_init_script(script=js(tinted))
+            await page.add_init_script(script="""window.checks=[];window.frames=[];
+                function track(){if(document.body){
+                    const s=getComputedStyle(document.body), f=getComputedStyle(document.documentElement).filter;
+                    if (s.opacity !== '0') frames.push([s.backgroundColor,f]); }
+                    if(frames.length<100) requestAnimationFrame(track);}
+                requestAnimationFrame(track);""")
+            samples=[]
+            async def check(name,dark):
+                await page.evaluate("new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(1))))")
+                assert await page.locator("#poyolu-dark-mode").count()==1
+                filtered = await page.evaluate("getComputedStyle(document.documentElement).filter.includes('invert')")
+                assert filtered!=dark,(name,'filter',filtered)
+                pixels=Image.open(io.BytesIO(await page.screenshot())).convert('RGB')
+                sample=pixels.getpixel((220,330))
+                assert max(sample)<80,(name,'light canvas',sample)
+                red=pixels.getpixel((20,20))
+                assert red[0]>150 and red[1]<100 and red[2]<100,(name,'media',red)
+                frames=await page.evaluate("frames")
+                assert frames and not any(bg=='rgb(20, 20, 20)' and 'invert' in f for bg,f in frames),(name,frames)
+                samples.append(len(frames))
+            for name in ['night','day','blank','root','redirect','dynamic']:
+                await page.goto('https://fixture.test/'+name)
+                await check(name,name in ['night','root','redirect'])
+            await page.evaluate("document.body.className='night'")
+            await check('late theme',True)
+            await page.evaluate("document.body.className=''")
+            await check('light again',False)
+            await page.reload()
+            await check('reload',False)
+            await page.go_back()
+            await check('back',True)
+            await page.go_forward()
+            await check('forward',False)
+            await page.evaluate(js(not tinted))
+            await check('shade',False)
+            work=await page.evaluate("""async () => {
+                let reads=0, real=window.getComputedStyle;
+                window.getComputedStyle=(...args)=>{reads++;return real(...args)};
+                frames.length=101; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); reads=0;
+                const t=performance.now();
+                for(let i=0;i<1000;i++) document.getElementById("feed").append(document.createElement('span'));
+                const elapsed=performance.now()-t;
+                await new Promise(r=>setTimeout(r,350)); window.getComputedStyle=real;
+                return [reads,elapsed] }""")
+            assert work[0]==0,work
+            await page.evaluate("globalThis.__poyoluAppearance.stop()")
+            assert await page.locator("#poyolu-dark-mode").count()==0
+            assert not errors,errors
+            print(f"{'tinted' if tinted else 'black'}: {len(samples)} checks, no sampled flash. 1000 DOM inserts: {work[0]} extra style reads.")
+            await page.close()
+        await browser.close()
+asyncio.run(run())

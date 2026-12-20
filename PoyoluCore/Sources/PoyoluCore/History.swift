@@ -78,8 +78,12 @@ public struct History: Equatable, Sendable {
         guard !needle.isEmpty else { return Array(entries.prefix(limit)) }
         var result: [HistoryEntry] = []
         result.reserveCapacity(limit)
-        for entry in entries where entry.title.localizedCaseInsensitiveContains(needle)
-            || entry.url.absoluteString.localizedCaseInsensitiveContains(needle) {
+        for (index, entry) in entries.enumerated() {
+            // A newer keystroke supersedes this search. Avoid scanning the
+            // remaining 10,000 visits, with no cancellation lookup per row.
+            if index.isMultiple(of: 64), Task.isCancelled { return [] }
+            guard entry.title.localizedCaseInsensitiveContains(needle)
+                || entry.url.absoluteString.localizedCaseInsensitiveContains(needle) else { continue }
             result.append(entry)
             if result.count == limit { break }
         }

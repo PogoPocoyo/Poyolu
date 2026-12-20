@@ -15,13 +15,16 @@ r=[x for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1]
 print(max(r,key=lambda x:tuple(map(int,x["version"].split("."))))["identifier"])')
 echo "$runtime" | tee "$out/runtime.txt"
 device=$(xcrun simctl create Poyolu-Test com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro-Max "$runtime")
+echo "Booting $device"
 xcrun simctl boot "$device"
 git archive HEAD | tar -x -C "$work"
 cd "$work"
 python3 Scripts/prepare-visuals.py
+echo "Compiling simulator app"
 xcodebuild -quiet -project Poyolu.xcodeproj -scheme Poyolu -configuration Debug \
   -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$work/build" \
   CODE_SIGNING_ALLOWED=NO build
+echo "Waiting for simulator"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl ui "$device" appearance dark
 xcrun simctl status_bar "$device" override --time 9:41 --batteryState charged --batteryLevel 100
