@@ -73,8 +73,42 @@ final class Probe: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
                             "commit": (committed - started) * 1000, "total": (end - started) * 1000])
         }
         step += 1
-        // Give deferred scripts time to run even for the lightweight page.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.next() }
+        // Validate after timing. Measure work caused by extending an existing
+        // feed separately from navigation, after the initial observers settle.
+        Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(350))
+            let marker = try await view.evaluateJavaScript(
+                "[document.title, document.querySelectorAll('article').length].join('|')"
+            )
+            precondition(marker as? String == page + (page == "feed" ? "|1600" : "|0"))
+            if page == "feed" {
+                let code = """
+                const feed = document.createElement('section');
+                document.querySelector('main').appendChild(feed);
+                await new Promise(resolve => setTimeout(resolve, 350));
+                let scans = 0, sections = 0;
+                const query = document.querySelectorAll.bind(document);
+                const one = document.querySelector.bind(document);
+                const local = feed.querySelectorAll.bind(feed);
+                document.querySelectorAll = s => { scans++; return query(s); };
+                document.querySelector = s => { scans++; return one(s); };
+                feed.querySelectorAll = s => { sections++; return local(s); };
+                for (let i = 0; i < 512; i++) feed.append(document.createElement('span'));
+                const banner = document.createElement('div');
+                banner.id = 'onetrust-banner-sdk';
+                banner.textContent = 'Cookie notice';
+                feed.append(banner);
+                await new Promise(resolve => setTimeout(resolve, 500));
+                return [scans, sections, banner.style.display === 'none' ? 1 : 0];
+                """
+                let result = try await view.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: world)
+                guard let counts = result as? [Int], counts.count == 3 else { fatalError("No scan counts") }
+                if round > 0 {
+                    print("SCANS \(version) \(round) \(counts)")
+                }
+            }
+            self.next()
+        }
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         fatalError(error.localizedDescription)
