@@ -38,9 +38,9 @@ final class TabIslandTests: XCTestCase {
             XCTAssertEqual(store.selectedID, pages[9].id)
             XCTAssertEqual(saved.islands(in: space), batch.islands)
             XCTAssertFalse(store.undoBatch(batch, profileID: nil, assignment: saved.assignment))
-            let layout = IslandLayout(tabs: Array(pages.reversed()), islands: batch.islands)
+            let layout = TabIslandLayout(tabs: Array(pages.reversed()), islands: batch.islands)
             XCTAssertEqual(layout.sections.first?.tabs, Array(pages.reversed()))
-            XCTAssertEqual(IslandLayout(tabs: pages, islands: []).loose, pages)
+            XCTAssertEqual(TabIslandLayout(tabs: pages, islands: []).loose, pages)
         }
     }
 

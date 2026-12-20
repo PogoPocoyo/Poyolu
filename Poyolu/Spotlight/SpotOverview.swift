@@ -471,7 +471,7 @@ struct SpotOverview: View, Equatable {
             } label: {
                 Label("Island", systemImage: "square.stack.3d.up").frame(width: 44, height: 46)
             }
-            moveMenu(picked)
+            moveMenu(picked).frame(minWidth: 44, minHeight: 46)
         }
     }
 
@@ -517,7 +517,7 @@ struct SpotOverview: View, Equatable {
         let cardWidth = tabCardWidth
         let islands = visibleIslands
         let sorted = TabArrangement.arrange(list, sort: sort, groupByHost: false).first?.tabs ?? []
-        let partition = IslandLayout(tabs: sorted, islands: islands)
+        let partition = TabIslandLayout(tabs: sorted, islands: islands)
         let groups = TabArrangement.arrange(partition.loose, sort: .manual, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {

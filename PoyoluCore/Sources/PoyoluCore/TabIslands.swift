@@ -23,7 +23,7 @@ public struct TabIsland: Identifiable, Codable, Equatable, Sendable {
 }
 
 /// A single partition over the already sorted cards. Searching passes no islands.
-public struct IslandLayout {
+public struct TabIslandLayout {
     public struct Section: Identifiable {
         public var id: UUID { island.id }
         public let island: TabIsland
