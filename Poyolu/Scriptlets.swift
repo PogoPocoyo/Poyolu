@@ -69,11 +69,100 @@ enum Scriptlets {
         define(window, 0);
       };
       const abortError = () => new ReferenceError('Blocked by content filtering');
-      const onReady = (fn) => {
-        if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', fn, { once: true }); } else { fn(); }
-        new MutationObserver(fn).observe(document.documentElement, { childList: true, subtree: true });
+      // A single observer per matching document. Group mutations and do no
+      // work for background tabs. Pages without DOM rules get no observer.
+      const jobs = [];
+      const onReady = fn => jobs.push(fn);
+      const observe = () => {
+        if (!jobs.length) return;
+        let scheduled = false, dirty = true;
+        const flush = () => {
+          scheduled = false;
+          if (document.hidden || !dirty) return;
+          dirty = false;
+          for (const fn of jobs) { try { fn(); } catch {} }
+        };
+        const schedule = () => {
+          dirty = true;
+          if (scheduled || document.hidden) return;
+          scheduled = true;
+          setTimeout(flush, 250);
+        };
+        document.addEventListener('visibilitychange', schedule);
+        const observer = new MutationObserver(schedule);
+        observer.observe(document, { childList: true, subtree: true });
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', flush, {once:true});
+        else flush();
       };
       const scriptlets = {
+        'poyolu-text'(selector, needle, levels) {
+          onReady(() => {
+            const nodes = document.querySelectorAll(selector);
+            for (let i = 0; i < Math.min(nodes.length, 400); i++) {
+              let el = nodes[i];
+              if (!el.textContent.includes(needle)) continue;
+              for (let n = 0; n < Number(levels) && el; n++) el = el.parentElement;
+              if (el && !el.matches('html,body,main') && el.style.display !== 'none')
+                el.style.setProperty('display', 'none', 'important');
+            }
+          });
+        },
+        'no-requestAnimationFrame-if'(needle) {
+          if (!needle) return;
+          const match = toMatcher(needle), request = window.requestAnimationFrame;
+          window.requestAnimationFrame = function(fn) {
+            return match(String(fn)) ? 0 : request.call(this, fn);
+          };
+        },
+        'prevent-eval-if'(needle) {
+          if (!needle) return;
+          const match = toMatcher(needle), original = window.eval;
+          window.eval = function(input) {
+            if (typeof input === 'string' && match(input)) return;
+            return original(input);
+          };
+        },
+        'adblock-defuser'() {
+          function Detector() { this.listeners = []; }
+          Detector.prototype = {
+            setOption() { return this; },
+            check() { for (const f of this.listeners) queueMicrotask(f); return true; },
+            on(detected, fn) { return detected ? this : this.onNotDetected(fn); },
+            onDetected() { return this; },
+            onNotDetected(fn) {
+              if (typeof fn === 'function') { this.listeners.push(fn); queueMicrotask(fn); }
+              return this;
+            },
+            clearEvent() { this.listeners = []; return this; }
+          };
+          for (const key of ['FuckAdBlock', 'BlockAdBlock']) {
+            const instance = new Detector();
+            trapChain(key, () => ({ get: () => Detector, set() {} }));
+            trapChain(key[0].toLowerCase() + key.slice(1), () => ({ get: () => instance, set() {} }));
+          }
+        },
+        'poyolu-video'() {
+          if (!/(^|\.)(youtube\.com|youtube-nocookie\.com)$/i.test(actual.hostname)) return;
+          const clean = player => {
+            if (player && typeof player === 'object' && (player.videoDetails || player.playabilityStatus)) {
+              for (const key of ['playerAds', 'adPlacements', 'adSlots']) {
+                if (Object.hasOwn(player, key)) { try { delete player[key]; } catch {} }
+              }
+            }
+            return player;
+          };
+          let initial = clean(window.ytInitialPlayerResponse);
+          trapChain('ytInitialPlayerResponse', () => ({
+            get: () => initial, set(value) { initial = clean(value); }
+          }));
+          const json = Response.prototype.json;
+          Response.prototype.json = function(...args) {
+            const result = json.apply(this, args);
+            return /\/youtubei\/v1\/player(?:\?|$)/.test(this.url) ? result.then(clean) : result;
+          };
+          const parse = JSON.parse;
+          JSON.parse = function(...args) { return clean(parse.apply(this, args)); };
+        },
         'set-constant'(chain, raw) {
           const value = constantValue(raw);
           if (!chain || value === unsupportedConstant) { return; }
@@ -103,7 +192,7 @@ enum Scriptlets {
           const matches = toMatcher(needle);
           const original = window.setTimeout;
           window.setTimeout = function (fn, ms, ...rest) {
-            if (matches(String(fn)) && (!delay || String(ms) === String(delay).replace('!', ''))) { return 0; }
+            if (matches(String(fn)) && (!delay || (delay.startsWith('!') ? String(ms) !== delay.slice(1) : String(ms) === delay))) { return 0; }
             return original.call(this, fn, ms, ...rest);
           };
         },
@@ -111,7 +200,7 @@ enum Scriptlets {
           const matches = toMatcher(needle);
           const original = window.setInterval;
           window.setInterval = function (fn, ms, ...rest) {
-            if (matches(String(fn)) && (!delay || String(ms) === String(delay).replace('!', ''))) { return 0; }
+            if (matches(String(fn)) && (!delay || (delay.startsWith('!') ? String(ms) !== delay.slice(1) : String(ms) === delay))) { return 0; }
             return original.call(this, fn, ms, ...rest);
           };
         },
@@ -169,7 +258,8 @@ enum Scriptlets {
           };
         },
         'prevent-fetch'(needle) {
-          const matches = toMatcher(needle);
+          if (!needle || /\s/.test(needle) || /^(method|headers|mode|body):/.test(needle)) return;
+          const matches = toMatcher(needle.replace(/^url:/, ''));
           const original = window.fetch;
           window.fetch = function (resource, init) {
             const url = typeof resource === 'string' ? resource : (resource && resource.url) || '';
@@ -183,6 +273,7 @@ enum Scriptlets {
         if (!fn) { continue; }
         try { fn(...args); } catch (e) {}
       }
+      observe();
     })();
     """#
 }

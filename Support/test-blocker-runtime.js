@@ -38,3 +38,31 @@ assert.equal(fixture.setTimeout(function adTimer() {}, 50), 0);
 assert.equal(fixture.setTimeout(function adTimer() {}, 50), 0);
 assert.equal(fixture.setTimeout(function normalTimer() {}, 50), 1);
 console.log("Unsupported constant leaves the page intact; regex results are repeatable.");
+
+function runRules(href, rules, globals = {}) {
+  const context = { URL, location: { href }, ...globals };
+  context.window = context;
+  vm.runInNewContext(runtime.replace("__POYOLU_EXPECTED_URL__", JSON.stringify(href))
+    .replace("__POYOLU_INVOCATIONS__", JSON.stringify(rules)), context);
+  return context;
+}
+const videoURL = "https://m.youtube.com/watch?v=example";
+const video = runRules(videoURL, [{name:"poyolu-video",args:[]}], {Response:class {}});
+video.ytInitialPlayerResponse = {playabilityStatus:{}, adSlots:[1], playerAds:[2], streamingData:"play"};
+assert.equal(video.ytInitialPlayerResponse.streamingData, "play");
+assert.equal(video.ytInitialPlayerResponse.adSlots, undefined);
+assert.equal(video.ytInitialPlayerResponse.playerAds, undefined);
+assert.equal(vm.runInNewContext('JSON.parse(\'{"adSlots":42}\').adSlots',video),42);
+const other = runRules(initial, [{name:"poyolu-video",args:[]}]);
+other.ytInitialPlayerResponse = {videoDetails:{},adSlots:[1]};
+assert.deepEqual(other.ytInitialPlayerResponse.adSlots,[1]);
+let observers = 0;
+const card = {matches:()=>false,style:{setProperty(k,v){this[k]=v;}}};
+const labels = [{textContent:"Sponsored",parentElement:card}];
+runRules(initial, ["Sponsored","Paid"].map(x=>({name:"poyolu-text",args:[".label",x,"1"]})), {
+  MutationObserver:class {observe(){observers++;}},
+  document:{querySelectorAll:()=>labels,addEventListener(){},readyState:"complete"}
+});
+assert.equal(observers,1);
+assert.equal(card.style.display,"none");
+console.log("Scoped player cleanup, preserved JSON and shared DOM observer passed.");

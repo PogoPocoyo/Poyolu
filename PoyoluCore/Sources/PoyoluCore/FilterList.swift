@@ -31,9 +31,28 @@ public enum FilterListCatalog {
                        url: URL(string: "https://ublockorigin.github.io/uAssets/filters/privacy.txt")!),
         FilterListInfo(id: "peter-lowe", name: "Peter Lowe's Ad and tracking server list", summary: "Ad and tracking servers",
                        url: URL(string: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=0&mimetype=plaintext")!),
+        FilterListInfo(id: "ubo-badware", name: "uBlock Badware", summary: "Malicious sites and redirects",
+                       url: URL(string: "https://ublockorigin.github.io/uAssets/filters/badware.txt")!),
+        FilterListInfo(id: "ubo-quick", name: "uBlock Quick Fixes", summary: "Site fixes and anti-adblock rules",
+                       url: URL(string: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.txt")!),
+        adguard("ag-base", 2, "Base", "Ad blocking beyond EasyList", suffix: "_without_easylist"),
+        adguard("ag-mobile", 11, "Mobile Ads", "Mobile ad networks"),
+        adguard("ag-tracking", 3, "Tracking Protection", "Extra tracking protection"),
+        adguard("ag-popups", 19, "Popups", "Overlay and popup annoyances"),
+        adguard("ag-cookies", 18, "Cookie Notices", "Consent notices"),
+        adguard("ag-social", 4, "Social Media", "Social widgets"),
+        adguard("ag-annoyances", 21, "Other Annoyances", "Additional site interruptions"),
     ]
 
-    public static let defaultEnabledIDs = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters", "peter-lowe"]
+    private static func adguard(_ id: String, _ number: Int, _ title: String, _ summary: String,
+                                suffix: String = "") -> FilterListInfo {
+        FilterListInfo(id: id, name: "AdGuard " + title, summary: summary,
+                       url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/\(number)\(suffix).txt")!)
+    }
+
+    public static let defaultEnabledIDs = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters",
+        "peter-lowe", "ubo-badware", "ubo-quick", "ag-base", "ag-mobile", "ag-popups"]
+    public static let legacyIDs = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters", "peter-lowe"]
 
     public static func info(_ id: String) -> FilterListInfo? { all.first { $0.id == id } }
 
@@ -232,6 +251,23 @@ public enum FilterParser {
             }
             return
         }
+        if bytes.contains(35) {
+            if let range = bytes.firstRange(of: "#%#//scriptlet(") ?? bytes.firstRange(of: "#@%#//scriptlet(") {
+                if let entry = adguardScriptlet(line, marker: line.utf8Range(range)) {
+                    result.scriptlets.append(entry)
+                } else { result.unsupported += 1 }
+                return
+            }
+            if let range = bytes.firstRange(of: "#?#") ?? bytes.firstRange(of: "#@?#") {
+                let marker = line.utf8Range(range)
+                if let entry = proceduralRule(line, marker: marker) {
+                    result.scriptlets.append(entry)
+                } else if let rule = parseCosmetic(line, markerRange: marker) {
+                    result.cosmetic.append(rule)
+                } else { result.unsupported += 1 }
+                return
+            }
+        }
         for marker in unsupportedMarkers where bytes.firstRange(of: marker) != nil {
             result.unsupported += 1
             return
@@ -239,6 +275,8 @@ public enum FilterParser {
         if let range = bytes.firstRange(of: "#@#") ?? bytes.firstRange(of: "##") {
             if let cosmetic = parseCosmetic(line, markerRange: line.utf8Range(range)) {
                 result.cosmetic.append(cosmetic)
+            } else if let rule = proceduralRule(line, marker: line.utf8Range(range)) {
+                result.scriptlets.append(rule)
             } else {
                 result.unsupported += 1
             }
@@ -451,7 +489,7 @@ public enum FilterParser {
     static let unsupportedSelectorBytes: [[UInt8]] = unsupportedSelectorParts.map { Array($0.utf8) }
 
     static func parseCosmetic(_ line: String, markerRange: Range<String.Index>) -> CosmeticFilter? {
-        let isException = line[markerRange] == "#@#"
+        let isException = line[markerRange].hasPrefix("#@")
         let selector = trimmedWhitespace(line[markerRange.upperBound...])
         guard isPlausibleSelector(selector),
               let domains = splitDomains(line[..<markerRange.lowerBound], separator: ",")

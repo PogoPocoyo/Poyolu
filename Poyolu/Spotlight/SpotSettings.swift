@@ -88,7 +88,7 @@ struct SettingsView: View {
                 AdvancedSettingsView(open: open)
             }
         case .filters:
-            SettingsFormPane(title: "Filter lists", back: back) {
+            SettingsFormPane(title: "Protection", back: back) {
                 BlockingSettingsView()
             }
         case .privateSignIns:
@@ -322,7 +322,7 @@ struct SettingsIndex {
         .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
         .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
         .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "presets standard strict custom adblock tracking cookies face id passcode lock private incognito", .privacy),
-        .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update", .filters),
+        .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update protection adguard custom subscription", .filters),
         .init("Privacy Report", "Review blocked trackers", "statistics privacy report clear", .privacyReport),
         .init("Secure DNS", "Choose an encrypted DNS provider", "dns cloudflare quad9 network", .secureDNS),
         .init("Private sign-ins", "Manage exceptions for Private browsing", "private sites cookies sign in incognito", .privateSignIns),
@@ -727,7 +727,7 @@ private struct PrivacyPane: View {
                               isOn: model.settings.contentBlocking) { on in
                     model.updateSettings { $0.contentBlocking = on }
                 }
-                SpotLinkRow(title: "Filter lists", value: "\(model.settings.enabledFilterLists.count)") { open(.filters) }
+                SpotLinkRow(title: "Protection & filter lists", value: model.settings.protectionMode.rawValue.capitalized) { open(.filters) }
                 SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
                             value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
             }
@@ -1362,7 +1362,7 @@ private struct PrivacyPresetPicker: View {
         model.httpsOnly = strict
         model.updateSettings {
             $0.contentBlocking = true
-            $0.enabledFilterLists = lists(strict)
+            $0.selectProtection(strict ? .aggressive : .advanced)
             $0.externalApps = .alwaysAsk
         }
     }
@@ -1370,7 +1370,7 @@ private struct PrivacyPresetPicker: View {
     var body: some View {
         SpotLabel("Privacy preset")
         SpotGroup {
-            SettingsChoiceRow(title: "Standard", subtitle: "Default lists, clean links, close banners and ask before opening apps. HTTPS-only off.",
+            SettingsChoiceRow(title: "Balanced", subtitle: "Advanced filtering, clean links, close banners and ask before opening apps. HTTPS-only off.",
                               selected: !manual && matches(false)) { apply(false) }
             SettingsChoiceRow(title: "Strict", subtitle: "Adds all filter lists and HTTPS-only. Some sites may break.",
                               selected: !manual && matches(true)) { apply(true) }

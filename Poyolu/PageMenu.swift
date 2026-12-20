@@ -56,7 +56,7 @@ struct PageMenuContent: View {
 
             Section {
                 if model.settings.contentBlocking {
-                    let enabled = model.sitePreferences.blockingEnabled(for: url)
+                    let enabled = model.selectedProtection.blockingEnabled != false
                     Toggle(isOn: Binding(get: { enabled }, set: { _ in model.toggleBlockingForSelectedSite() })) {
                         Label(blockingTitle(enabled: enabled), systemImage: enabled ? "shield.lefthalf.filled" : "shield.slash")
                     }

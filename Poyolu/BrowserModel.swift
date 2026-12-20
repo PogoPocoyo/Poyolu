@@ -21,6 +21,7 @@ final class BrowserModel {
     private(set) var history: History
     private(set) var sitePreferences: SitePreferenceStore
     private var privateDesktopLayouts: [String: DesktopLayout] = [:]
+    private var privateProtection: [String: SitePreferences] = [:]
     private var privateHiddenItems: [String: [String]] = [:]
     private(set) var privateSignIns: PrivateSignInExceptions
     private(set) var profiles: SignInProfiles
@@ -258,7 +259,10 @@ final class BrowserModel {
         change(&settings)
         try? stateStore.saveSettings(settings)
         if before.contentBlocking != settings.contentBlocking || before.enabledFilterLists != settings.enabledFilterLists {
-            Task { await recompileBlocking(download: settings.contentBlocking && before.enabledFilterLists != settings.enabledFilterLists) }
+            Task { await blocker.update(enabled: settings.enabledFilterLists,
+                                        blockingOn: settings.contentBlocking, force: false) }
+        } else if before.pageFiltering != settings.pageFiltering {
+            selectedWebTab?.refreshPageScripts()
         }
     }
 
@@ -295,12 +299,28 @@ final class BrowserModel {
 
     /// Content rule lists for a page: none where the user turned blocking
     /// off for the site, so that needs no recompiling.
-    func countsResources(for url: URL?) -> Bool {
-        settings.contentBlocking && url?.host != nil && sitePreferences.blockingEnabled(for: url)
+    func protection(for url: URL?, mode: BrowsingMode) -> SitePreferences {
+        if mode == .private, let site = SiteKey.site(for: url), let prefs = privateProtection[site] { return prefs }
+        return sitePreferences.preferences(for: url)
     }
 
-    func contentRuleLists(for url: URL?) -> [WKContentRuleList] {
-        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: url) else { return [] }
+    var selectedProtection: SitePreferences { protection(for: selectedTab?.url, mode: selectedMode) }
+
+    func countsResources(for url: URL?, mode: BrowsingMode) -> Bool {
+        settings.contentBlocking && url?.host != nil && protection(for: url, mode: mode).blockingEnabled != false
+    }
+
+    func blocksPopup(_ destination: URL, from page: URL, mode: BrowsingMode) -> Bool {
+        countsResources(for: page, mode: mode) && blocker.blocksPopup(destination, from: page)
+    }
+
+    func dismissBanners(for url: URL?, mode: BrowsingMode) -> Bool {
+        dismissCookieBanners && settings.protectionMode != .standard && countsResources(for: url, mode: mode)
+            && protection(for: url, mode: mode).bannerDismissalDisabled != true
+    }
+
+    func contentRuleLists(for url: URL?, mode: BrowsingMode) -> [WKContentRuleList] {
+        guard countsResources(for: url, mode: mode) else { return [] }
         return blocker.ruleLists
     }
 
@@ -702,6 +722,7 @@ final class BrowserModel {
         if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty {
             privateDesktopLayouts.removeAll()
             privateHiddenItems.removeAll()
+            privateProtection.removeAll()
         }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
@@ -746,6 +767,7 @@ final class BrowserModel {
         tabs.closeAll(in: .private)
         privateDesktopLayouts.removeAll()
         privateHiddenItems.removeAll()
+        privateProtection.removeAll()
         if wasPrivate { tabs.open(mode: .private) }
         materializeSelectedTab()
         webViewRevision += 1
@@ -891,6 +913,7 @@ final class BrowserModel {
         if !tabs.tabs(in: .private).contains(where: { $0.url != nil }) {
             privateDesktopLayouts.removeAll()
             privateHiddenItems.removeAll()
+            privateProtection.removeAll()
             showPrivateStartPage()
         } else {
             materializeSelectedTab()
@@ -1197,10 +1220,21 @@ final class BrowserModel {
     }
 
     func toggleBlockingForSelectedSite() {
-        let enabled = sitePreferences.blockingEnabled(for: selectedTab?.url)
-        updateSitePreference { $0.blockingEnabled = !enabled }
+        let enabled = selectedProtection.blockingEnabled != false
+        updateProtection { $0.blockingEnabled = enabled ? false : nil }
+    }
+
+    func updateProtection(_ change: (inout SitePreferences) -> Void) {
+        if selectedMode == .private, let site = selectedSite {
+            var prefs = selectedProtection
+            change(&prefs)
+            privateProtection[site] = prefs
+        } else {
+            updateSitePreference(change)
+        }
         // The lists are swapped on the tabs; nothing needs recompiling.
         refreshContentRulesEverywhere()
+        selectedWebTab?.refreshPageScripts()
         selectedWebTab?.webView.reload()
     }
 
@@ -1509,9 +1543,11 @@ final class BrowserModel {
             await blocker.compile(enabled: lists, blockingOn: settings.contentBlocking)
             PerformanceLog.shared.mark(.blockingCompiled)
         }
-        if settings.contentBlocking, blocker.needsUpdate(enabled: lists) {
+        if settings.contentBlocking, settings.automaticFilterUpdates, blocker.needsUpdate(enabled: lists) {
             try? await Task.sleep(for: .seconds(4))
-            await blocker.update(enabled: settings.enabledFilterLists, blockingOn: settings.contentBlocking)
+            guard settings.automaticFilterUpdates, settings.contentBlocking, !Task.isCancelled,
+                  !ProcessInfo.processInfo.isLowPowerModeEnabled || blocker.statuses.isEmpty else { return }
+            await blocker.update(enabled: settings.enabledFilterLists, blockingOn: true, force: false)
         }
     }
 
@@ -1808,8 +1844,9 @@ extension BrowserModel: WebTabHost {
         showToast("Link to highlight copied")
     }
 
-    func scriptletSource(for url: URL?) -> String? {
-        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: url) else { return nil }
+    func scriptletSource(for url: URL?, mode: BrowsingMode) -> String? {
+        guard settings.pageFiltering, countsResources(for: url, mode: mode),
+              protection(for: url, mode: mode).pageFilteringDisabled != true else { return nil }
         return blocker.scriptletSource(for: url)
     }
 
@@ -1976,8 +2013,7 @@ extension BrowserModel: WebTabHost {
     }
 
     func webTab(_ webTab: WebTab, loadedResources resources: [(URL, FilterResourceType)], pageURL: URL) {
-        guard settings.contentBlocking, sitePreferences.blockingEnabled(for: pageURL),
-              pageURL.host != nil else { return }
+        guard countsResources(for: pageURL, mode: webTab.mode) else { return }
         guard let matcher = blocker.matcher else {
             // Count them once the matcher is built.
             pendingResourceCounts.append((WeakWebTab(webTab), resources, pageURL))
@@ -1990,10 +2026,18 @@ extension BrowserModel: WebTabHost {
             let blockedURLs = await Task.detached(priority: .utility) {
                 matcher.blockedResources(items, pageURL: pageURL)
             }.value
-            guard !blockedURLs.isEmpty, self.settings.contentBlocking,
-                  self.sitePreferences.blockingEnabled(for: pageURL),
+            guard !blockedURLs.isEmpty, self.countsResources(for: pageURL, mode: webTab.mode),
                   self.blocker.matcher === matcher else { return }
-            if webTab.url == pageURL { webTab.blockedCount += blockedURLs.count }
+            if webTab.url == pageURL {
+                webTab.blockedCount += blockedURLs.count
+                var counts = webTab.blockedHosts
+                for url in blockedURLs {
+                    if let host = url.host, counts.count < 100 || counts[host] != nil {
+                        counts[host, default: 0] += 1
+                    }
+                }
+                webTab.blockedHosts = counts
+            }
             if webTab.mode == .normal {
                 self.recordBlocked(blockedURLs.map { SiteKey.site(for: $0) ?? ($0.host ?? "unknown") })
             }

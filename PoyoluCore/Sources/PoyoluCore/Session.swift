@@ -24,6 +24,9 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
     public var contentBlocking: Bool
     /// IDs of enabled filter lists (see `FilterListCatalog`).
     public var enabledFilterLists: [String]
+    public var protectionMode: ProtectionMode
+    public var pageFiltering: Bool
+    public var automaticFilterUpdates: Bool
     /// Require Face ID / passcode to see Private tabs after leaving the app.
     public var lockPrivateTabs: Bool
     /// Hide the toolbar while scrolling down on iPhone.
@@ -43,6 +46,9 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         self.externalApps = externalApps
         self.contentBlocking = contentBlocking
         self.enabledFilterLists = enabledFilterLists
+        protectionMode = enabledFilterLists == FilterListCatalog.defaultEnabledIDs ? .advanced : .custom
+        pageFiltering = true
+        automaticFilterUpdates = true
         self.lockPrivateTabs = lockPrivateTabs
         self.hideToolbarOnScroll = hideToolbarOnScroll
     }
@@ -63,6 +69,12 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         externalApps = value(.externalApps, d.externalApps)
         contentBlocking = value(.contentBlocking, d.contentBlocking)
         enabledFilterLists = value(.enabledFilterLists, d.enabledFilterLists)
+        if !container.contains(.protectionMode), Set(enabledFilterLists) == Set(FilterListCatalog.legacyIDs) {
+            enabledFilterLists = d.enabledFilterLists
+        }
+        protectionMode = value(.protectionMode, enabledFilterLists == d.enabledFilterLists ? .advanced : .custom)
+        pageFiltering = value(.pageFiltering, protectionMode != .standard)
+        automaticFilterUpdates = value(.automaticFilterUpdates, true)
         lockPrivateTabs = value(.lockPrivateTabs, d.lockPrivateTabs)
         hideToolbarOnScroll = value(.hideToolbarOnScroll, d.hideToolbarOnScroll)
     }

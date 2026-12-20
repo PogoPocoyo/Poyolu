@@ -7,13 +7,15 @@ import WebKit
 @MainActor
 protocol WebTabHost: AnyObject {
     /// The content rule lists for a page (none where blocking is off for its site).
-    func contentRuleLists(for url: URL?) -> [WKContentRuleList]
-    func countsResources(for url: URL?) -> Bool
+    func contentRuleLists(for url: URL?, mode: BrowsingMode) -> [WKContentRuleList]
+    func countsResources(for url: URL?, mode: BrowsingMode) -> Bool
+    func blocksPopup(_ destination: URL, from page: URL, mode: BrowsingMode) -> Bool
+    func dismissBanners(for url: URL?, mode: BrowsingMode) -> Bool
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
     func hiddenItems(for url: URL?, mode: BrowsingMode) -> [String]
     func desktopLayout(for url: URL?, mode: BrowsingMode) -> DesktopLayout
-    func scriptletSource(for url: URL?) -> String?
+    func scriptletSource(for url: URL?, mode: BrowsingMode) -> String?
     /// For Private tabs: the persistent store a URL should use (a Stay Signed
     /// In exception), or nil for a throwaway in-memory store.
     func privateStoreID(for url: URL?) -> UUID?
@@ -84,6 +86,8 @@ final class WebTab: NSObject, Identifiable {
     private(set) var isLoading = false
     private(set) var progress: Double = 0
     var blockedCount = 0
+    var blockedHosts: [String: Int] = [:]
+    var stoppedNavigations = 0
     /// True while the user scrolls down a page (used to tuck the toolbar away).
     private(set) var isScrollingDown = false
     /// A small picture of the visible page, for the drifting background and
@@ -502,7 +506,7 @@ final class WebTab: NSObject, Identifiable {
     /// Installs the content rule lists that apply to a page (the current
     /// one by default), touching WebKit only when they differ.
     func refreshContentRules(for pageURL: URL? = nil) {
-        let lists = host?.contentRuleLists(for: pageURL ?? url) ?? []
+        let lists = host?.contentRuleLists(for: pageURL ?? url, mode: mode) ?? []
         guard lists.count != installedRuleLists.count
             || zip(lists, installedRuleLists).contains(where: { $0 !== $1 }) else { return }
         let controller = webView.configuration.userContentController
@@ -576,12 +580,12 @@ final class WebTab: NSObject, Identifiable {
         let forced = host?.desktopLayout(for: url, mode: mode) == .forced
         let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
         let scripts = Scripts(
-            countResources: host?.countsResources(for: url) == true,
+            countResources: host?.countsResources(for: url, mode: mode) == true,
             viewport: forced ? url.flatMap(PageScripts.forceDesktopViewport(for:)) : nil,
             dark: dark ? PageScripts.setDarkMode(true, auto: prefs.darkMode == nil) : nil,
-            scriptlets: host?.scriptletSource(for: url),
+            scriptlets: host?.scriptletSource(for: url, mode: mode),
             watchPasskeys: host?.passkeysAvailable == false,
-            cookies: host?.dismissCookieBanners == true,
+            cookies: host?.dismissBanners(for: url, mode: mode) == true,
             style: prefs.customCSS?.isEmpty == false || !hidden.isEmpty
                 ? PageTools.siteStyle(css: prefs.customCSS, hidden: hidden) : nil)
         // Compare the complete sources, including the URL guard in scriptlets.
@@ -642,7 +646,7 @@ final class WebTab: NSObject, Identifiable {
     fileprivate func receivedResources(_ body: Any) {
         // A page reports at most a few thousand addresses (see pageObserver);
         // past that, counting them isn't worth the work.
-        guard let pageURL = url, host?.countsResources(for: pageURL) == true, countedResources.count < 3000,
+        guard let pageURL = url, host?.countsResources(for: pageURL, mode: mode) == true, countedResources.count < 3000,
               let entries = body as? [[String: String]] else { return }
         var resources: [(URL, FilterResourceType)] = []
         for entry in entries {
@@ -874,6 +878,10 @@ extension WebTab: WKNavigationDelegate {
         }
 
         let opensNewWindow = navigationAction.targetFrame == nil
+        if opensNewWindow, let source = webView.url, host?.blocksPopup(destination, from: source, mode: mode) == true {
+            stoppedNavigations += 1
+            return (.cancel, preferences)
+        }
         if LinkPolicy.shouldLoadPrivateLinkInWebView(from: webView.url, to: destination,
                                                     mode: mode, isMainFrame: isMainFrame,
                                                     userTapped: userTapped, opensNewWindow: opensNewWindow) {
@@ -931,6 +939,7 @@ extension WebTab: WKNavigationDelegate {
             if LinkPolicy.isUnsolicitedRedirect(from: url, to: destination, isMainFrame: true,
                                                 isLinkActivation: false, isFormOrHistory: false,
                                                 pageFinishedLoading: true, secondsSinceUserInteraction: seconds) {
+                stoppedNavigations += 1
                 return (.cancel, preferences)
             }
             if !opensNewWindow, LinkPolicy.shouldReplayPrivateScriptedLink(
@@ -1023,6 +1032,8 @@ extension WebTab: WKNavigationDelegate {
         if isHidingItems { setHidingItems(false) }
         hideEffect?.removeFromSuperview()
         countedResources.removeAll()
+        if !blockedHosts.isEmpty { blockedHosts = [:] }
+        if stoppedNavigations != 0 { stoppedNavigations = 0 }
         if blockedCount != 0 { blockedCount = 0 }
         webView.pageZoom = host?.sitePreferences(for: webView.url).zoom ?? 1.0
         // Dark from the first frame when the page will be darkened (checked
@@ -1149,6 +1160,10 @@ extension WebTab: WKUIDelegate {
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
            ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            if let page = webView.url, host?.blocksPopup(url, from: page, mode: mode) == true {
+                stoppedNavigations += 1
+                return nil
+            }
             host?.webTab(self, wantsNewTabWith: navigationAction.request)
         }
         return nil

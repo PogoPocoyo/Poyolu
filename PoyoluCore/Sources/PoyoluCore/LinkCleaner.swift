@@ -9,7 +9,8 @@ public enum LinkCleaner {
         "igshid", "igsh", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "__hssc", "__hstc", "__hsfp", "hsctatracking",
         "mkt_tok", "srsltid", "si_source", "ref_src", "ref_url", "_ga", "_gl", "s_cid", "spm", "scm",
         "vero_conv", "vero_id", "wickedid", "oly_anon_id", "oly_enc_id", "rb_clickid", "ncid", "sr_share",
-        "cvid", "oicd", "epik", "trk", "trkCampaign", "sc_campaign", "sc_channel", "sc_content", "sc_medium",
+        "cvid", "oicd", "epik", "trk", "trkcampaign", "gbraid_source", "gad_source", "gad_campaignid", "gad_adgroupid",
+        "irclickid", "zanpid", "li_fat_id", "s_cid_source", "rdt_cid", "mibextid", "wbraid_source", "sc_campaign", "sc_channel", "sc_content", "sc_medium",
         "sc_outcome", "sc_geo", "sc_country", "pk_campaign", "pk_kwd", "pk_source", "pk_medium",
     ]
     /// Name prefixes used only for tracking.
@@ -29,7 +30,8 @@ public enum LinkCleaner {
     public static func clean(_ url: URL) -> URL {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems, !items.isEmpty else { return url }
+              let items = components.queryItems, !items.isEmpty,
+              !items.contains(where: { ["x-amz-signature", "x-goog-signature", "signature", "sig", "oauth_signature"].contains($0.name.lowercased()) }) else { return url }
         let kept = items.filter { !isTracking($0.name) }
         guard kept.count != items.count else { return url }
         components.queryItems = kept.isEmpty ? nil : kept

@@ -42,6 +42,7 @@ struct SpotBrowser: View {
     @State private var draftTab: (id: UUID, previous: UUID?, section: TabSection)?
     /// Which way the last swipe between Spaces on the start page went.
     @State private var spaceSwipe: Edge = .trailing
+    @State private var showProtection = false
     @State private var compact = false
     @State private var revealed = false
     @State private var query = ""
@@ -160,6 +161,12 @@ struct SpotBrowser: View {
                     .onChange(of: proxy.safeAreaInsets) { _, new in insets = new }
             }
             .ignoresSafeArea(.keyboard)
+        }
+        .sheet(isPresented: $showProtection) {
+            ProtectionDashboard()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
         }
         .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: mode)
@@ -1295,6 +1302,20 @@ struct SpotBrowser: View {
             // page's progress around a stop mark while it loads.
             if let webTab = model.selectedWebTab {
                 let on = mode == .page && !isCompact
+                if on {
+                    Button { showProtection = true } label: {
+                        Image(systemName: model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false
+                            ? "shield.lefthalf.filled" : "shield.slash")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(barInk)
+                            .frame(width: 42, height: 42)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Site protection")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 2)
+                }
                 PillReloadButton(webTab: webTab, ink: barInk) { model.reloadOrStop() }
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 4)
@@ -1343,7 +1364,7 @@ struct SpotBrowser: View {
         .animation(.easeOut(duration: visible ? 0.3 : 0.1), value: visible)
         .allowsHitTesting(visible)
         .animation(Spot.pillMotion, value: rect)
-        .accessibilityElement(children: searching ? .contain : .ignore)
+        .accessibilityElement(children: searching || mode == .page ? .contain : .ignore)
         .accessibilityLabel(mode == .home ? "Search or enter website" : "Address, \(address)")
         .accessibilityAddTraits(searching ? [] : .isButton)
     }
@@ -1379,6 +1400,11 @@ struct SpotBrowser: View {
 
     private var singlePillTap: some Gesture {
         SpatialTapGesture(coordinateSpace: .named("spot")).onEnded { tap in
+            if mode == .page, !isCompact, tap.location.x >= pillRect.minX,
+               tap.location.x <= pillRect.minX + 44 {
+                showProtection = true
+                return
+            }
             // A tap on a bar button belongs to the button, even if the pill
             // (drawn above the buttons) was still sliding back over it.
             if mode == .page, !isCompact,

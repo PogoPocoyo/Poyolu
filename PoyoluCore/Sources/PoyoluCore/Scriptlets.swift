@@ -4,6 +4,14 @@ import Foundation
 /// aliases filter lists use for them.
 public enum ScriptletLibrary {
     public static let aliases: [String: String] = [
+        "poyolu-video": "poyolu-video",
+        "prevent-settimeout": "no-setTimeout-if", "prevent-setinterval": "no-setInterval-if",
+        "prevent-window-open": "no-window-open-if",
+        "prevent-requestanimationframe": "no-requestAnimationFrame-if",
+        "no-requestanimationframe-if": "no-requestAnimationFrame-if", "noraif": "no-requestAnimationFrame-if",
+        "prevent-eval-if": "prevent-eval-if", "noeval-if": "prevent-eval-if",
+        "fuckadblock-3.2.0": "adblock-defuser", "fab-3.2.0": "adblock-defuser",
+        "fuckadblock": "adblock-defuser", "no-fab": "adblock-defuser",
         "set-constant": "set-constant", "set": "set-constant",
         "abort-on-property-read": "abort-on-property-read", "aopr": "abort-on-property-read",
         "abort-on-property-write": "abort-on-property-write", "aopw": "abort-on-property-write",

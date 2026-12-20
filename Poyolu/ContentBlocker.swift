@@ -22,6 +22,7 @@ final class ContentBlocker {
         var scriptlets = 0
         var unsupported = 0
         var lastError: String?
+        var patched: Bool?
         var etag: String?
         var lastModified: String?
     }
@@ -47,22 +48,55 @@ final class ContentBlocker {
     @ObservationIgnored private var installedFingerprint: String?
     @ObservationIgnored private var matcherTask: Task<Void, Never>?
     @ObservationIgnored private var pendingUpdateIDs: [String]?
+    @ObservationIgnored private var files: [String: UUID] = [:]
+    @ObservationIgnored private var popupMatcher: FilterMatcher?
+    @ObservationIgnored private var hidingExceptions: FilterMatcher?
+    private(set) var subscriptions: [FilterSubscription] = []
+    var catalog: [FilterListInfo] { FilterListCatalog.all + subscriptions.map(\.info) }
+
+    func addSubscription(_ input: String) -> String? {
+        guard let subscription = FilterSubscription(input), subscriptions.count < 12,
+              !catalog.contains(where: { $0.url == subscription.url }) else { return nil }
+        subscriptions.append(subscription)
+        saveSubscriptions()
+        return subscription.id
+    }
+
+    func removeSubscription(_ id: String) {
+        guard subscriptions.contains(where: { $0.id == id }) else { return }
+        subscriptions.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: listURL(id))
+        statuses[id] = nil
+        saveSubscriptions()
+        saveStatuses()
+    }
+
+    private var subscriptionsURL: URL { folder.appendingPathComponent("subscriptions.json") }
+    private func saveSubscriptions() {
+        try? JSONEncoder().encode(subscriptions).write(to: subscriptionsURL, options: .atomic)
+    }
 
     /// Bump when the parser or compiler changes what they produce.
-    static let compilerVersion = "4"
+    static let compilerVersion = "6"
     @ObservationIgnored private var compileGeneration = 0
 
     private struct ScriptletCache: Codable, Sendable {
         var filters: [ScriptletFilter]
         var pageExceptions: [NetworkFilter]
+        var popupRules: [NetworkFilter]
+        var hiding: [NetworkFilter]
     }
 
     private struct PageRules: Sendable {
         let index: ScriptletIndex
         let exceptions: FilterMatcher?
+        let popup: FilterMatcher?
+        let hiding: FilterMatcher?
 
         init(_ cache: ScriptletCache) {
             index = ScriptletIndex(cache.filters)
+            popup = FilterMatcher(filters: cache.popupRules)
+            hiding = cache.hiding.isEmpty ? nil : FilterMatcher(filters: cache.hiding)
             exceptions = cache.pageExceptions.isEmpty ? nil : FilterMatcher(filters: cache.pageExceptions)
         }
     }
@@ -72,11 +106,20 @@ final class ContentBlocker {
         var identifiers: [String]
         var ruleCount: Int
         var failures: Int
+        var files: [String: UUID]?
     }
 
     init(folder: URL) {
         self.folder = folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? Data(contentsOf: subscriptionsURL),
+           let saved = try? JSONDecoder().decode([FilterSubscription].self, from: data) {
+            subscriptions = Array(saved.filter { FilterSubscription($0.url.absoluteString) != nil }.prefix(12))
+        }
+        if let data = try? Data(contentsOf: manifestURL),
+           let saved = try? JSONDecoder().decode(CompiledManifest.self, from: data) {
+            files = saved.files ?? [:]
+        }
         if let data = try? Data(contentsOf: statusURL),
            let saved = try? JSONDecoder().decode([String: ListStatus].self, from: data) {
             statuses = saved
@@ -88,89 +131,97 @@ final class ContentBlocker {
     private func scriptletCache(for manifest: CompiledManifest) -> URL {
         folder.appendingPathComponent("\(manifest.identifiers.first ?? "empty")-scriptlets.json")
     }
-    private func listURL(_ id: String) -> URL { folder.appendingPathComponent("\(id).txt") }
+    private func listURL(_ id: String, changes: [String: UUID] = [:]) -> URL {
+        if let key = changes[id] ?? files[id] { return candidate(key) }
+        // Old settings and imported backups may contain unrecognized IDs.
+        guard FilterListCatalog.info(id) != nil else { return folder.appendingPathComponent("missing") }
+        return folder.appendingPathComponent("\(id).txt")
+    }
 
-    var lastUpdated: Date? {
-        statuses.values.compactMap(\.lastUpdated).min()
+    private func candidate(_ key: UUID) -> URL {
+        folder.appendingPathComponent("list-\(key.uuidString).txt")
+    }
+
+    func lastUpdated(enabled ids: [String]) -> Date? {
+        ids.compactMap { statuses[$0]?.lastUpdated }.min()
     }
 
     func needsUpdate(enabled ids: [String]) -> Bool {
-        let dates = ids.map { statuses[$0]?.lastUpdated }
-        guard !dates.contains(where: { $0 == nil }) else { return true }
-        return dates.compactMap { $0 }.contains { Date().timeIntervalSince($0) > 4 * 24 * 3600 }
+        ids.contains { due($0) }
     }
 
-    // MARK: - Updating
+    private func due(_ id: String) -> Bool {
+        guard let date = statuses[id]?.lastUpdated,
+              FileManager.default.fileExists(atPath: listURL(id).path) else { return true }
+        return Date().timeIntervalSince(date) > (id == "ubo-quick" ? 24 : 96) * 3600
+    }
 
-    /// Downloads the enabled lists from their publishers, then recompiles.
-    func update(enabled ids: [String], blockingOn: Bool) async {
+    /// Stage each change separately. The manifest is the single commit point
+    /// for both source files and compiled WebKit identifiers.
+    func update(enabled ids: [String], blockingOn: Bool, force: Bool = true) async {
         guard blockingOn else {
             await compile(enabled: ids, blockingOn: false)
             return
         }
         guard !isUpdating else {
             pendingUpdateIDs = ids
-            await compile(enabled: ids, blockingOn: true)
+            compileGeneration += 1
+            compileTask?.cancel()
             return
         }
         let generation = compileGeneration
         isUpdating = true
-        let session = URLSession(configuration: .ephemeral)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 60
+        let session = URLSession(configuration: config)
         defer { session.finishTasksAndInvalidate() }
-        var changed = false
+        var changes: [String: UUID] = [:]
+        var updates: [String: FilterDownload.Result] = [:]
         for id in ids {
-            guard let info = FilterListCatalog.info(id) else { continue }
-            var status = statuses[id] ?? ListStatus()
+            guard generation == compileGeneration, !Task.isCancelled else { break }
+            guard force || due(id), let info = catalog.first(where: { $0.id == id }) else { continue }
+            let key = UUID()
+            let target = candidate(key)
+            let request = FilterDownload(url: info.url, current: listURL(id), etag: statuses[id]?.etag,
+                                         modified: statuses[id]?.lastModified, custom: id.hasPrefix("custom-"))
             do {
-                var request = URLRequest(url: info.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-                request.setValue("text/plain", forHTTPHeaderField: "Accept")
-                let destination = listURL(id)
-                let hasLocalCopy = FileManager.default.fileExists(atPath: destination.path)
-                if hasLocalCopy {
-                    request.setValue(status.etag, forHTTPHeaderField: "If-None-Match")
-                    request.setValue(status.lastModified, forHTTPHeaderField: "If-Modified-Since")
-                }
-                let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else {
-                    throw URLError(.badServerResponse)
-                }
-                if http.statusCode == 200 {
-                    let written = try await Task.detached(priority: .utility) {
-                        guard (101...16_000_000).contains(data.count),
-                              let body = String(data: data, encoding: .utf8),
-                              !body.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else {
-                            throw URLError(.badServerResponse)
-                        }
-                        // Publishers without validators may send the same bytes.
-                        // Preserve the mtime in that case for the compiled cache.
-                        if let old = try? Data(contentsOf: destination, options: .mappedIfSafe), old == data {
-                            return false
-                        }
-                        try data.write(to: destination, options: .atomic)
-                        return true
-                    }.value
-                    changed = changed || written
-                    status.etag = http.value(forHTTPHeaderField: "ETag")
-                    status.lastModified = http.value(forHTTPHeaderField: "Last-Modified")
-                } else if http.statusCode != 304 || !hasLocalCopy ||
-                            (status.etag == nil && status.lastModified == nil) {
-                    throw URLError(.badServerResponse)
-                }
-                status.lastUpdated = Date()
-                status.lastError = nil
+                let result = try await Task.detached(priority: .utility) {
+                    try await request.fetch(session: session, destination: target)
+                }.value
+                if result.changed { changes[id] = key }
+                updates[id] = result
             } catch {
-                status.lastError = "Couldn't download: \(error.localizedDescription)"
+                if generation == compileGeneration {
+                    statuses[id, default: ListStatus()].lastError = "Couldn't download: \(error.localizedDescription)"
+                }
             }
-            statuses[id] = status
         }
-        saveStatuses()
+        if generation == compileGeneration, !Task.isCancelled {
+            if !changes.isEmpty || installedFingerprint != fingerprint(enabled: ids) || lastCompileError != nil {
+                await compile(enabled: ids, blockingOn: true, changes: changes)
+            }
+            for (id, update) in updates where catalog.contains(where: { $0.id == id }) {
+                if let key = changes[id], files[id] != key { continue }
+                var status = statuses[id] ?? ListStatus()
+                status.lastUpdated = Date()
+                status.etag = update.etag
+                status.lastModified = update.modified
+                status.patched = update.patched
+                status.lastError = nil
+                statuses[id] = status
+            }
+            saveStatuses()
+        }
+        for (id, key) in changes where files[id] != key {
+            try? FileManager.default.removeItem(at: candidate(key))
+        }
         isUpdating = false
         if let pending = pendingUpdateIDs {
             pendingUpdateIDs = nil
-            await update(enabled: pending, blockingOn: true)
-        } else if generation == compileGeneration,
-                  changed || installedFingerprint != fingerprint(enabled: ids) || lastCompileError != nil {
-            await compile(enabled: ids, blockingOn: true)
+            await update(enabled: pending, blockingOn: true, force: false)
         }
     }
 
@@ -178,13 +229,13 @@ final class ContentBlocker {
 
     /// What the compiled lists were built from: the compiler, the enabled
     /// lists and each downloaded file's size and date.
-    private func fingerprint(enabled ids: [String]) -> String {
+    private func fingerprint(enabled ids: [String], changes: [String: UUID] = [:]) -> String {
         var parts = ["v\(Self.compilerVersion)"]
         for id in ids {
-            let attributes = try? FileManager.default.attributesOfItem(atPath: listURL(id).path)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: listURL(id, changes: changes).path)
             let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1
             let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-            parts.append("\(id):\(size):\(Int(date))")
+            parts.append("\((changes[id] ?? files[id])?.uuidString ?? id):\(size):\(Int(date))")
         }
         return parts.joined(separator: "|")
     }
@@ -220,6 +271,8 @@ final class ContentBlocker {
         installedFingerprint = manifest.fingerprint
         compiledIdentifiers = manifest.identifiers
         ruleLists = lists
+        popupMatcher = rules.popup
+        hidingExceptions = rules.hiding
         scriptletIndex = rules.index
         scriptletPageExceptions = rules.exceptions
         compiledRuleCount = manifest.ruleCount
@@ -243,6 +296,7 @@ final class ContentBlocker {
                     combined.append(FilterParser.parse(text))
                 }
                 if !found, !sources.isEmpty { combined = FilterParser.parse(FilterListCatalog.starterRules) }
+                if ids.contains("ubo-quick") { combined.append(FilterParser.parse(ProtectionRules.supplemental)) }
                 return FilterMatcher(filters: combined.effectiveNetwork)
             }.value
             guard let self, !Task.isCancelled else { return }
@@ -256,7 +310,7 @@ final class ContentBlocker {
 
     /// Parses the downloaded lists (or the starter rules) and compiles them
     /// into WebKit rule lists. Safe to call often; only the latest call wins.
-    func compile(enabled ids: [String], blockingOn: Bool) async {
+    func compile(enabled ids: [String], blockingOn: Bool, changes: [String: UUID] = [:]) async {
         compileGeneration += 1
         let generation = compileGeneration
         compileTask?.cancel()
@@ -266,6 +320,8 @@ final class ContentBlocker {
             pendingUpdateIDs = nil
             installedFingerprint = nil
             ruleLists = []
+            popupMatcher = nil
+            hidingExceptions = nil
             scriptletIndex = ScriptletIndex([])
             scriptletPageExceptions = nil
             matcher = nil
@@ -274,8 +330,8 @@ final class ContentBlocker {
             onRuleListsChanged?([])
             return
         }
-        let sources: [(String, URL?)] = ids.map { ($0, listURL($0)) }
-        let fingerprint = fingerprint(enabled: ids)
+        let sources: [(String, URL?)] = ids.map { ($0, listURL($0, changes: changes)) }
+        let fingerprint = fingerprint(enabled: ids, changes: changes)
         let task = Task { [weak self] in
             guard let self else { return }
             self.isCompiling = true
@@ -293,24 +349,42 @@ final class ContentBlocker {
                 if perList.isEmpty, !sources.isEmpty {
                     combined = FilterParser.parse(FilterListCatalog.starterRules)
                 }
+                if ids.contains("ubo-quick") { combined.append(FilterParser.parse(ProtectionRules.supplemental)) }
                 return (perList, combined)
             }.value
             if Task.isCancelled { return }
 
+            for id in changes.keys {
+                guard let list = parsed.0[id], !list.network.isEmpty || !list.cosmetic.isEmpty ||
+                    !list.scriptlets.isEmpty else {
+                    self.lastCompileError = "Empty or unsupported list. Previous filters kept."
+                    self.statuses[id, default: ListStatus()].lastError = "No supported rules. Previous version kept."
+                    return
+                }
+            }
+            var nextStatuses = self.statuses
             for (id, list) in parsed.0 {
                 var status = self.statuses[id] ?? ListStatus()
                 status.networkRules = list.network.count
                 status.cosmeticRules = list.cosmetic.count
                 status.scriptlets = list.scriptlets.count
                 status.unsupported = list.unsupported
-                self.statuses[id] = status
+                nextStatuses[id] = status
             }
-            self.saveStatuses()
 
             let combined = parsed.1
             let (output, scriptletCache, pageRules, network) = await Task.detached(priority: .utility) {
                 let network = combined.effectiveNetwork
-                let cache = ScriptletCache(filters: combined.scriptlets, pageExceptions: network.filter(\.isPageAllowlist))
+                let exceptions = network.filter(\.isPageAllowlist)
+                let hiding = network.filter { $0.pageException == .elementHiding || $0.pageException == .specificHiding }
+                    .map { filter -> NetworkFilter in
+                        var rule = filter
+                        rule.pageException = .document
+                        return rule
+                    }
+                let cache = ScriptletCache(filters: combined.scriptlets, pageExceptions: exceptions,
+                    popupRules: network.filter { $0.resourceTypes.contains(.popup) || $0.isException },
+                    hiding: hiding)
                 return (ContentRuleCompiler.compile(combined), cache, PageRules(cache), network)
             }.value
             if Task.isCancelled { return }
@@ -320,6 +394,20 @@ final class ContentBlocker {
             let savedIDs = (try? Data(contentsOf: self.manifestURL))
                 .flatMap { try? JSONDecoder().decode(CompiledManifest.self, from: $0) }?.identifiers ?? []
             let previousIdentifiers = Array(Set(self.compiledIdentifiers + savedIDs))
+            let nextFiles = self.files.merging(changes) { _, new in new }
+            let manifest = CompiledManifest(fingerprint: fingerprint, identifiers: identifiers,
+                ruleCount: max(0, output.ruleCount - skipped), failures: skipped, files: nextFiles)
+            guard self.saveManifest(manifest, scriptlets: scriptletCache) else {
+                self.removeCompiled(identifiers)
+                self.lastCompileError = "Couldn't save filters. Previous filters kept."
+                return
+            }
+            for id in changes.keys { try? FileManager.default.removeItem(at: self.listURL(id)) }
+            self.files = nextFiles
+            self.statuses = nextStatuses
+            self.saveStatuses()
+            self.popupMatcher = pageRules.popup
+            self.hidingExceptions = pageRules.hiding
             self.installedFingerprint = fingerprint
             self.compiledIdentifiers = identifiers
             self.ruleLists = lists
@@ -329,11 +417,7 @@ final class ContentBlocker {
             self.scriptletPageExceptions = pageRules.exceptions
             self.matcher = nil
             self.onRuleListsChanged?(lists)
-            if self.saveManifest(CompiledManifest(fingerprint: fingerprint, identifiers: identifiers,
-                                                 ruleCount: self.compiledRuleCount, failures: skipped),
-                                 scriptlets: scriptletCache) {
-                self.removeCompiled(previousIdentifiers)
-            }
+            self.removeCompiled(previousIdentifiers)
             let matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: network) }.value
             if Task.isCancelled { return }
             self.matcher = matcher
@@ -427,10 +511,16 @@ final class ContentBlocker {
 
     // MARK: - Lookups
 
+    func blocksPopup(_ destination: URL, from page: URL) -> Bool {
+        popupMatcher?.shouldBlock(destination, pageURL: page, type: .popup) == true
+    }
+
     func scriptletSource(for url: URL?) -> String? {
         guard let url, let host = url.host, !scriptletIndex.isEmpty,
               scriptletPageExceptions?.allowsPage(url) != true else { return nil }
-        return PageScripts.scriptletBundle(scriptletIndex.invocations(for: host), pageURL: url)
+        var actions = scriptletIndex.invocations(for: host)
+        if hidingExceptions?.allowsPage(url) == true { actions.removeAll { $0.name == "poyolu-text" } }
+        return PageScripts.scriptletBundle(actions, pageURL: url)
     }
 
     private func saveStatuses() {

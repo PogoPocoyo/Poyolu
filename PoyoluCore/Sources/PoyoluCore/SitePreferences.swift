@@ -25,6 +25,8 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     }
     public var zoom: Double?
     public var blockingEnabled: Bool?
+    public var pageFilteringDisabled: Bool?
+    public var bannerDismissalDisabled: Bool?
     /// False turns JavaScript off for the site.
     public var javaScript: Bool?
     /// The user's own CSS for the site, added to every page of it.
@@ -46,7 +48,7 @@ public struct SitePreferences: Codable, Equatable, Sendable {
 
     public var isEmpty: Bool {
         darkMode == nil && desktopSite == nil && forceDesktopLayout == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
-            && customCSS == nil && hiddenSelectors == nil
+            && pageFilteringDisabled == nil && bannerDismissalDisabled == nil && customCSS == nil && hiddenSelectors == nil
     }
 }
 

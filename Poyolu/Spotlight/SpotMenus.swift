@@ -271,7 +271,7 @@ struct SpotPageMenu: View {
     // MARK: This site
 
     private var siteGroup: some View {
-        let blocking = model.settings.contentBlocking && model.sitePreferences.blockingEnabled(for: url)
+        let blocking = model.settings.contentBlocking && model.selectedProtection.blockingEnabled != false
         let bar = model.selectedSiteBar
         let blocked = webTab?.blockedCount ?? 0
         let tint = bar.tint ?? model.toolbar.matchesSiteColor
@@ -285,7 +285,7 @@ struct SpotPageMenu: View {
                     rowIcon(blocking ? "shield.lefthalf.filled" : "globe")
                     Text(site.isEmpty ? "This Site" : site).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     if blocking && blocked > 0 {
-                        Text("\(blocked) blocked").font(.system(size: 13)).foregroundStyle(ink.opacity(0.5))
+                        Text("≈\(blocked) blocked").font(.system(size: 13)).foregroundStyle(ink.opacity(0.5))
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.down")
