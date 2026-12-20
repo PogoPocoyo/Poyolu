@@ -263,8 +263,13 @@ final class WebTab: NSObject, Identifiable {
     /// One pending snapshot at a time: a burst of scroll ends asks for one.
     private func scheduleSnapshot(after delay: Double) {
         snapshotTask?.cancel()
+        // A short scroll can end inside the throttle window. Keep the last
+        // request so the safe-area colours still catch up once it expires.
+        let remaining = snapshotNavigationRevision == readerNavigationRevision
+            ? lastSnapshot + 1.21 - CACurrentMediaTime() : 0
+        let wait = max(delay, remaining)
         snapshotTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.captureSnapshot()
         }
@@ -1176,6 +1181,14 @@ extension WebTab: UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scheduleSnapshot(after: 0.2)
+    }
+
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        scheduleSnapshot(after: 0.2)
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
         scheduleSnapshot(after: 0.2)
     }
 

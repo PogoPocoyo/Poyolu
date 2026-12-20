@@ -903,19 +903,17 @@ struct SpotBrowser: View {
         let fallback = tab.siteColor ?? (tab.mode == .private ? .black : .white)
         return ZStack {
             Color(uiColor: fallback)
+            // Retain legible system indicators while a page loads, and
+            // use the solid treatment when Reduce Transparency is enabled.
+            Color.black.opacity(fallback.prefersDarkInk ? 0.54 : 0.14)
             if !reduceTransparency, let shot = tab.viewportSnapshot,
                insets.top + insets.bottom + insets.leading + insets.trailing > 0 {
-                Image(uiImage: shot)
-                    .resizable()
-                    .interpolation(.low)
-                    .frame(width: W, height: H)
-                    .blur(radius: 22, opaque: true)
-                    .saturation(isPrivate ? 0 : 1)
-                    .overlay(Color(uiColor: fallback).opacity(0.18))
-                    .clipped()
+                ProgressivePageEdges(snapshot: shot, size: size, insets: insets,
+                                     monochrome: tab.mode == .private)
+                    .id(tab.readerNavigationRevision)
+                    .id(tab.id)
+                    .transition(.identity)
             }
-            // The browser uses light system indicators in both modes.
-            Color.black.opacity(fallback.prefersDarkInk ? 0.54 : 0.14)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
