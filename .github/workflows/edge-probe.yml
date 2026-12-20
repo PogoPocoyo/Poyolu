@@ -1,0 +1,41 @@
+name: Check progressive edges in the iOS Simulator
+on:
+  push:
+    branches: [bench/progressive-page-edges]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the production edge view on a striped WebKit page
+        run: |
+          set -euo pipefail
+          id=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for key,devices in sorted(json.load(sys.stdin)["devices"].items(),reverse=True) if ".iOS-" in key for d in devices if d["name"].startswith("iPhone 17 Pro")))')
+          xcrun simctl boot "$id"
+          trap 'xcrun simctl shutdown "$id" || true' EXIT
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          mkdir EdgeProbe.app
+          sed '/^import PoyoluCore$/d' Poyolu/Design/ProgressivePageEdges.swift > "$RUNNER_TEMP/Edges.swift"
+          xcrun --sdk iphonesimulator swiftc -parse-as-library -O -sdk "$sdk" -target "$(uname -m)-apple-ios18.0-simulator" \
+            PoyoluCore/Sources/PoyoluCore/ProgressivePageBlur.swift "$RUNNER_TEMP/Edges.swift" Benchmarks/EdgeProbe.swift -o EdgeProbe.app/EdgeProbe
+          python3 - <<'PY'
+          import plistlib
+          with open('EdgeProbe.app/Info.plist','wb') as f:
+              plistlib.dump(dict(CFBundleIdentifier='com.pogopocoyo.EdgeProbe',CFBundleExecutable='EdgeProbe',CFBundleName='EdgeProbe',CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundlePackageType='APPL',LSRequiresIPhoneOS=True,UILaunchScreen={},MinimumOSVersion='18.0',UIDeviceFamily=[1]),f)
+          PY
+          codesign -s - --force EdgeProbe.app
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" EdgeProbe.app
+          xcrun simctl launch "$id" com.pogopocoyo.EdgeProbe
+          sleep 14
+          xcrun simctl io "$id" screenshot edges.png
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: edges.png
+          retention-days: 2
