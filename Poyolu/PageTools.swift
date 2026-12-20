@@ -146,10 +146,27 @@ enum PageTools {
       var observer = new MutationObserver(function(records) {
         if (roots.has(document)) { return; }
         for (var record of records) {
+          // A queued container will see its children when the timer fires.
+          if (roots.has(record.target)) { continue; }
           for (var node of record.addedNodes) {
             var root = node.nodeType === 1 ? node : node.parentElement;
-            if (!root) { continue; }
-            if (roots.size >= 128) { roots.clear(); roots.add(document); break; }
+            if (!root || roots.has(root)) { continue; }
+            if (roots.size >= 128) {
+              // Infinite scroll often adds hundreds of siblings. Collapse
+              // those entries into one subtree, preserving other dialogs.
+              var parent = root.parentElement;
+              if (parent) {
+                for (var queued of roots) {
+                  if (queued.parentElement === parent) { roots.delete(queued); }
+                }
+              }
+              if (!parent || roots.size >= 128) {
+                roots.clear(); roots.add(document); break;
+              }
+              roots.add(parent);
+              if (parent === record.target) { break; }
+              continue;
+            }
             roots.add(root);
           }
           if (roots.has(document)) { break; }

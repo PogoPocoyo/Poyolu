@@ -45,14 +45,30 @@ const fixture = `<!doctype html><html><body>
     let documentScans = 0;
     document.querySelectorAll = selector => { documentScans++; return docQuery(selector); };
     const feed = document.getElementById('feed');
-    feed.append(document.createElement('span'));
+    // Exercise both a burst of individual appends and a single fragment.
+    // A consent dialog also arrives in this window, outside the feed.
+    let feedScans = 0;
+    const feedQuery = feed.querySelectorAll.bind(feed);
+    feed.querySelectorAll = selector => { feedScans++; return feedQuery(selector); };
+    for (let i = 0; i < 512; i++) feed.append(document.createElement('span'));
+    await delay(300);
+    check(feedScans === 1 && documentScans === 0, 'individual appends stay scoped to the feed');
     const box = document.createElement('div');
     box.setAttribute('role','dialog');
     box.innerHTML = 'Cookie consent <button>Accept all</button>';
     document.body.append(box);
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < 512; i++) fragment.append(document.createElement('span'));
+    const banner = document.createElement('div');
+    banner.id = 'onetrust-banner-sdk';
+    banner.textContent = 'Cookie notice';
+    fragment.append(banner);
+    feed.append(fragment);
     let accepted = 0, rejected = 0;
     box.firstElementChild.onclick = () => accepted++;
     await delay(300);
+    check(feedScans === 2 && documentScans === 0, 'fragment stays scoped to the feed');
+    check(banner.style.display === 'none', 'banner at end of fragment handled');
     const reject = document.createElement('button');
     reject.textContent = 'Reject all';
     reject.onclick = () => rejected++;
@@ -86,7 +102,7 @@ try {
     if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.match(/<div id="result">([^<]+)</)?.[1], 'PASS');
-    console.log('PASS: interaction, idle work, consent, mutation scope, resource de-duplication and 3000 URL limit');
+    console.log('PASS: interaction, idle work, consent, two 512-item feed updates without rescanning the document, resource de-duplication and 3000 URL limit');
 } finally {
     fs.rmSync(dir, {recursive:true, force:true, maxRetries:10, retryDelay:100});
 }
