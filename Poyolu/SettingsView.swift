@@ -164,6 +164,8 @@ struct AboutSettingsView: View {
 
     // Update this list when cutting a new user-facing build.
     private let changes = [
+        "Choose Select Tabs in the tab overview menu to group pages into collapsible Tab Islands, move them together or close them in one action.",
+        "Undo a bulk close from the overview or its menu. Pinned tabs stay open. Private tabs cannot be recovered.",
         "Open full-screen Settings over frosted glass, or choose a flat gray background. Find controls with animated search and turn off Settings motion any time.",
         "Translate longer pages and open articles in Reader more reliably.",
         "Force a wider desktop layout on sites that still look mobile.",

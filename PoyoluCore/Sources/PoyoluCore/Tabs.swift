@@ -208,3 +208,57 @@ public struct TabStore: Equatable, Sendable {
         }
     }
 }
+
+extension TabStore {
+    /// Close a whole batch in one mutation. No intermediate tab needs to load.
+    public mutating func closeBatch(_ batch: TabCloseBatch, assignment: [UUID: UUID]) {
+        let ids = batch.ids
+        tabs.removeAll { !$0.isPrivate && $0.profileID == batch.profileID &&
+            assignment[$0.id] == batch.spaceID && ids.contains($0.id) }
+        if let lastNormalSelectedID, ids.contains(lastNormalSelectedID) { self.lastNormalSelectedID = nil }
+        guard let selectedID, ids.contains(selectedID) else { return }
+        if let next = tabs.last(where: { !$0.isPrivate && $0.profileID == batch.profileID &&
+                                         assignment[$0.id] == batch.spaceID }) {
+            select(next.id)
+        } else {
+            open(mode: .normal, id: batch.placeholder ?? UUID(), profileID: batch.profileID)
+        }
+    }
+
+    /// Merge instead of rolling back the entire store. New tabs and subsequent
+    /// navigations survive Undo, including a previously empty fallback tab.
+    @discardableResult
+    public mutating func undoBatch(_ batch: TabCloseBatch, profileID: UUID?,
+                                   assignment: [UUID: UUID]) -> Bool {
+        guard batch.profileID == profileID, selected?.isPrivate != true,
+              batch.ids.isDisjoint(with: tabs.map(\.id)) else { return false }
+        let kept = tabs.filter { tab in
+            !(tab.id == batch.placeholder && tab.url == nil && !tab.isPrivate &&
+                tab.profileID == profileID && assignment[tab.id] == batch.spaceID)
+        }
+        var merged = [TabRecord]()
+        merged.reserveCapacity(kept.count + batch.pages.count)
+        var cursor = 0
+        for (position, page) in zip(batch.positions, batch.pages) {
+            while merged.count < position && cursor < kept.count {
+                merged.append(kept[cursor])
+                cursor += 1
+            }
+            merged.append(page)
+        }
+        merged.append(contentsOf: kept[cursor...])
+        tabs = merged
+        if let id = batch.selected { select(id) }
+        return true
+    }
+
+    /// Private selection has no recovery buffer.
+    public mutating func closePrivateSelection(_ ids: Set<UUID>) {
+        let selectedWasClosed = selected.map { $0.isPrivate && ids.contains($0.id) } ?? false
+        tabs.removeAll { $0.isPrivate && ids.contains($0.id) }
+        if selectedWasClosed {
+            if let last = tabs.last(where: { $0.isPrivate }) { select(last.id) }
+            else { open(mode: .private) }
+        }
+    }
+}

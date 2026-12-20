@@ -31,6 +31,14 @@ struct SpotOverview: View, Equatable {
     @AppStorage(TabOverviewSize.key) private var overviewSize: TabOverviewSize = .standard
     @AppStorage(TabOverviewArrangement.sortKey) private var sort: OpenTabSort = .manual
     @AppStorage(TabOverviewArrangement.groupKey) private var groupByHost = false
+    @AppStorage(TabOverviewArrangement.islandsKey) private var showIslands = true
+    @State private var selecting = false
+    @State private var picked = Set<UUID>()
+    @State private var namingIsland = false
+    @State private var editingIsland: UUID?
+    @State private var islandName = ""
+    @State private var pendingClose = Set<UUID>()
+    @State private var undoNotice: UUID?
     private var columnCount: Int { layout == .list ? 1 : overviewSize.gridColumns }
     private var canReorder: Bool {
         sort == .manual && !groupByHost && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -136,7 +144,7 @@ struct SpotOverview: View, Equatable {
     }
 
     private var showsPinned: Bool {
-        !isPrivate && query.isEmpty && !model.pinnedTabs.isEmpty
+        !selecting && !isPrivate && query.isEmpty && !model.pinnedTabs.isEmpty
     }
 
     private var searchShown: Bool { gearShown || searching || !query.isEmpty }
@@ -152,8 +160,10 @@ struct SpotOverview: View, Equatable {
                 .onTapGesture { if groupsMenu { withAnimation(Spot.motion) { groupsMenu = false } } }
             grid
             liftedCard
-            searchField
-            gear
+            if !selecting {
+                searchField
+                gear
+            }
             if groupsMenu { groupsPanel }
             if let id = menuTab, let tab = model.tabs.tab(id), let frame = cardFrames[id] {
                 Color.black.opacity(0.001)
@@ -161,7 +171,14 @@ struct SpotOverview: View, Equatable {
                     .onTapGesture { withAnimation(Spot.motion) { menuTab = nil } }
                 cardMenuPanel(tab, card: frame)
             }
-            bottomBar
+            if selecting {
+                selectionBar
+            } else {
+                bottomBar
+                if undoNotice != nil && undoCount > 0 && !groupsMenu && menuTab == nil {
+                    undoBar
+                }
+            }
         }
         .frame(width: W, height: H)
         .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -174,7 +191,25 @@ struct SpotOverview: View, Equatable {
             .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+        .alert(editingIsland == nil ? "New Island" : "Rename Island", isPresented: $namingIsland) {
+            TextField("Island name", text: $islandName).textInputAutocapitalization(.words)
+            Button("Save") { saveIsland() }
+                .disabled(islandName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) { editingIsland = nil }
+        }
+        .confirmationDialog("Close selected tabs?", isPresented: Binding(
+            get: { !pendingClose.isEmpty }, set: { if !$0 { pendingClose = [] } }
+        ), titleVisibility: .visible, presenting: pendingClose.isEmpty ? nil : pendingClose) { ids in
+            Button("Close \(ids.count) " + (ids.count == 1 ? "Tab" : "Tabs"), role: .destructive) {
+                closePicked(ids)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(isPrivate ? "Private tabs cannot be recovered." : "Undo restores pages and their order. Unsaved form edits may be lost.")
+        }
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
+            resetSelection()
+            undoNotice = nil
             if !showing { cancelLift() }
             if showing {
                 shown = model.overviewSection ?? currentSection
@@ -187,6 +222,8 @@ struct SpotOverview: View, Equatable {
         }
         .onChange(of: model.profiles.preferredID) { _, _ in
             cancelLift()
+            resetSelection()
+            undoNotice = nil
             shown = currentSection
             query = ""
             searching = false
@@ -199,9 +236,11 @@ struct SpotOverview: View, Equatable {
         .onChange(of: overviewSize) { _, _ in cancelLift() }
         .onChange(of: layout) { _, _ in cancelLift() }
         .onChange(of: canReorder) { _, _ in cancelLift() }
-        .onChange(of: model.isPrivateLocked) { _, locked in if locked && isPrivate { cancelLift() } }
+        .onChange(of: model.isPrivateLocked) { _, locked in if locked && isPrivate { cancelLift(); resetSelection() } }
         .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
         .onChange(of: shown, initial: true) { _, section in
+            resetSelection()
+            undoNotice = nil
             if cardLift?.section != section { cancelLift() }
             if case .space(let id) = section { shownGroupChanged(id) } else { shownGroupChanged(nil) }
         }
@@ -215,12 +254,271 @@ struct SpotOverview: View, Equatable {
         if id == hiddenCard { hiddenCardMoved() }
     }
 
+    // MARK: Islands and bulk actions
+
+    private var visibleIslands: [TabIsland] {
+        guard showIslands, query.trimmingCharacters(in: .whitespaces).isEmpty,
+              case .space(let id) = shown else { return [] }
+        return model.spaces.islands(in: id)
+    }
+
+    private var availableIDs: Set<UUID> {
+        switch shown {
+        case .space(let id): return model.selectableTabs(in: id)
+        case .privateTabs: return model.isPrivateLocked ? [] : Set(tabs.map(\.id))
+        }
+    }
+
+    private var undoCount: Int {
+        if case .space(let space) = shown { return model.undoCount(in: space) }
+        return 0
+    }
+
+    private func beginSelection(_ initial: Set<UUID> = []) {
+        cancelLift()
+        query = ""
+        searching = false
+        gearShown = false
+        menuTab = nil
+        groupsMenu = false
+        undoNotice = nil
+        picked = initial.intersection(availableIDs)
+        selecting = true
+    }
+
+    private func resetSelection() {
+        selecting = false
+        picked.removeAll()
+        namingIsland = false
+        editingIsland = nil
+        pendingClose = []
+    }
+
+    private func togglePicked(_ ids: Set<UUID>) {
+        if ids.isSubset(of: picked) { picked.subtract(ids) }
+        else { picked.formUnion(ids) }
+    }
+
+    private func requestName(_ island: TabIsland? = nil) {
+        editingIsland = island?.id
+        islandName = island?.name ?? ""
+        namingIsland = true
+    }
+
+    private func saveIsland() {
+        guard case .space(let space) = shown else { return }
+        if let editingIsland {
+            model.spaces.renameIsland(editingIsland, to: islandName)
+        } else {
+            model.groupTabs(picked, in: space, name: islandName)
+            showIslands = true
+        }
+        resetSelection()
+    }
+
+    private func movePicked(_ ids: Set<UUID>, to destination: UUID) {
+        guard case .space(let source) = shown else { return }
+        model.moveTabs(ids, from: source, to: destination)
+        resetSelection()
+    }
+
+    private func closePicked(_ ids: Set<UUID>) {
+        let valid = ids.intersection(availableIDs)
+        guard !valid.isEmpty else { resetSelection(); return }
+        resetSelection()
+        switch shown {
+        case .privateTabs: model.closePrivateSelection(valid)
+        case .space(let space):
+            model.closeTabs(valid, in: space)
+            undoNotice = UUID()
+        }
+    }
+
+    private func undoTabs() {
+        guard case .space(let space) = shown else { return }
+        undoNotice = nil
+        model.undoClose(in: space)
+    }
+
+    private var undoBar: some View {
+        HStack(spacing: 14) {
+            Text("\(undoCount) " + (undoCount == 1 ? "tab closed" : "tabs closed"))
+                .font(.subheadline.weight(.medium))
+            Spacer(minLength: 4)
+            Button(action: undoTabs) {
+                Label("Undo", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
+                    .frame(minHeight: 44)
+            }
+            Button { undoNotice = nil } label: {
+                Image(systemName: "xmark").frame(width: 36, height: 44)
+            }.accessibilityLabel("Dismiss")
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 18).padding(.trailing, 6)
+        .frame(width: max(1, min(386, W - 32)), height: 50)
+        .spotDarkGlass(Capsule())
+        .position(x: W / 2, y: rowY - 38)
+        .transition(.opacity)
+        .task(id: undoNotice) {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            withAnimation(.easeOut(duration: 0.2)) { undoNotice = nil }
+        }
+    }
+
+    @ViewBuilder private func moveMenu(_ ids: Set<UUID>) -> some View {
+        if case .space(let space) = shown, model.spaces.spaces.count > 1 {
+            Menu {
+                ForEach(model.spaces.spaces) { destination in
+                    if destination.id != space {
+                        Button(groupName(destination)) { movePicked(ids, to: destination.id) }
+                    }
+                }
+            } label: {
+                Label("Move to Group", systemImage: "folder")
+            }
+        }
+    }
+
+    private func islandHeader(_ island: TabIsland) -> some View {
+        let count = island.members.count
+        let chosen = selecting ? picked.intersection(island.members).count : 0
+        return HStack(spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                    model.spaces.toggleIsland(island.id)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .bold))
+                        .rotationEffect(.degrees(island.collapsed ? 0 : 90))
+                    Image(systemName: "square.stack.3d.up.fill").font(.subheadline)
+                    Text(island.name).font(.headline).lineLimit(1)
+                    Text(selecting ? "\(chosen)/\(count)" : "\(count)")
+                        .font(.caption.bold().monospacedDigit())
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.white.opacity(0.16), in: Capsule())
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 15).frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(island.name), \(count) tabs")
+            .accessibilityValue(island.collapsed ? "Collapsed" : "Expanded")
+            .accessibilityHint(island.collapsed ? "Expand island" : "Collapse island")
+            if selecting {
+                Button { togglePicked(island.members) } label: {
+                    Image(systemName: chosen == count ? "checkmark.circle.fill" :
+                            (chosen > 0 ? "minus.circle.fill" : "circle"))
+                        .font(.title3).frame(width: 46, height: 46)
+                }
+                .accessibilityLabel(chosen == count ? "Deselect island" : "Select island")
+            } else {
+                Menu {
+                    Button { beginSelection(island.members) } label: {
+                        Label("Select Island", systemImage: "checkmark.circle")
+                    }
+                    Button { requestName(island) } label: { Label("Rename", systemImage: "pencil") }
+                    moveMenu(island.members)
+                    Button { model.spaces.ungroup(island.members, in: island.spaceID) } label: {
+                        Label("Ungroup", systemImage: "rectangle.3.group")
+                    }
+                    Divider()
+                    Button(role: .destructive) { pendingClose = island.members } label: {
+                        Label("Close Island", systemImage: "xmark")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.headline).frame(width: 46, height: 46)
+                }
+                .accessibilityLabel("Actions for \(island.name)")
+            }
+        }
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .frame(width: max(1, W - 32))
+        .spotDarkGlass(RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { frame in
+            if island.collapsed, let id = model.tabs.selectedID, island.members.contains(id) {
+                record(frame, for: id)
+            }
+        }
+    }
+
+    @ViewBuilder private var islandActions: some View {
+        if case .space(let space) = shown {
+            Menu {
+                Button { requestName() } label: {
+                    Label("New Island", systemImage: "plus")
+                }
+                let islands = model.spaces.islands(in: space)
+                if !islands.isEmpty {
+                    Section("Add to Island") {
+                        ForEach(islands) { island in
+                            Button(island.name) {
+                                model.groupTabs(picked, in: space, name: island.name, addingTo: island.id)
+                                showIslands = true
+                                resetSelection()
+                            }
+                        }
+                    }
+                    if islands.contains(where: { !$0.members.isDisjoint(with: picked) }) {
+                        Button {
+                            model.spaces.ungroup(picked, in: space)
+                            resetSelection()
+                        } label: { Label("Remove from Island", systemImage: "minus.circle") }
+                    }
+                }
+            } label: {
+                Label("Island", systemImage: "square.stack.3d.up").frame(width: 44, height: 46)
+            }
+            moveMenu(picked)
+        }
+    }
+
+    private var selectionBar: some View {
+        let ids = availableIDs
+        let count = picked.intersection(ids).count
+        let all = count == ids.count && count > 0
+        return HStack(spacing: 0) {
+            Button { picked = all ? [] : ids } label: {
+                Image(systemName: all ? "checkmark.circle.fill" : "circle.dashed")
+                    .frame(width: 44, height: 48)
+            }
+            .accessibilityLabel(all ? "Deselect all" : "Select all")
+            Text("\(count)").monospacedDigit().fontWeight(.bold).lineLimit(1)
+                .accessibilityLabel("\(count) selected")
+            Spacer(minLength: 2)
+            HStack(spacing: 0) {
+                islandActions
+                Button(role: .destructive) { pendingClose = picked.intersection(ids) } label: {
+                    Label("Close selected tabs", systemImage: "trash")
+                        .foregroundStyle(Color(red: 1, green: 0.5, blue: 0.47)).frame(width: 44, height: 46)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .disabled(count == 0)
+            .opacity(count == 0 ? 0.4 : 1)
+            Spacer(minLength: 2)
+            Button("Done") { resetSelection() }.font(.subheadline.bold()).frame(minHeight: 46)
+                .padding(.trailing, 15)
+        }
+        .font(.system(size: 18, weight: .medium))
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .frame(width: max(1, min(W - 24, 420)), height: 52)
+        .spotDarkGlass(Capsule())
+        .position(x: W / 2, y: rowY + 23)
+    }
+
     // MARK: Grid
 
     private var grid: some View {
         let list = gridTabs
         let cardWidth = tabCardWidth
-        let groups = TabArrangement.arrange(list, sort: sort, groupByHost: groupByHost)
+        let islands = visibleIslands
+        let sorted = TabArrangement.arrange(list, sort: sort, groupByHost: false).first?.tabs ?? []
+        let partition = IslandLayout(tabs: sorted, islands: islands)
+        let groups = TabArrangement.arrange(partition.loose, sort: .manual, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {
             if showsPinned { pinnedRow }
@@ -238,6 +536,27 @@ struct SpotOverview: View, Equatable {
             } else if list.isEmpty && !showsPinned {
                 emptyState
             } else {
+                if !partition.sections.isEmpty {
+                    LazyVStack(spacing: 14) {
+                        ForEach(partition.sections) { item in
+                            islandHeader(item.island)
+                            if !item.island.collapsed {
+                                LazyVGrid(columns: columns, spacing: 16) {
+                                    tabCards(item.tabs, width: cardWidth)
+                                }
+                                .transition(.opacity)
+                            }
+                        }
+                        if !partition.loose.isEmpty && !groupByHost {
+                            Text("Other Tabs")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
                 LazyVGrid(columns: columns, spacing: 16) {
                     if groupByHost {
                         ForEach(groups) { group in
@@ -272,7 +591,7 @@ struct SpotOverview: View, Equatable {
             GridScrollSample(topInset: geometry.contentInsets.top,
                              position: geometry.contentOffset.y + geometry.contentInsets.top)
         } action: { old, new in
-            guard dragID == nil, searchPull == .tracking, abs(new.topInset - old.topInset) < 0.5 else { return }
+            guard !selecting, dragID == nil, searchPull == .tracking, abs(new.topInset - old.topInset) < 0.5 else { return }
             let reveal = !gearShown && (new.position < -24 ||
                 (new.position < 40 && new.position < old.position - 4))
             let hide = gearShown && new.position > old.position + 4
@@ -295,7 +614,20 @@ struct SpotOverview: View, Equatable {
         max(1, (W - 32 - 14 * CGFloat(columnCount - 1)) / CGFloat(columnCount))
     }
 
-    private func card(_ tab: TabRecord, width: CGFloat) -> some View {
+    @ViewBuilder private func card(_ tab: TabRecord, width: CGFloat) -> some View {
+        if selecting {
+            Button { togglePicked([tab.id]) } label: {
+                cardContent(tab, width: width).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tab.displayTitle)
+            .accessibilityAddTraits(picked.contains(tab.id) ? .isSelected : [])
+        } else {
+            interactiveCard(tab, width: width)
+        }
+    }
+
+    private func interactiveCard(_ tab: TabRecord, width: CGFloat) -> some View {
         cardContent(tab, width: width)
             .scaleEffect(menuTab == tab.id ? 1.04 : 1)
             .offset(previewShift(for: tab.id))
@@ -317,7 +649,7 @@ struct SpotOverview: View, Equatable {
     }
 
     private func cardContent(_ tab: TabRecord, width: CGFloat, lifted: Bool = false) -> some View {
-        let selected = tab.id == model.tabs.selectedID && model.selectedMode == tab.mode
+        let selected = selecting ? picked.contains(tab.id) : (tab.id == model.tabs.selectedID && model.selectedMode == tab.mode)
         let rowHeight = overviewSize.listRowHeight
         return Group {
             if layout == .list {
@@ -376,7 +708,21 @@ struct SpotOverview: View, Equatable {
         }
     }
 
-    private func closeButton(_ tab: TabRecord) -> some View {
+    @ViewBuilder private func closeButton(_ tab: TabRecord) -> some View {
+        if selecting {
+            Image(systemName: picked.contains(tab.id) ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22, weight: .semibold))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color.accentColor)
+                .frame(width: 30, height: 30)
+                .background(.black.opacity(0.54), in: Circle())
+                .padding(7)
+        } else {
+            singleCloseButton(tab)
+        }
+    }
+
+    private func singleCloseButton(_ tab: TabRecord) -> some View {
         Button {
             closeTab(tab.id)
         } label: {
@@ -672,12 +1018,34 @@ struct SpotOverview: View, Equatable {
 
     /// The ··· menu, rising from its button above the bar.
     private var groupsPanel: some View {
-        VStack(spacing: 0) {
+        ViewThatFits(in: .vertical) {
+            groupActions.fixedSize(horizontal: false, vertical: true)
+            ScrollView { groupActions }
+        }
+        .padding(.vertical, 6)
+        .frame(width: 260)
+        .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .frame(width: W - 32, height: max(0, rowY - 12 - insets.top), alignment: .bottomTrailing)
+        .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
+        .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
+    }
+
+    private var groupActions: some View {
+        let ids = availableIDs
+        return VStack(spacing: 0) {
             if case .space(let id) = shown, let space = model.spaces.space(id) {
                 groupColors(space)
                 Divider().overlay(Color.white.opacity(0.1))
             }
             groupRow("Done", symbol: "checkmark") { done(shown) }
+            if !ids.isEmpty {
+                Divider().overlay(Color.white.opacity(0.1))
+                groupRow("Select Tabs", symbol: "checkmark.circle") { beginSelection() }
+            }
+            if undoCount > 0 {
+                Divider().overlay(Color.white.opacity(0.1))
+                groupRow("Undo Close (\(undoCount))", symbol: "arrow.uturn.backward") { undoTabs() }
+            }
             if case .space(let id) = shown, let space = model.spaces.space(id) {
                 Divider().overlay(Color.white.opacity(0.1))
                 groupRow("Rename Group", symbol: "pencil") { startRenaming(spaceID: space.id) }
@@ -686,21 +1054,16 @@ struct SpotOverview: View, Equatable {
                     groupRow("Delete Group", symbol: "trash", destructive: true) { deleteGroup(space.id) }
                 }
             }
-            if !tabs.isEmpty {
+            if !ids.isEmpty {
                 Divider().overlay(Color.white.opacity(0.1))
-                groupRow(isPrivate ? "Close All Private Tabs" : "Close All \(tabs.count) Tabs",
-                         symbol: "xmark", destructive: true) { closeAll() }
+                groupRow(isPrivate ? "Close All Private Tabs" : "Close \(ids.count) Unpinned " + (ids.count == 1 ? "Tab" : "Tabs"),
+                         symbol: "xmark", destructive: true) {
+                    if isPrivate { closeAllPrivate() } else { pendingClose = ids }
+                }
             }
             Divider().overlay(Color.white.opacity(0.1))
             groupRow("Settings", symbol: "gearshape") { model.isShowingSettings = true }
         }
-        .padding(.vertical, 6)
-        .frame(width: 260)
-        .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        // Rises from the ··· button and stays clear of the bar.
-        .frame(width: W - 32, height: max(0, rowY - 12 - insets.top), alignment: .bottomTrailing)
-        .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
-        .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
     }
 
     /// The group's colour, which the Haze background takes on: none, or
@@ -889,11 +1252,23 @@ struct SpotOverview: View, Equatable {
 
     // MARK: Lift and reorder
 
+    /// Fixed drag slots are local to the grid containing the lifted card.
+    private func dragOrder(for id: UUID) -> [UUID] {
+        let islands = visibleIslands
+        let all = gridTabs.map(\.id)
+        if islands.isEmpty { return all }
+        if let island = islands.first(where: { $0.members.contains(id) }) {
+            return all.filter { island.members.contains($0) }
+        }
+        let members = Set(islands.flatMap(\.members))
+        return all.filter { !members.contains($0) }
+    }
+
     private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
         CardLiftGesture { point in
             guard swipeID == nil, cardLift == nil, hiddenCard != tab.id,
                   let frame = cardFrames[tab.id], !frame.isEmpty else { return }
-            let order = gridTabs.map(\.id)
+            let order = dragOrder(for: tab.id)
             guard let source = order.firstIndex(of: tab.id) else { return }
             let anchor = layout == .list
                 ? CGRect(x: 16, y: frame.midY - overviewSize.listRowHeight / 2,
@@ -974,7 +1349,7 @@ struct SpotOverview: View, Equatable {
 
     private func drop() {
         guard let lift = cardLift, lift.section == shown,
-              let tab = model.tabs.tab(lift.id), gridTabs.map(\.id) == lift.original else {
+              let tab = model.tabs.tab(lift.id), dragOrder(for: lift.id) == lift.original else {
             cancelLift()
             return
         }
@@ -1052,18 +1427,12 @@ struct SpotOverview: View, Equatable {
         .buttonStyle(.plain)
     }
 
-    private func closeAll() {
-        if isPrivate {
-            withAnimation(reduceMotion ? nil : Spot.motion) {
-                model.closeAllPrivateTabs()
-                model.showPrivateStartPage()
-            }
-            return
+    private func closeAllPrivate() {
+        guard isPrivate, !model.isPrivateLocked else { return }
+        withAnimation(reduceMotion ? nil : Spot.motion) {
+            model.closeAllPrivateTabs()
+            model.showPrivateStartPage()
         }
-        let ids = tabs.map(\.id)
-        guard let last = ids.last else { return }
-        for id in ids.dropLast() { model.close(id) }
-        closeTab(last)
     }
 
     private func groupRow(_ title: String, symbol: String, destructive: Bool = false,

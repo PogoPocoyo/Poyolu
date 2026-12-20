@@ -798,6 +798,106 @@ final class BrowserModel {
         scheduleSave()
     }
 
+    // MARK: Tab Islands and multi-selection
+
+    private struct PendingTabUndo {
+        let batch: TabCloseBatch
+        let historyIDs: Set<UUID>
+        let displaced: [ClosedTab]
+    }
+    private var pendingTabUndo: PendingTabUndo?
+
+    func undoCount(in space: UUID) -> Int {
+        guard let pending = pendingTabUndo, pending.batch.profileID == profiles.preferredID,
+              pending.batch.spaceID == space, selectedMode == .normal else { return 0 }
+        return pending.batch.pages.count
+    }
+
+    func selectableTabs(in space: UUID) -> Set<UUID> {
+        let pinned = Set(pinnedTabIDs)
+        return Set(tabsInSpace(space).compactMap { tab in
+            guard !pinned.contains(tab.id), AddressResolver.isStorableWebURL(tab.url) else { return nil }
+            return tab.id
+        })
+    }
+
+    func groupTabs(_ ids: Set<UUID>, in space: UUID, name: String, addingTo target: UUID? = nil) {
+        spaces.group(ids.intersection(selectableTabs(in: space)), in: space, name: name, addingTo: target)
+    }
+
+    func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID) {
+        guard spaces.space(target) != nil, target != source else { return }
+        let picked = ids.intersection(selectableTabs(in: source))
+        guard !picked.isEmpty else { return }
+        spaces.moveSelection(picked, from: source, to: target)
+        if let selected = tabs.selectedID, picked.contains(selected) {
+            // The overview stays in the source Space after a bulk move.
+            enterSpace(source)
+        }
+        showToast("Moved \(picked.count) to \(spaces.space(target)?.name ?? "group")")
+    }
+
+    /// The history list stays capped at 20. A separate, in-memory batch can
+    /// restore every tab, even when an island is larger than that list.
+    func closeTabs(_ ids: Set<UUID>, in space: UUID) {
+        guard spaces.space(space) != nil, spaces.currentID == space,
+              let batch = TabCloseBatch(closing: ids, in: tabs, profileID: profiles.preferredID,
+                   spaceID: space, assignment: spaces.assignment, pinned: Set(pinnedTabIDs),
+                   islands: spaces.islands(in: space)) else { return }
+        let entries: [ClosedTab] = batch.pages.reversed().prefix(20).compactMap { page in
+            guard let url = page.url else { return nil }
+            return ClosedTab(url: url, title: page.title, spaceID: space, profileID: batch.profileID)
+        }
+        let displaced = Array(recentlyClosed.dropFirst(20 - entries.count))
+        let removed = Set(displaced.map(\.id))
+        pendingTabUndo = PendingTabUndo(batch: batch, historyIDs: Set(entries.map(\.id)), displaced: displaced)
+        closedHistory = entries + closedHistory.filter { !removed.contains($0.id) }
+
+        for page in batch.pages {
+            webTabs.removeValue(forKey: page.id)?.tearDown()
+            tabLastUsed[page.id] = nil
+        }
+        tabs.closeBatch(batch, assignment: spaces.assignment)
+        materializeSelectedTab()
+        webViewRevision += 1
+        scheduleSiteCleanup()
+        scheduleSave()
+    }
+
+    func undoClose(in space: UUID) {
+        guard undoCount(in: space) > 0, spaces.space(space) != nil,
+              let pending = pendingTabUndo,
+              tabs.undoBatch(pending.batch, profileID: profiles.preferredID, assignment: spaces.assignment)
+        else { return }
+        pendingTabUndo = nil
+        let others = closedHistory.filter { !pending.historyIDs.contains($0.id) }
+        let room = max(0, 20 - others.filter { $0.profileID == pending.batch.profileID }.count)
+        closedHistory = others + Array(pending.displaced.prefix(room))
+        spaces.restoreMembership(pending.batch, store: tabs)
+        let now = Date()
+        for page in pending.batch.pages { tabLastUsed[page.id] = now }
+        saveTabLastUsed()
+        materializeSelectedTab()
+        webViewRevision += 1
+        scheduleSave()
+    }
+
+    func closePrivateSelection(_ ids: Set<UUID>) {
+        guard !isPrivateLocked else { return }
+        let pages = tabs.tabs(in: .private).filter { $0.url != nil && ids.contains($0.id) }
+        guard !pages.isEmpty else { return }
+        for tab in pages { webTabs.removeValue(forKey: tab.id)?.tearDown() }
+        tabs.closePrivateSelection(Set(pages.map(\.id)))
+        if !tabs.tabs(in: .private).contains(where: { $0.url != nil }) {
+            privateDesktopLayouts.removeAll()
+            privateHiddenItems.removeAll()
+            showPrivateStartPage()
+        } else {
+            materializeSelectedTab()
+        }
+        webViewRevision += 1
+    }
+
     // MARK: Recently closed, pinned and reordered tabs
 
     /// A closed normal tab that can be opened again.
@@ -828,6 +928,7 @@ final class BrowserModel {
     /// Opens a closed tab again, in its own tab group.
     func reopen(_ closed: ClosedTab) {
         guard closed.profileID == profiles.preferredID else { return }
+        if pendingTabUndo?.historyIDs.contains(closed.id) == true { pendingTabUndo = nil }
         closedHistory.removeAll { $0.id == closed.id }
         if let id = spaces.restoredSpace(closed.spaceID, profileID: closed.profileID) { spaces.setCurrent(id) }
         openInProfile(closed.profileID)
@@ -850,6 +951,7 @@ final class BrowserModel {
         if pinnedTabIDs.contains(id) {
             pinnedTabIDs.removeAll { $0 == id }
         } else if tabs.tab(id)?.mode == .normal {
+            spaces.ungroup([id], in: spaces.spaceID(for: id))
             pinnedTabIDs.append(id)
         }
     }
@@ -876,6 +978,7 @@ final class BrowserModel {
     func removeSpace(_ spaceID: UUID) {
         guard spaces.space(spaceID) != nil, spaces.spaces.count > 1 else { return }
         loadArchiveIfNeeded()
+        if pendingTabUndo?.batch.spaceID == spaceID { pendingTabUndo = nil }
         spaces.remove(spaceID)
         bookmarks.spaceRemoved(spaceID, fallback: spaces.currentID)
         for index in archivedTabs.indices where archivedTabs[index].spaceID == spaceID {
@@ -1343,6 +1446,7 @@ final class BrowserModel {
     }
 
     func clearHistory(since date: Date?) {
+        pendingTabUndo = nil
         mutateHistory(.clear(date), saveImmediately: true)
         PageShots.shared.removeAll()
     }
@@ -1350,6 +1454,7 @@ final class BrowserModel {
     /// Forget This Site: removes its history (subdomains included), its
     /// per-site settings and its cookies and website data in normal browsing.
     func forgetSite(_ site: String) async {
+        pendingTabUndo = nil
         mutateHistory(.forgetSite(site), saveImmediately: true)
         sitePreferences.forgetSite(site)
         try? stateStore.save(sitePreferences, to: "site-preferences.json")
@@ -1547,6 +1652,7 @@ final class BrowserModel {
     /// Replaces Essentials and normal tabs with a validated backup.
     /// Private tabs stay open.
     func applyImport(_ pending: PendingImport) {
+        pendingTabUndo = nil
         for tab in activeNormalTabs {
             webTabs.removeValue(forKey: tab.id)?.tearDown()
         }
