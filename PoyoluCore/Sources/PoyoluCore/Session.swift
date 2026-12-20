@@ -79,9 +79,9 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         automaticFilterUpdates = value(.automaticFilterUpdates, true)
         migratedShields = value(.migratedShields, false)
         shields = value(.shields, ShieldSettings())
-        if !migratedShields { migrateFilterPresets() }
         lockPrivateTabs = value(.lockPrivateTabs, d.lockPrivateTabs)
         hideToolbarOnScroll = value(.hideToolbarOnScroll, d.hideToolbarOnScroll)
+        if !migratedShields { migrateFilterPresets() }
     }
 }
 
