@@ -25,13 +25,12 @@ enum PageTransition: Equatable {
 struct SpotBrowser: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(StartLook.welcomeKey) private var showsWelcome = true
     @AppStorage(StartLook.tabsStripKey) private var showsStrip = false
     @AppStorage(StartLook.backgroundKey) private var background = StartBackground.haze.rawValue
 
-    @State private var size = CGSize(width: 390, height: 844)
-    @State private var insets = EdgeInsets(top: 47, leading: 0, bottom: 34, trailing: 0)
+    @State private var size = CGSize(width: 430, height: 932)
+    @State private var insets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
     @State private var keyboard: CGFloat = 0
     /// The keyboard's last height, so the bar can rise with it the moment
     /// search starts instead of waiting for it.
@@ -235,7 +234,10 @@ struct SpotBrowser: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        // Keep the glass controls in their original appearance. Only the
+        // presentation's system indicators should follow the page surface.
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(pageStatusScheme)
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
@@ -313,7 +315,7 @@ struct SpotBrowser: View {
     private var pageBarRect: CGRect {
         let layout = bar
         if isCompact {
-            return CGRect(x: W / 2 - 75, y: onTop ? insets.top + 3 : H - bottomGap - 16, width: 150, height: 30)
+            return CGRect(x: W / 2 - 75, y: onTop ? insets.top + 3 : H - bottomGap - 30, width: 150, height: 30)
         }
         if layout.twoRows {
             let y = onTop ? topRow : rowY - 54
@@ -329,9 +331,9 @@ struct SpotBrowser: View {
         let bottom: CGFloat
         if onTop {
             top = topRow
-            bottom = config.twoRows ? topRow + 52 + 48 : topRow + 48
+            bottom = bar.twoRows ? topRow + 52 + 48 : topRow + 48
         } else {
-            top = config.twoRows ? rowY - 54 : rowY
+            top = bar.twoRows ? rowY - 54 : rowY
             bottom = rowY + 48
         }
         return CGRect(x: 16, y: top, width: W - 32, height: bottom - top)
@@ -860,30 +862,15 @@ struct SpotBrowser: View {
             : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
         let radius: CGFloat = inTabs ? 22 / k
             : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
-        // The glass chrome and the transition canvas remain full-bleed, but
-        // WebKit must get a genuinely smaller viewport. Scroll padding alone
-        // does not constrain a site's fixed headers or viewport-fit=cover.
-        let viewportWidth = max(0, W - insets.leading - insets.trailing)
-        let viewportHeight = max(0, H - insets.top - insets.bottom)
         return ZStack {
-            if let webTab = model.selectedWebTab {
-                if viewportWidth > 0, viewportHeight > 0 {
-                    WebViewHost(webView: webTab.webView, bottomInset: pageInset, pinch: webTab.pagePinch)
-                        .background(Color.white)
-                        .id(selectedID)
-                        .transition(pageTransition)
-                }
+            if let webTab = model.selectedWebTab, W > 0, H > 0 {
+                WebViewHost(webView: webTab.webView, clearance: pageInsets,
+                            background: webTab.pageSurface, pinch: webTab.pagePinch)
+                    .id(selectedID)
+                    .transition(pageTransition)
             }
         }
-        .frame(width: viewportWidth, height: viewportHeight)
-        .clipped()
-        .padding(insets)
         .frame(width: W, height: H, alignment: .topLeading)
-        .background {
-            if let webTab = model.selectedWebTab {
-                pageEdgeBackdrop(for: webTab)
-            }
-        }
         .frame(width: W, height: inTabs ? card.height / k : H, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .shadow(color: .black.opacity(pinch < 1 ? 0.45 : 0), radius: 30, y: 16)
@@ -897,26 +884,10 @@ struct SpotBrowser: View {
         .accessibilityHidden(mode == .tabs || mode == .home)
     }
 
-    /// Continue the page behind the system bars, without extending WebKit's
-    /// viewport or placing anything interactive under the notch.
-    private func pageEdgeBackdrop(for tab: WebTab) -> some View {
-        let fallback = tab.siteColor ?? (tab.mode == .private ? .black : .white)
-        return ZStack {
-            Color(uiColor: fallback)
-            // Retain legible system indicators while a page loads, and
-            // use the solid treatment when Reduce Transparency is enabled.
-            Color.black.opacity(fallback.prefersDarkInk ? 0.54 : 0.14)
-            if !reduceTransparency, let shot = tab.viewportSnapshot,
-               insets.top + insets.bottom + insets.leading + insets.trailing > 0 {
-                ProgressivePageEdges(snapshot: shot, size: size, insets: insets,
-                                     monochrome: tab.mode == .private)
-                    .id(tab.readerNavigationRevision)
-                    .id(tab.id)
-                    .transition(.identity)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    private var pageStatusScheme: ColorScheme {
+        guard mode == .page, !settingsUp, !model.isShowingLibrary,
+              let tab = model.selectedWebTab else { return .dark }
+        return tab.pageSurface.prefersDarkInk ? .light : .dark
     }
 
     /// Whether the tab grid shows the current page, blurred, behind it.
@@ -956,11 +927,15 @@ struct SpotBrowser: View {
         }
     }
 
-    private var pageInset: CGFloat {
-        guard !onTop else { return 0 }
-        let clearance: CGFloat = isCompact ? 30 : (config.twoRows ? 120 : 66)
-        // The viewport already excludes the home-indicator area.
-        return max(0, clearance - insets.bottom)
+    private var pageInsets: UIEdgeInsets {
+        let controls = pickingDistractions
+            ? CGRect(x: 14, y: hidingBarY - 27, width: W - 28, height: 54)
+            : (isCompact ? pageBarRect : barFrame)
+        let vertical = PageClearance(height: H, safeTop: insets.top, safeBottom: insets.bottom,
+                                     toolbar: controls, onTop: onTop && !pickingDistractions,
+                                     keyboard: mode == .page ? keyboard : 0)
+        return UIEdgeInsets(top: vertical.top, left: max(0, insets.leading),
+                            bottom: vertical.bottom, right: max(0, insets.trailing))
     }
 
     /// Where the selected tab's card sits in the grid if it hasn't been
@@ -1523,6 +1498,8 @@ struct SpotBrowser: View {
 
     /// Temporary replacement for the browser toolbar, never a glass layer
     /// over the address bar. Undo removes the most recent saved rule.
+    private var hidingBarY: CGFloat { H - bottomGap - 48 }
+
     private var hidingBar: some View {
         HStack(spacing: 6) {
             Text("Tap an item to hide it")
@@ -1560,7 +1537,7 @@ struct SpotBrowser: View {
         .spotDarkGlass(Capsule())
         .padding(.horizontal, 14)
         .frame(width: W)
-        .position(x: W / 2, y: rowY)
+        .position(x: W / 2, y: hidingBarY)
         .transition(reduceMotion ? .identity : .offset(y: onTop ? -12 : 12).combined(with: .opacity))
     }
 

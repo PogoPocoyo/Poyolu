@@ -89,18 +89,12 @@ final class WebTab: NSObject, Identifiable {
     /// A small picture of the visible page, for the drifting background and
     /// the tab overview's cards.
     private(set) var snapshot: UIImage?
-    private var snapshotPage: URL?
     private var snapshotNavigationRevision: UInt64?
-    /// Reuse the overview snapshot only for the same document, not the
-    /// previous website while a new page is loading in this WebView.
-    var viewportSnapshot: UIImage? {
-        guard !isLoading, let url, url == snapshotPage,
-              snapshotNavigationRevision == readerNavigationRevision else { return nil }
-        return snapshot
-    }
     /// The colour the page asks browsers to use (its theme colour, or the
     /// colour behind its content), for tinting the island.
     private(set) var siteColor: UIColor?
+    /// WebKit resolves the page canvas independently of the toolbar theme.
+    private(set) var pageSurface: UIColor = .white
     /// How far a pinch-in has shrunk the page (1 = not pinching), so the
     /// page follows the fingers toward the tab grid, as in Safari.
     private(set) var pinchScale: CGFloat = 1
@@ -250,7 +244,6 @@ final class WebTab: NSObject, Identifiable {
                 Task { @MainActor [weak self] in
                     guard let self, self.snapshotSequence == sequence,
                           self.readerNavigationRevision == revision, self.webView.url == page else { return }
-                    self.snapshotPage = page
                     self.snapshotNavigationRevision = revision
                     self.snapshot = small
                 }
@@ -263,8 +256,7 @@ final class WebTab: NSObject, Identifiable {
     /// One pending snapshot at a time: a burst of scroll ends asks for one.
     private func scheduleSnapshot(after delay: Double) {
         snapshotTask?.cancel()
-        // A short scroll can end inside the throttle window. Keep the last
-        // request so the safe-area colours still catch up once it expires.
+        // Keep the final overview thumbnail current after a short scroll.
         let remaining = snapshotNavigationRevision == readerNavigationRevision
             ? lastSnapshot + 1.21 - CACurrentMediaTime() : 0
         let wait = max(delay, remaining)
@@ -382,6 +374,9 @@ final class WebTab: NSObject, Identifiable {
     }
 
     private func updateSiteColor() {
+        let canvas: UIColor? = webView.underPageBackgroundColor
+        let surface = darkActive ? DarkShade.current.color : (canvas ?? .white)
+        if surface != pageSurface { pageSurface = surface }
         if darkActive {
             let dark = DarkShade.current.color
             if dark != siteColor { siteColor = dark }
@@ -718,8 +713,8 @@ extension WebTab {
             runHideScript(commit)
             return
         }
-        let scale = webView.bounds.width / viewport
         let inset = webView.scrollView.adjustedContentInset
+        let scale = max(1, webView.bounds.width - inset.left - inset.right) / viewport
         let rect = CGRect(x: x * scale + inset.left, y: y * scale + inset.top,
                           width: width * scale, height: height * scale).intersection(webView.bounds)
         guard !rect.isNull, rect.width >= 2, rect.height >= 2, webView.window != nil else {
@@ -1164,10 +1159,10 @@ extension WebTab: WKUIDelegate {
 
 extension WebTab: UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        let offset = scrollView.contentOffset.y
+        let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         let delta = offset - lastScrollOffset
-        guard abs(delta) > 12 else { return }
-        let atTop = offset <= 0
+        let atTop = offset <= 0.5
+        guard abs(delta) > 12 || (atTop && isScrollingDown) else { return }
         let down = delta > 0 && !atTop && scrollView.isTracking
         if down != isScrollingDown, scrollView.isTracking || atTop {
             let value = down && !atTop
