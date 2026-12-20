@@ -45,6 +45,25 @@ final class ProgressivePageBlurTests: XCTestCase {
         for i in stride(from: 3, to: pixels.count, by: 4) { XCTAssertEqual(pixels[i], 255) }
     }
 
+    func testFractionalSnapshotPaddingDoesNotLeakIntoSafeAreas() {
+        let width = 64, height = 84
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 23..<60 {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                pixels[i+1] = 160
+                pixels[i+3] = 255
+            }
+        }
+        ProgressivePageBlur.extend(&pixels, width: width, height: height,
+                                   top: 20, bottom: 20, left: 0, right: 0)
+        for y in Array(0..<20) + Array(64..<height) {
+            let i = (y * width + 24) * 4
+            XCTAssertEqual(pixels[i+3], 255)
+            XCTAssertGreaterThan(pixels[i+1], 110)
+        }
+    }
+
     func testDegenerateSizes() {
         var pixel: [UInt8] = [10, 20, 30, 255]
         for inset in [0, -1, 2, Int.max] {
