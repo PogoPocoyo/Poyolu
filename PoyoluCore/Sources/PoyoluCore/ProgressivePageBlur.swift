@@ -26,6 +26,19 @@ public enum ProgressivePageBlur {
     private static func band(_ bytes: inout [UInt8], origin: Int, along: Int, inward: Int,
                              length: Int, available: Int, depth: Int) {
         guard depth > 0 else { return }
+        // WebKit may pad the last few preview rows with transparency when
+        // scaling to a fractional point size. Extend the nearest opaque
+        // sample through that padding before averaging the edge.
+        var firstOpaque = [Int](repeating: 0, count: length)
+        for x in 0..<length {
+            let start = origin + x * along
+            for d in 0..<min(available, 10) {
+                if bytes[(start + d * inward) * 4 + 3] == 255 {
+                    firstOpaque[x] = d
+                    break
+                }
+            }
+        }
         var accumulated = [Pixel](repeating: .zero, count: length)
         var row = accumulated
         var scratch = accumulated
@@ -38,7 +51,7 @@ public enum ProgressivePageBlur {
             let count = min(available, 1 + Int(15 * amount))
             while samples < count {
                 for x in 0..<length {
-                    let i = (origin + x * along + samples * inward) * 4
+                    let i = (origin + x * along + max(samples, firstOpaque[x]) * inward) * 4
                     accumulated[x] += Pixel(Float(bytes[i]), Float(bytes[i+1]),
                                             Float(bytes[i+2]), Float(bytes[i+3]))
                 }

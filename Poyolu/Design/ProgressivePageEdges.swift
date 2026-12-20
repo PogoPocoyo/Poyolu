@@ -75,11 +75,29 @@ struct ProgressivePageEdges: View {
         ProgressivePageBlur.extend(&rgba, width: width, height: height, top: top, bottom: bottom,
                                    left: left, right: right)
         guard !Task.isCancelled else { return nil }
-        // Discard page content before retaining the decorative bitmap.
+        // Leave a narrow opaque overlap under WebKit. Otherwise linear
+        // interpolation picks up clear pixels through the last screen row.
+        let overlap = min(3, min(w, h) / 2)
         for y in top..<(height - bottom) {
-            let start = (y * width + left) * 4
-            rgba.withUnsafeMutableBufferPointer { buffer in
-                buffer.baseAddress?.advanced(by: start).update(repeating: 0, count: w * 4)
+            for x in left..<(width - right) {
+                let i = (y * width + x) * 4
+                let offset: Int
+                if top > 0 && y < top + overlap {
+                    offset = ((top - 1) * width + x) * 4
+                } else if bottom > 0 && y >= height - bottom - overlap {
+                    offset = ((height - bottom) * width + x) * 4
+                } else if left > 0 && x < left + overlap {
+                    offset = (y * width + left - 1) * 4
+                } else if right > 0 && x >= width - right - overlap {
+                    offset = (y * width + width - right) * 4
+                } else {
+                    rgba[i] = 0
+                    rgba[i+1] = 0
+                    rgba[i+2] = 0
+                    rgba[i+3] = 0
+                    continue
+                }
+                for c in 0..<4 { rgba[i+c] = rgba[offset+c] }
             }
         }
         guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
