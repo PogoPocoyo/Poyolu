@@ -1,0 +1,29 @@
+name: Poyolu interface checks
+on:
+  push:
+    branches: [build/poyolu-efficiency]
+    paths:
+      - 'Poyolu/**'
+      - 'PoyoluCore/**'
+      - 'Scripts/**'
+      - '.github/workflows/visual-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Capture iPhone screens and run visual checks
+        run: bash Scripts/visual-checks.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Poyolu-visuals
+          path: visuals/
+          retention-days: 7
+          if-no-files-found: warn
