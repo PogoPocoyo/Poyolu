@@ -19,6 +19,12 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Allow sites you approve to use the camera for video calls or taking photos.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Allow sites you approve to use the microphone for voice calls or recording.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Allow sites you approve to use your location for directions or nearby results.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Poyolu uses Face ID to unlock your Private tabs.</string>
 	<!-- poyolu://open?url=... opens a link in Poyolu (used by Shortcuts and other apps). -->

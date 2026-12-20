@@ -91,10 +91,10 @@ const fixture = `<!doctype html><html><body>
     for (let i = 3; i <= 3200; i++) add(i, bulk);
     document.body.append(bulk);
     await delay(1100);
-    check(batches.flat().length === 3000, 'hard limit on URL collection');
+    check(batches.flat().length === 1200, 'hard limit on URL collection');
     add(5000);
     await delay(850);
-    check(batches.flat().length === 3000, 'observer disconnected');
+    check(batches.flat().length === 1200, 'observer disconnected');
     ${protection}
     documentScans = 0;
     const cards = document.createElement('div');
@@ -124,7 +124,7 @@ try {
     if (run.error) throw run.error;
     assert.equal(run.status, 0, run.stderr);
     assert.equal(run.stdout.match(/<div id="result">([^<]+)</)?.[1], 'PASS');
-    console.log('PASS: interaction, idle work, consent, two 512-item feed updates without rescanning the document, resource de-duplication 3000 URL limit, dynamic protection and scoped scriptlets');
+    console.log('PASS: interaction, idle work, consent, two 512-item feed updates without rescanning the document, resource de-duplication 1200 URL limit, dynamic protection and scoped scriptlets');
 } finally {
     fs.rmSync(dir, {recursive:true, force:true, maxRetries:10, retryDelay:100});
 }

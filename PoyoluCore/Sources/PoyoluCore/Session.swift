@@ -27,6 +27,8 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
     public var protectionMode: ProtectionMode
     public var pageFiltering: Bool
     public var automaticFilterUpdates: Bool
+    public var shields = ShieldSettings()
+    public internal(set) var migratedShields = true
     /// Require Face ID / passcode to see Private tabs after leaving the app.
     public var lockPrivateTabs: Bool
     /// Hide the toolbar while scrolling down on iPhone.
@@ -75,6 +77,9 @@ public struct BrowserSettings: Codable, Equatable, Sendable {
         protectionMode = value(.protectionMode, enabledFilterLists == d.enabledFilterLists ? .advanced : .custom)
         pageFiltering = value(.pageFiltering, protectionMode != .standard)
         automaticFilterUpdates = value(.automaticFilterUpdates, true)
+        migratedShields = value(.migratedShields, false)
+        shields = value(.shields, ShieldSettings())
+        if !migratedShields { migrateFilterPresets() }
         lockPrivateTabs = value(.lockPrivateTabs, d.lockPrivateTabs)
         hideToolbarOnScroll = value(.hideToolbarOnScroll, d.hideToolbarOnScroll)
     }

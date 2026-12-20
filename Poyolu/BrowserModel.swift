@@ -186,7 +186,15 @@ final class BrowserModel {
     init(stateStore: StateStore = BrowserModel.defaultStateStore()) {
         self.stateStore = stateStore
         spaces = SpaceStore()
-        let settings = stateStore.loadSettings()
+        var settings = stateStore.loadSettings()
+        if !settings.migratedShields {
+            let defaults = UserDefaults.standard
+            settings.migrateShields(cleanLinks: defaults.object(forKey: "poyolu.cleanLinks") as? Bool,
+                                    banners: defaults.object(forKey: "poyolu.cookieBanners") as? Bool,
+                                    httpsOnly: defaults.object(forKey: "poyolu.httpsOnly") as? Bool,
+                                    manual: defaults.bool(forKey: "privacy.custom"))
+            try? stateStore.saveSettings(settings)
+        }
         self.settings = settings
         essentials = stateStore.loadEssentials()
         // History can be 10,000 entries; it's decoded off the main thread below.
@@ -201,6 +209,8 @@ final class BrowserModel {
         blocker = ContentBlocker(folder: stateStore.directory.appendingPathComponent("FilterLists", isDirectory: true))
         downloads = DownloadManager(stateStore: stateStore)
 
+        blocker.plan = ShieldRules(settings)
+        blocker.collectEstimates = settings.shields.estimates && settings.contentBlocking
         blocker.onRuleListsChanged = { [weak self] _ in
             guard let self else { return }
             for webTab in self.webTabs.values { webTab.refreshContentRules() }
@@ -258,11 +268,33 @@ final class BrowserModel {
         let before = settings
         change(&settings)
         try? stateStore.saveSettings(settings)
-        if before.contentBlocking != settings.contentBlocking || before.enabledFilterLists != settings.enabledFilterLists {
+        let plan = ShieldRules(settings)
+        let rebuild = before.contentBlocking != settings.contentBlocking ||
+            before.enabledFilterLists != settings.enabledFilterLists || blocker.plan != plan
+        blocker.plan = plan
+        blocker.collectEstimates = settings.shields.estimates && settings.contentBlocking
+        if !blocker.collectEstimates {
+            matcherScheduled?.cancel()
+            matcherScheduled = nil
+            pendingResourceCounts.removeAll()
+        }
+        if rebuild {
             Task { await blocker.update(enabled: settings.enabledFilterLists,
                                         blockingOn: settings.contentBlocking, force: false) }
-        } else if before.pageFiltering != settings.pageFiltering {
-            selectedWebTab?.refreshPageScripts()
+        }
+        if before.shields.estimates != settings.shields.estimates ||
+           before.shields.dismissBanners != settings.shields.dismissBanners ||
+           before.contentBlocking != settings.contentBlocking || before.pageFiltering != settings.pageFiltering {
+            if before.contentBlocking != settings.contentBlocking { refreshContentRulesEverywhere() }
+            for tab in webTabs.values { tab.refreshShieldSettings() }
+            activePeek?.refreshShieldSettings()
+        }
+    }
+
+    func customizeShields(_ change: (inout ShieldSettings) -> Void) {
+        updateSettings {
+            $0.selectProtection(.custom)
+            change(&$0.shields)
         }
     }
 
@@ -294,7 +326,7 @@ final class BrowserModel {
     /// Trackers blocked so far across the open tabs' current pages.
     var trackersBlockedInOpenTabs: Int {
         _ = webViewRevision
-        return webTabs.values.reduce(0) { $0 + $1.blockedCount }
+        return webTabs.values.filter { $0.mode == selectedMode }.reduce(0) { $0 + $1.blockedCount }
     }
 
     /// Content rule lists for a page: none where the user turned blocking
@@ -306,21 +338,20 @@ final class BrowserModel {
 
     var selectedProtection: SitePreferences { protection(for: selectedTab?.url, mode: selectedMode) }
 
+    func shields(for url: URL?, mode: BrowsingMode) -> ShieldPolicy {
+        ShieldPolicy(settings, site: protection(for: url, mode: mode))
+    }
+
     func countsResources(for url: URL?, mode: BrowsingMode) -> Bool {
-        settings.contentBlocking && url?.host != nil && protection(for: url, mode: mode).blockingEnabled != false
+        url?.host != nil && shields(for: url, mode: mode).estimates
     }
 
     func blocksPopup(_ destination: URL, from page: URL, mode: BrowsingMode) -> Bool {
-        countsResources(for: page, mode: mode) && blocker.blocksPopup(destination, from: page)
-    }
-
-    func dismissBanners(for url: URL?, mode: BrowsingMode) -> Bool {
-        dismissCookieBanners && settings.protectionMode != .standard && countsResources(for: url, mode: mode)
-            && protection(for: url, mode: mode).bannerDismissalDisabled != true
+        shields(for: page, mode: mode).popups && blocker.blocksPopup(destination, from: page)
     }
 
     func contentRuleLists(for url: URL?, mode: BrowsingMode) -> [WKContentRuleList] {
-        guard countsResources(for: url, mode: mode) else { return [] }
+        guard url?.host != nil, shields(for: url, mode: mode).enabled else { return [] }
         return blocker.ruleLists
     }
 
@@ -352,20 +383,8 @@ final class BrowserModel {
 
     // MARK: - Website settings (Settings › Websites)
 
-    /// Strip tracking parameters from links opened, copied and shared.
-    var cleanLinks: Bool = UserDefaults.standard.object(forKey: "poyolu.cleanLinks") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(cleanLinks, forKey: "poyolu.cleanLinks") }
-    }
-
-    /// The link to copy or share: cleaned of trackers when that's on.
-    func shareable(_ url: URL) -> URL { cleanLinks ? LinkCleaner.clean(url) : url }
-
-    /// Close cookie banners on pages, rejecting where a site lets you.
-    var dismissCookieBanners: Bool = UserDefaults.standard.object(forKey: "poyolu.cookieBanners") as? Bool ?? true {
-        didSet {
-            UserDefaults.standard.set(dismissCookieBanners, forKey: "poyolu.cookieBanners")
-            for webTab in webTabs.values { webTab.applySitePreferences(reloadForDesktopChange: false) }
-        }
+    func shareable(_ url: URL) -> URL {
+        shields(for: url, mode: selectedMode).cleanLinks ? LinkCleaner.clean(url) : url
     }
 
     /// How dark Dark Page makes sites (Settings > Websites).
@@ -385,9 +404,7 @@ final class BrowserModel {
     }
 
     /// Always try the secure (https) version of a site first.
-    var httpsOnly: Bool = UserDefaults.standard.bool(forKey: "poyolu.httpsOnly") {
-        didSet { UserDefaults.standard.set(httpsOnly, forKey: "poyolu.httpsOnly") }
-    }
+    var httpsOnly: Bool { settings.shields.httpsOnly }
 
     /// A playing video goes into Picture in Picture when leaving the app.
     var autoPictureInPicture: Bool = UserDefaults.standard.object(forKey: "poyolu.autoPiP") as? Bool ?? true {
@@ -1211,12 +1228,12 @@ final class BrowserModel {
         selectedWebTab?.applySitePreferences(reloadForDesktopChange: false)
     }
 
-    var isJavaScriptOnForSelectedSite: Bool { sitePreferences.javaScriptEnabled(for: selectedTab?.url) }
+    var isJavaScriptOnForSelectedSite: Bool { shields(for: selectedTab?.url, mode: selectedMode).javaScript }
 
     func toggleJavaScriptForSelectedSite() {
         let enabled = isJavaScriptOnForSelectedSite
-        updateSitePreference { $0.javaScript = !enabled }
-        selectedWebTab?.webView.reload()
+        let override: Bool? = enabled == settings.shields.disableJavaScript ? nil : !enabled
+        updateProtection { $0.javaScript = override }
     }
 
     func toggleBlockingForSelectedSite() {
@@ -1224,7 +1241,7 @@ final class BrowserModel {
         updateProtection { $0.blockingEnabled = enabled ? false : nil }
     }
 
-    func updateProtection(_ change: (inout SitePreferences) -> Void) {
+    func updateProtection(reload: Bool = true, _ change: (inout SitePreferences) -> Void) {
         if selectedMode == .private, let site = selectedSite {
             var prefs = selectedProtection
             change(&prefs)
@@ -1232,7 +1249,7 @@ final class BrowserModel {
         } else {
             updateSitePreference(change)
         }
-        // The lists are swapped on the tabs; nothing needs recompiling.
+        guard reload else { return }
         refreshContentRulesEverywhere()
         selectedWebTab?.refreshPageScripts()
         selectedWebTab?.webView.reload()
@@ -1245,7 +1262,7 @@ final class BrowserModel {
 
     private func updateSitePreference(_ change: (inout SitePreferences) -> Void) {
         guard let url = selectedTab?.url else { return }
-        sitePreferences.update(for: url, change)
+        sitePreferences.update(for: url, javaScriptDefault: !settings.shields.disableJavaScript, change)
         // Private browsing must not leave per-site traces on disk.
         if selectedMode == .normal {
             try? stateStore.save(sitePreferences, to: "site-preferences.json")
@@ -1297,7 +1314,7 @@ final class BrowserModel {
         if mode == .private, let site = SiteKey.site(for: url) {
             privateHiddenItems[site] = items
         } else if mode == .normal {
-            sitePreferences.update(for: url) { $0.hiddenSelectors = items }
+            sitePreferences.update(for: url, javaScriptDefault: !settings.shields.disableJavaScript) { $0.hiddenSelectors = items }
             try? stateStore.save(sitePreferences, to: "site-preferences.json")
         }
     }
@@ -1559,10 +1576,21 @@ final class BrowserModel {
         }
     }
 
-    func enableBlocking(on site: String) {
-        sitePreferences.update(for: URL(string: "https://\(site)")) { $0.blockingEnabled = nil }
+    func resetShieldException(_ site: String) {
+        sitePreferences.update(for: URL(string: "https://\(site)")) { $0.resetShields() }
         try? stateStore.save(sitePreferences, to: "site-preferences.json")
-        refreshContentRulesEverywhere()
+        for tab in webTabs.values where SiteKey.site(for: tab.url) == site {
+            tab.refreshContentRules()
+            tab.refreshShieldSettings()
+        }
+    }
+
+    func clearProfileData(cacheOnly: Bool) async {
+        let store = SignInStores.store(for: profiles.preferredID)
+        let types: Set<String> = cacheOnly ? [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+            : WKWebsiteDataStore.allWebsiteDataTypes()
+        await store.removeData(ofTypes: types, modifiedSince: .distantPast)
+        showToast(cacheOnly ? "Cache cleared" : "Website data cleared")
     }
 
     // MARK: - Private browsing
@@ -1791,7 +1819,7 @@ final class BrowserModel {
         Self.saveQueue.sync { try? store.saveSession(snapshot) }
     }
 
-    /// Encrypted DNS (Settings > Privacy and blocking > Secure DNS).
+    /// Encrypted DNS (Settings > Privacy & Protection > Secure DNS).
     @ObservationIgnored let secureDNS = SecureDNS()
 
     /// Trackers blocked per day (normal tabs only), for Settings > Privacy Report.
@@ -1845,8 +1873,7 @@ extension BrowserModel: WebTabHost {
     }
 
     func scriptletSource(for url: URL?, mode: BrowsingMode) -> String? {
-        guard settings.pageFiltering, countsResources(for: url, mode: mode),
-              protection(for: url, mode: mode).pageFilteringDisabled != true else { return nil }
+        guard shields(for: url, mode: mode).scripts else { return nil }
         return blocker.scriptletSource(for: url)
     }
 
@@ -2053,7 +2080,7 @@ extension BrowserModel: WebTabHost {
         let delay = max(0, 4 - (CACurrentMediaTime() - launchTime))
         matcherScheduled = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            guard let self else { return }
+            guard let self, !Task.isCancelled else { return }
             self.matcherScheduled = nil
             self.blocker.prepareMatcher(enabled: self.settings.enabledFilterLists)
         }
@@ -2063,7 +2090,7 @@ extension BrowserModel: WebTabHost {
         let pending = pendingResourceCounts
         pendingResourceCounts = []
         for (box, resources, pageURL) in pending {
-            guard let webTab = box.value, webTab.url?.host == pageURL.host else { continue }
+            guard let webTab = box.value, webTab.url == pageURL else { continue }
             self.webTab(webTab, loadedResources: resources, pageURL: pageURL)
         }
     }

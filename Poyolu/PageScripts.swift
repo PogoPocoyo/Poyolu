@@ -132,7 +132,8 @@ enum PageScripts {
       window.__poyoluObserver = true;
       const handler = window.webkit?.messageHandlers?.poyoluResources;
       if (!handler) { return; }
-      const LIMIT = 3000;
+      const LIMIT = 1200;
+      const WINDOW_MS = 12000;
       const seen = new Set(), queue = new Set();
       const selector = 'img[src],script[src],iframe[src],frame[src],link[href],video[src],audio[src],source[src]';
       const types = { IMG: 'image', SCRIPT: 'script', IFRAME: 'document', FRAME: 'document',
@@ -145,15 +146,11 @@ enum PageScripts {
         if (pending.length) { handler.postMessage(pending); pending = []; }
       };
       const report = (url, type) => {
-        if (seen.size >= LIMIT || !url || seen.has(url) || !/^https?:/i.test(url)) { return; }
+        if (stopped || seen.size >= LIMIT || !url || seen.has(url) || !/^https?:/i.test(url)) { return; }
         seen.add(url);
         pending.push({ u: url, t: type });
         if (!timer) { timer = setTimeout(flush, 400); }
-        if (seen.size === LIMIT) {
-          observer.disconnect();
-          queue.clear();
-          clearTimeout(scanTimer);
-        }
+        if (seen.size === LIMIT) { finish(true); }
       };
       const resource = el => {
         const type = el.tagName === 'LINK' && (el.rel || '').toLowerCase().includes('stylesheet')
@@ -165,7 +162,7 @@ enum PageScripts {
         if (seen.size >= LIMIT || !root.firstElementChild) { return; }
         for (const el of root.querySelectorAll(selector)) {
           resource(el);
-          if (seen.size >= LIMIT) { break; }
+          if (stopped || seen.size >= LIMIT) { break; }
         }
       };
       const drain = () => {
@@ -174,13 +171,13 @@ enum PageScripts {
         for (const node of queue) {
           queue.delete(node);
           scan(node);
-          if (--left === 0 || seen.size >= LIMIT) { break; }
+          if (stopped || --left === 0 || seen.size >= LIMIT) { break; }
         }
         if (queue.size) { scanTimer = setTimeout(drain, 250); }
       };
       const observer = new MutationObserver(mutations => {
         for (const m of mutations) {
-          if (seen.size >= LIMIT) { return; }
+          if (stopped || seen.size >= LIMIT) { return; }
           if (m.type === 'attributes') { resource(m.target); continue; }
           for (const node of m.addedNodes) {
             if (node.nodeType !== 1) { continue; }
@@ -193,21 +190,64 @@ enum PageScripts {
         }
         if (queue.size && !scanTimer) { scanTimer = setTimeout(drain, 250); }
       });
-      observer.observe(document.documentElement, { childList: true, subtree: true,
-                        attributes: true, attributeFilter: ['src', 'href'] });
-      const initial = () => {
-        if (seen.size >= LIMIT) { return; }
-        scan(document);
-        if (seen.size >= LIMIT) { return; }
-        for (const entry of performance.getEntriesByType('resource')) {
-          report(entry.name, initiators[entry.initiatorType] || 'raw');
-          if (seen.size >= LIMIT) { break; }
+      let deadline = null, initialDone = false, stopped = false;
+      const finish = deliver => {
+        stopped = true;
+        observer.disconnect();
+        queue.clear();
+        clearTimeout(scanTimer);
+        clearTimeout(timer);
+        clearTimeout(deadline);
+        if (deliver) flush();
+        pending = [];
+        seen.clear();
+        document.removeEventListener('visibilitychange', visibility);
+        window.removeEventListener('pagehide', leave);
+        window.__poyoluStopEstimate = null;
+        window.__poyoluObserver = false;
+      };
+      const leave = () => finish(false);
+      const visibility = () => {
+        if (document.hidden) {
+          observer.disconnect();
+          queue.clear();
+          clearTimeout(scanTimer);
+          scanTimer = null;
+          return;
+        }
+        if (stopped) return;
+        observer.observe(document.documentElement, { childList: true, subtree: true,
+                         attributes: true, attributeFilter: ['src', 'href'] });
+        if (!initialDone) {
+          if (window.requestIdleCallback) window.requestIdleCallback(initial, { timeout: 250 });
+          else setTimeout(initial, 32);
         }
       };
-      if (window.requestIdleCallback) { window.requestIdleCallback(initial, { timeout: 250 }); }
-      else { setTimeout(initial, 32); }
+      const initial = () => {
+        if (initialDone || stopped || document.hidden || seen.size >= LIMIT) return;
+        initialDone = true;
+        scan(document);
+        if (stopped || seen.size >= LIMIT) { return; }
+        for (const entry of performance.getEntriesByType('resource')) {
+          report(entry.name, initiators[entry.initiatorType] || 'raw');
+          if (stopped || seen.size >= LIMIT) { break; }
+        }
+      };
+      window.__poyoluStopEstimate = leave;
+      document.addEventListener('visibilitychange', visibility);
+      window.addEventListener('pagehide', leave, {once:true});
+      deadline = setTimeout(() => finish(true), WINDOW_MS);
+      visibility();
     })();
     """#
+
+    private static let lowPowerEstimate = pageObserver
+        .replacingOccurrences(of: "const LIMIT = 1200;", with: "const LIMIT = 300;")
+        .replacingOccurrences(of: "const WINDOW_MS = 12000;", with: "const WINDOW_MS = 4000;")
+
+    static func resourceEstimate(lowPower: Bool) -> String {
+        lowPower ? lowPowerEstimate : pageObserver
+    }
 
     /// Picture in Picture for the page's video: the one playing, else the
     /// largest one on screen. "enter" (auto, on leaving the app) only

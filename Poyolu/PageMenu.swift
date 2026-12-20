@@ -55,12 +55,6 @@ struct PageMenuContent: View {
             }
 
             Section {
-                if model.settings.contentBlocking {
-                    let enabled = model.selectedProtection.blockingEnabled != false
-                    Toggle(isOn: Binding(get: { enabled }, set: { _ in model.toggleBlockingForSelectedSite() })) {
-                        Label(blockingTitle(enabled: enabled), systemImage: enabled ? "shield.lefthalf.filled" : "shield.slash")
-                    }
-                }
                 if model.canStaySignedInOnSelectedSite, let site = model.selectedSite {
                     Toggle(isOn: Binding(get: { model.isSelectedSiteSignInException },
                                          set: { _ in model.toggleStaySignedInForSelectedSite() })) {
@@ -88,9 +82,4 @@ struct PageMenuContent: View {
         }
     }
 
-    private func blockingTitle(enabled: Bool) -> String {
-        guard enabled else { return "Blocking Off for This Site" }
-        let count = model.selectedWebTab?.blockedCount ?? 0
-        return count > 0 ? "Blocking On · about \(count) blocked" : "Blocking On"
-    }
 }

@@ -299,7 +299,7 @@ struct SpotPageMenu: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint(siteOpen ? "Hides this site's settings" : "Shows this site's settings")
-            if siteOpen { siteControls(blocking: blocking, blocked: blocked, tint: tint, shrink: shrink) }
+            if siteOpen { siteControls(tint: tint, shrink: shrink) }
         }
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ink.opacity(0.08)))
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -307,7 +307,7 @@ struct SpotPageMenu: View {
         .opacity(url == nil ? 0.45 : 1)
     }
 
-    @ViewBuilder private func siteControls(blocking: Bool, blocked: Int, tint: Bool, shrink: Bool) -> some View {
+    @ViewBuilder private func siteControls(tint: Bool, shrink: Bool) -> some View {
         Group {
             divider
             HStack(spacing: 12) {
@@ -321,11 +321,6 @@ struct SpotPageMenu: View {
             divider
             toggleRow("JavaScript", symbol: "curlybraces", on: model.isJavaScriptOnForSelectedSite) {
                 model.toggleJavaScriptForSelectedSite()
-            }
-            divider
-            toggleRow("Block Trackers",
-                      symbol: "shield.lefthalf.filled", on: blocking) {
-                if model.settings.contentBlocking { model.toggleBlockingForSelectedSite() }
             }
             divider
             toggleRow("Dark Page", symbol: "moon", on: model.isDarkPageOnForSelectedSite) {

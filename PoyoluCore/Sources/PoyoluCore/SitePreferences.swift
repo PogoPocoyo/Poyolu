@@ -27,6 +27,27 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     public var blockingEnabled: Bool?
     public var pageFilteringDisabled: Bool?
     public var bannerDismissalDisabled: Bool?
+    public var linkCleaningDisabled: Bool?
+    public var denyCamera: Bool?
+    public var denyMicrophone: Bool?
+    public var denyLocation: Bool?
+
+    public var hasShieldOverrides: Bool {
+        blockingEnabled != nil || pageFilteringDisabled != nil || bannerDismissalDisabled != nil ||
+        linkCleaningDisabled != nil || javaScript != nil || denyCamera != nil ||
+        denyMicrophone != nil || denyLocation != nil
+    }
+
+    public mutating func resetShields() {
+        blockingEnabled = nil
+        pageFilteringDisabled = nil
+        bannerDismissalDisabled = nil
+        linkCleaningDisabled = nil
+        javaScript = nil
+        denyCamera = nil
+        denyMicrophone = nil
+        denyLocation = nil
+    }
     /// False turns JavaScript off for the site.
     public var javaScript: Bool?
     /// The user's own CSS for the site, added to every page of it.
@@ -47,8 +68,7 @@ public struct SitePreferences: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        darkMode == nil && desktopSite == nil && forceDesktopLayout == nil && zoom == nil && blockingEnabled == nil && javaScript == nil
-            && pageFilteringDisabled == nil && bannerDismissalDisabled == nil && customCSS == nil && hiddenSelectors == nil
+        darkMode == nil && desktopSite == nil && forceDesktopLayout == nil && zoom == nil && !hasShieldOverrides && customCSS == nil && hiddenSelectors == nil
     }
 }
 
@@ -73,12 +93,16 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
     public func blockingEnabled(for url: URL?) -> Bool { preferences(for: url).blockingEnabled ?? true }
     public func javaScriptEnabled(for url: URL?) -> Bool { preferences(for: url).javaScript ?? true }
 
+    public var shieldExceptions: [String] {
+        sites.filter { $0.value.hasShieldOverrides }.map(\.key).sorted()
+    }
+
     /// Sites where the user turned blocking off.
     public var blockingDisabledSites: [String] {
         sites.filter { $0.value.blockingEnabled == false }.map(\.key).sorted()
     }
 
-    public mutating func update(for url: URL?, _ change: (inout SitePreferences) -> Void) {
+    public mutating func update(for url: URL?, javaScriptDefault: Bool = true, _ change: (inout SitePreferences) -> Void) {
         guard let site = SiteKey.site(for: url) else { return }
         var prefs = sites[site] ?? SitePreferences()
         change(&prefs)
@@ -91,7 +115,7 @@ public struct SitePreferenceStore: Codable, Equatable, Sendable {
         if prefs.desktopSite == false { prefs.desktopSite = nil }
         if prefs.forceDesktopLayout == false { prefs.forceDesktopLayout = nil }
         if prefs.blockingEnabled == true { prefs.blockingEnabled = nil }
-        if prefs.javaScript == true { prefs.javaScript = nil }
+        if prefs.javaScript == javaScriptDefault { prefs.javaScript = nil }
         sites[site] = prefs.isEmpty ? nil : prefs
     }
 

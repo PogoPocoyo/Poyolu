@@ -91,6 +91,9 @@ enum PageTools {
       var pending = null, expiry = null, roots = new Set(), done = false;
       var stop = function() {
         done = true;
+        document.removeEventListener('visibilitychange', visibility);
+        window.__poyoluStopBanners = null;
+        window.__poyoluCookies = false;
         observer.disconnect();
         clearTimeout(pending);
         clearTimeout(expiry);
@@ -103,7 +106,7 @@ enum PageTools {
       };
       var check = function() {
         pending = null;
-        if (done) { return; }
+        if (done || document.hidden) { return; }
         var candidates = new Set();
         for (var root of roots) {
           if (!root.isConnected) { continue; }
@@ -173,13 +176,24 @@ enum PageTools {
         }
         if (roots.size && !pending) { pending = setTimeout(check, 250); }
       });
-      var start = function() {
+      var visibility = function() {
+        if (done) return;
+        if (document.hidden) {
+          observer.disconnect(); roots.clear(); clearTimeout(pending); pending = null;
+          return;
+        }
         roots.add(document);
         observer.observe(document.documentElement, { childList: true, subtree: true });
-        expiry = setTimeout(stop, 15000);
         if (window.requestIdleCallback) { window.requestIdleCallback(check, { timeout: 150 }); }
         else { pending = setTimeout(check, 32); }
       };
+      var start = function() {
+        if (done) return;
+        expiry = setTimeout(stop, 15000);
+        document.addEventListener('visibilitychange', visibility);
+        visibility();
+      };
+      window.__poyoluStopBanners = stop;
       if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', start, { once: true }); }
       else { start(); }
     })();

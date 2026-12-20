@@ -10,7 +10,7 @@ protocol WebTabHost: AnyObject {
     func contentRuleLists(for url: URL?, mode: BrowsingMode) -> [WKContentRuleList]
     func countsResources(for url: URL?, mode: BrowsingMode) -> Bool
     func blocksPopup(_ destination: URL, from page: URL, mode: BrowsingMode) -> Bool
-    func dismissBanners(for url: URL?, mode: BrowsingMode) -> Bool
+    func shields(for url: URL?, mode: BrowsingMode) -> ShieldPolicy
     var externalAppSetting: ExternalAppSetting { get }
     func sitePreferences(for url: URL?) -> SitePreferences
     func hiddenItems(for url: URL?, mode: BrowsingMode) -> [String]
@@ -33,10 +33,6 @@ protocol WebTabHost: AnyObject {
     var darkPagesEverywhere: Bool { get }
     /// Settings: HTTPS-only mode.
     var httpsOnly: Bool { get }
-    /// Settings: strip tracking parameters (utm_ and friends) from links.
-    var cleanLinks: Bool { get }
-    /// Settings: close cookie banners, choosing "reject" where offered.
-    var dismissCookieBanners: Bool { get }
     /// The person hid an item with Hide Distracting Items.
     func webTab(_ tab: WebTab, hidItem selector: String, on url: URL)
     /// "Copy Link to Highlight" from the text selection menu.
@@ -562,6 +558,26 @@ final class WebTab: NSObject, Identifiable {
     /// Rebuilds the scripts later loads of this page start with.
     func refreshPageScripts() { prepareScripts(for: url) }
 
+    func refreshShieldSettings() {
+        let previous = installedScripts
+        refreshPageScripts()
+        guard let installedScripts, webView.url != nil else { return }
+        if installedScripts.cookies != previous?.cookies {
+            let banners = installedScripts.cookies ? PageTools.cookieBanners : "window.__poyoluStopBanners?.()"
+            webView.evaluateJavaScript(banners, in: nil, in: Self.observationWorld, completionHandler: nil)
+        }
+        let current = installedScripts.countResources
+        guard current != previous?.countResources else { return }
+        let change = current ? PageScripts.resourceEstimate(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                             : "window.__poyoluStopEstimate?.()"
+        webView.evaluateJavaScript(change, in: nil, in: Self.observationWorld, completionHandler: nil)
+        if !current {
+            countedResources.removeAll()
+            blockedHosts.removeAll()
+            blockedCount = 0
+        }
+    }
+
     private struct Scripts: Equatable {
         let countResources: Bool
         let viewport: String?
@@ -579,13 +595,14 @@ final class WebTab: NSObject, Identifiable {
         let hidden = host?.hiddenItems(for: url, mode: mode) ?? []
         let forced = host?.desktopLayout(for: url, mode: mode) == .forced
         let dark = prefs.darkMode ?? (host?.darkPagesEverywhere ?? false)
+        let policy = host?.shields(for: url, mode: mode)
         let scripts = Scripts(
-            countResources: host?.countsResources(for: url, mode: mode) == true,
+            countResources: url?.host != nil && policy?.estimates == true,
             viewport: forced ? url.flatMap(PageScripts.forceDesktopViewport(for:)) : nil,
             dark: dark ? PageScripts.setDarkMode(true, auto: prefs.darkMode == nil) : nil,
             scriptlets: host?.scriptletSource(for: url, mode: mode),
             watchPasskeys: host?.passkeysAvailable == false,
-            cookies: host?.dismissBanners(for: url, mode: mode) == true,
+            cookies: policy?.banners == true,
             style: prefs.customCSS?.isEmpty == false || !hidden.isEmpty
                 ? PageTools.siteStyle(css: prefs.customCSS, hidden: hidden) : nil)
         // Compare the complete sources, including the URL guard in scriptlets.
@@ -594,7 +611,8 @@ final class WebTab: NSObject, Identifiable {
         installedScripts = scripts
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
-        let observer = scripts.countResources ? PageScripts.pageObserver : PageScripts.interactions
+        let observer = scripts.countResources
+            ? PageScripts.resourceEstimate(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled) : PageScripts.interactions
         controller.addUserScript(WKUserScript(source: observer, injectionTime: .atDocumentEnd,
                                               forMainFrameOnly: true, in: Self.observationWorld))
         if let viewport = scripts.viewport {
@@ -646,11 +664,11 @@ final class WebTab: NSObject, Identifiable {
     fileprivate func receivedResources(_ body: Any) {
         // A page reports at most a few thousand addresses (see pageObserver);
         // past that, counting them isn't worth the work.
-        guard let pageURL = url, host?.countsResources(for: pageURL, mode: mode) == true, countedResources.count < 3000,
+        guard let pageURL = url, host?.countsResources(for: pageURL, mode: mode) == true, countedResources.count < 1200,
               let entries = body as? [[String: String]] else { return }
         var resources: [(URL, FilterResourceType)] = []
         for entry in entries {
-            if countedResources.count >= 3000 { break }
+            if countedResources.count >= 1200 { break }
             guard let string = entry["u"], countedResources.insert(string).inserted,
                   let resourceURL = URL(string: string) else { continue }
             resources.append((resourceURL, FilterResourceType(rawValue: entry["t"] ?? "") ?? .raw))
@@ -752,7 +770,7 @@ extension WebTab {
         webView.evaluateJavaScript(PageTools.highlightFragment) { [weak self] result, _ in
             onMain {
                 guard let self, let fragment = result as? String, !fragment.isEmpty else { return }
-                let base = (self.host?.cleanLinks ?? true) ? LinkCleaner.clean(pageURL) : pageURL
+                let base = (self.host?.shields(for: pageURL, mode: self.mode).cleanLinks ?? true) ? LinkCleaner.clean(pageURL) : pageURL
                 var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)
                 parts?.fragment = nil
                 guard let plain = parts?.string, let link = URL(string: plain + "#:~:" + fragment) else { return }
@@ -918,7 +936,7 @@ extension WebTab: WKNavigationDelegate {
         // site that redirects straight back to them is let through, so it
         // can't loop.
         let kind = navigationAction.navigationType
-        if host?.cleanLinks == true, (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
+        if host?.shields(for: destination, mode: mode).cleanLinks == true, (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
            kind != .backForward, kind != .reload, kind != .formSubmitted, kind != .formResubmitted {
             let cleaned = LinkCleaner.clean(destination)
             if cleaned != destination, cleaned != lastCleanedLink {
@@ -936,7 +954,8 @@ extension WebTab: WKNavigationDelegate {
         if pageFinishedLoading, type == .other,
            (mode == .private || SiteKey.site(for: url) != SiteKey.site(for: destination)) {
             let seconds = await secondsSinceUserInteraction()
-            if LinkPolicy.isUnsolicitedRedirect(from: url, to: destination, isMainFrame: true,
+            if host?.shields(for: url, mode: mode).popups != false,
+               LinkPolicy.isUnsolicitedRedirect(from: url, to: destination, isMainFrame: true,
                                                 isLinkActivation: false, isFormOrHistory: false,
                                                 pageFinishedLoading: true, secondsSinceUserInteraction: seconds) {
                 stoppedNavigations += 1
@@ -971,7 +990,7 @@ extension WebTab: WKNavigationDelegate {
         applyContentMode(for: destination, to: preferences)
         // JavaScript can be turned off per site from the page menu (Poyolu's
         // own page helpers, like dark mode, pause there too).
-        preferences.allowsContentJavaScript = host?.sitePreferences(for: destination).javaScript ?? true
+        preferences.allowsContentJavaScript = host?.shields(for: destination, mode: mode).javaScript ?? true
         return (.allow, preferences)
     }
 
@@ -1087,6 +1106,34 @@ extension WebTab: WKNavigationDelegate {
 // MARK: - UI
 
 extension WebTab: WKUIDelegate {
+    // A policy can refuse a request. It never grants access without WebKit.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        guard let host else { decisionHandler(.deny); return }
+        let policy = host.shields(for: webView.url, mode: mode)
+        let requester = host.shields(for: frame.request.url, mode: mode)
+        let camera = policy.denyCamera || requester.denyCamera
+        let mic = policy.denyMicrophone || requester.denyMicrophone
+        switch type {
+        case .camera: decisionHandler(camera ? .deny : .prompt)
+        case .microphone: decisionHandler(mic ? .deny : .prompt)
+        case .cameraAndMicrophone: decisionHandler(camera || mic ? .deny : .prompt)
+        @unknown default: decisionHandler(.deny)
+        }
+    }
+
+    @available(iOS 27.0, *)
+    @objc(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:)
+    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        guard let host else { decisionHandler(.deny); return }
+        let deny = host.shields(for: webView.url, mode: mode).denyLocation ||
+            host.shields(for: frame.request.url, mode: mode).denyLocation
+        decisionHandler(deny ? .deny : .prompt)
+    }
+
     /// Long-pressing a link shows ONE menu, the system's, with Quick Peek as
     /// its preview (the real page, loading live) and Poyolu's own actions
     /// under it. (Returning nil here would show WebKit's own link menu,
@@ -1145,7 +1192,7 @@ extension WebTab: WKUIDelegate {
     private func share(_ url: URL) {
         guard var top = webView.window?.rootViewController else { return }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
-        let link = host?.cleanLinks == true ? LinkCleaner.clean(url) : url
+        let link = host?.shields(for: url, mode: mode).cleanLinks == true ? LinkCleaner.clean(url) : url
         let sheet = UIActivityViewController(activityItems: [link], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = webView
         sheet.popoverPresentationController?.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY,

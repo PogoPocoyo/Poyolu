@@ -77,7 +77,17 @@ final class ContentBlocker {
     }
 
     /// Bump when the parser or compiler changes what they produce.
-    static let compilerVersion = "6"
+    static let compilerVersion = "7"
+    @ObservationIgnored var plan = ShieldRules(BrowserSettings())
+    @ObservationIgnored var collectEstimates = true {
+        didSet {
+            if !collectEstimates {
+                matcherTask?.cancel()
+                matcherTask = nil
+                matcher = nil
+            }
+        }
+    }
     @ObservationIgnored private var compileGeneration = 0
 
     private struct ScriptletCache: Codable, Sendable {
@@ -241,7 +251,7 @@ final class ContentBlocker {
     /// What the compiled lists were built from: the compiler, the enabled
     /// lists and each downloaded file's size and date.
     private func fingerprint(enabled ids: [String], changes: [String: UUID] = [:]) -> String {
-        var parts = ["v\(Self.compilerVersion)"]
+        var parts = ["v\(Self.compilerVersion)", plan.fingerprint]
         for id in ids {
             let attributes = try? FileManager.default.attributesOfItem(atPath: listURL(id, changes: changes).path)
             let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1
@@ -295,7 +305,8 @@ final class ContentBlocker {
     /// Builds the matcher used for the tracker counts in the background. Only
     /// needed after lists were restored from the cache.
     func prepareMatcher(enabled ids: [String]) {
-        guard matcher == nil, matcherTask == nil, !isCompiling else { return }
+        guard collectEstimates, matcher == nil, matcherTask == nil, !isCompiling else { return }
+        let plan = self.plan
         let sources = ids.map { listURL($0) }
         matcherTask = Task { [weak self] in
             let built = await Task.detached(priority: .background) { () -> FilterMatcher in
@@ -307,7 +318,7 @@ final class ContentBlocker {
                     combined.append(FilterParser.parse(text))
                 }
                 if !found, !sources.isEmpty { combined = FilterParser.parse(FilterListCatalog.starterRules) }
-                if ids.contains("ubo-quick") { combined.append(FilterParser.parse(ProtectionRules.supplemental)) }
+                plan.apply(to: &combined, ids: ids)
                 return FilterMatcher(filters: combined.effectiveNetwork)
             }.value
             guard let self, !Task.isCancelled else { return }
@@ -341,6 +352,7 @@ final class ContentBlocker {
             onRuleListsChanged?([])
             return
         }
+        let plan = self.plan
         let sources: [(String, URL?)] = ids.map { ($0, listURL($0, changes: changes)) }
         let fingerprint = fingerprint(enabled: ids, changes: changes)
         let task = Task { [weak self] in
@@ -365,7 +377,7 @@ final class ContentBlocker {
                 if perList.isEmpty, !sources.isEmpty {
                     combined = FilterParser.parse(FilterListCatalog.starterRules)
                 }
-                if ids.contains("ubo-quick") { combined.append(FilterParser.parse(ProtectionRules.supplemental)) }
+                plan.apply(to: &combined, ids: ids)
                 return (perList, combined)
             }.value
             if Task.isCancelled { return }
@@ -436,8 +448,9 @@ final class ContentBlocker {
             self.matcher = nil
             self.onRuleListsChanged?(lists)
             self.removeCompiled(previousIdentifiers)
+            guard self.collectEstimates else { return }
             let matcher = await Task.detached(priority: .utility) { FilterMatcher(filters: network) }.value
-            if Task.isCancelled { return }
+            if Task.isCancelled || !self.collectEstimates { return }
             self.matcher = matcher
             self.onMatcherReady?()
         }

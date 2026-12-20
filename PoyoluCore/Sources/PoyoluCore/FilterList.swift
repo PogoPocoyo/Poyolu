@@ -50,7 +50,9 @@ public enum FilterListCatalog {
                        url: URL(string: "https://filters.adtidy.org/extension/ublock/filters/\(number)\(suffix).txt")!)
     }
 
-    public static let defaultEnabledIDs = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters",
+    public static let defaultEnabledIDs = ["easylist", "easyprivacy", "ubo-filters", "ubo-badware",
+        "ubo-quick", "ag-base", "ag-mobile", "ag-popups", "ag-cookies"]
+    static let previousAdvanced = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters",
         "peter-lowe", "ubo-badware", "ubo-quick", "ag-base", "ag-mobile", "ag-popups"]
     public static let legacyIDs = ["easylist", "easyprivacy", "easylist-cookie", "ubo-filters", "peter-lowe"]
 

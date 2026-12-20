@@ -94,7 +94,6 @@ enum Scriptlets {
           scheduled = true;
           later(flush, 250);
         };
-        document.addEventListener('visibilitychange', schedule);
         const observer = new MutationObserver(records => {
           for (const record of records) {
             if (pending.has(document)) break;
@@ -111,7 +110,15 @@ enum Scriptlets {
           }
           schedule();
         });
-        observer.observe(document, { childList: true, subtree: true });
+        const listen = () => observer.observe(document, { childList: true, subtree: true });
+        document.addEventListener('visibilitychange', () => {
+          if (document.hidden) {
+            observer.disconnect();
+            pending.clear();
+            pending.add(document);
+          } else { listen(); schedule(); }
+        });
+        if (!document.hidden) listen();
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', flush, {once:true});
         else flush();
       };

@@ -1,8 +1,7 @@
 import PoyoluCore
 import SwiftUI
 
-/// Content blocking: master switch, filter lists, updates and sites where
-/// blocking is off.
+/// Filter sources and updates. Protection choices live in Poyolu Shields.
 struct BlockingSettingsView: View {
     @Environment(BrowserModel.self) private var model
 
@@ -12,49 +11,13 @@ struct BlockingSettingsView: View {
     var body: some View {
         let blocker = model.blocker
         Form {
-            Section {
-                Toggle("Block Ads, Trackers and Cookie Banners", isOn: Binding(
-                    get: { model.settings.contentBlocking },
-                    set: { value in model.updateSettings { $0.contentBlocking = value } }))
-            } footer: {
-                Text("Uses WebKit content blockers for network and element-hiding rules, plus scripts for the scriptlet rules Poyolu supports. Some filter syntax can't run on iOS and is skipped; counts are estimates.")
-            }
-
             if model.settings.contentBlocking {
-                Section {
-                    Picker("Protection", selection: Binding(
-                        get: { model.settings.protectionMode },
-                        set: { mode in model.updateSettings { $0.selectProtection(mode) } }
-                    )) {
-                        ForEach(ProtectionMode.allCases, id: \.self) { mode in
-                            Text(mode.rawValue.capitalized).tag(mode)
-                        }
-                    }
-                    Toggle("Scriptlets and extended CSS", isOn: Binding(
-                        get: { model.settings.pageFiltering },
-                        set: { enabled in model.updateSettings {
-                            $0.selectProtection(.custom)
-                            $0.pageFiltering = enabled
-                        } }))
-                    Toggle("Clean tracking parameters", isOn: Binding(
-                        get: { model.cleanLinks }, set: { model.cleanLinks = $0 }))
-                    if model.settings.protectionMode != .standard {
-                        Toggle("Dismiss cookie banners", isOn: Binding(
-                            get: { model.dismissCookieBanners }, set: { model.dismissCookieBanners = $0 }))
-                    }
-                } footer: {
-                    Text(model.settings.protectionMode.summary + " Changing individual lists switches to Custom.")
-                }
                 Section {
                     ForEach(blocker.catalog) { list in
                         Toggle(isOn: Binding(
                             get: { model.settings.enabledFilterLists.contains(list.id) },
                             set: { on in
-                                model.updateSettings { settings in
-                                    settings.selectProtection(.custom)
-                                    settings.enabledFilterLists.removeAll { $0 == list.id }
-                                    if on { settings.enabledFilterLists.append(list.id) }
-                                }
+                                model.updateSettings { $0.setFilter(list.id, enabled: on) }
                             })) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(list.name)
@@ -65,7 +28,9 @@ struct BlockingSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Filter Lists")
+                    Text("Filter lists")
+                } footer: {
+                    Text("Changing a source switches to Custom. Selecting one cookie list replaces the other. Some publishers use syntax WebKit cannot apply.")
                 }
 
                 subscriptionSection
@@ -94,20 +59,11 @@ struct BlockingSettingsView: View {
                     Text("Automatic checks run at launch when lists are due. Low Power Mode defers routine refreshes. Reload open pages to apply script changes.")
                 }
 
-                let disabled = model.sitePreferences.blockingDisabledSites
-                if !disabled.isEmpty {
-                    Section("Blocking Off For") {
-                        ForEach(disabled, id: \.self) { site in
-                            Text(site)
-                        }
-                        .onDelete { offsets in
-                            for index in offsets { model.enableBlocking(on: disabled[index]) }
-                        }
-                    }
-                }
+            } else {
+                Text("Turn on Poyolu Shields in Privacy & Protection to manage filters.")
             }
         }
-        .navigationTitle("Content Blocking")
+        .navigationTitle("Filter lists")
         .navigationBarTitleDisplayMode(.inline)
     }
 

@@ -7,7 +7,8 @@ public enum ProtectionMode: String, Codable, Sendable, CaseIterable {
         switch self {
         case .standard: return ["easylist", "easyprivacy", "ubo-badware"]
         case .advanced: return FilterListCatalog.defaultEnabledIDs
-        case .aggressive: return FilterListCatalog.all.map(\.id)
+        case .aggressive: return FilterListCatalog.defaultEnabledIDs +
+            ["ag-social", "ag-annoyances", "ag-tracking", "ubo-privacy"]
         case .custom: return nil
         }
     }
@@ -15,7 +16,7 @@ public enum ProtectionMode: String, Codable, Sendable, CaseIterable {
         switch self {
         case .standard: return "Native ad, tracker and harmful site filters."
         case .advanced: return "Adds mobile ads, annoyances, video filters and site-specific scripts."
-        case .aggressive: return "All built-in lists, including social widgets. Some pages may break."
+        case .aggressive: return "Adds social filters, extra tracking protection and HTTPS-only mode. Some sites may break."
         case .custom: return "Choose individual lists and page protections."
         }
     }
@@ -23,10 +24,13 @@ public enum ProtectionMode: String, Codable, Sendable, CaseIterable {
 
 extension BrowserSettings {
     public mutating func selectProtection(_ choice: ProtectionMode) {
+        migratedShields = true
         protectionMode = choice
         if let lists = choice.lists {
             enabledFilterLists = lists
             pageFiltering = choice != .standard
+            shields.apply(choice)
+            externalApps = .alwaysAsk
         }
     }
 }
@@ -50,7 +54,8 @@ public struct FilterSubscription: Codable, Sendable, Equatable, Identifiable {
 
 public enum ProtectionRules {
     // The same parser and exception paths handle local rules and subscriptions.
-    public static let supplemental = """
+    public static let supplemental = video + "\n" + extras
+    public static let video = """
     youtube.com,youtube-nocookie.com##+js(poyolu-video)
     youtube.com##ytd-ad-slot-renderer
     youtube.com##ytm-promoted-sparkles-web-renderer
@@ -62,6 +67,8 @@ public enum ProtectionRules {
     ||youtube.com/pagead/
     ||youtube.com/ptracking
     ||youtube.com/get_midroll_info
+    """
+    public static let extras = """
     ||googlesyndication.com/pagead/js/adsbygoogle.js$script,third-party
     ||popads.net^$popup
     ||popcash.net^$popup

@@ -4,6 +4,7 @@ import UIKit
 
 /// The screens inside Settings.
 enum SettingsPane: Hashable {
+    case shieldDetails, shieldExceptions, siteAccess, browsingData
     case root, custom, toolbar, engine, privacy, passwords, advanced, tabs, websites
     case privacyReport, secureDNS, profiles, about, appearance, filters, privateSignIns, downloads, performance
 }
@@ -65,6 +66,14 @@ struct SettingsView: View {
             EnginePane(back: back)
         case .privacy:
             PrivacyPane(open: open, back: back)
+        case .shieldDetails:
+            SettingsFormPane(title: "Adjust protection", back: back) { ShieldDetails() }
+        case .shieldExceptions:
+            SettingsFormPane(title: "Exceptions", back: back) { ShieldExceptions(open: open) }
+        case .siteAccess:
+            SettingsFormPane(title: "Site permissions", back: back) { ShieldPermissions() }
+        case .browsingData:
+            SettingsFormPane(title: "Browsing data", back: back) { ShieldBrowsingData(open: open) }
         case .profiles:
             SpotPane(title: "Sign-in profiles", back: back) { SpotProfilesSettings() }
         case .privacyReport:
@@ -88,7 +97,7 @@ struct SettingsView: View {
                 AdvancedSettingsView(open: open)
             }
         case .filters:
-            SettingsFormPane(title: "Protection", back: back) {
+            SettingsFormPane(title: "Filter lists", back: back) {
                 BlockingSettingsView()
             }
         case .privateSignIns:
@@ -321,12 +330,16 @@ struct SettingsIndex {
         .init("Tabs & Spaces", "Grid or list, size, grouping, sorting and archives", "tab organizer layout card pinned group sort archive", .tabs),
         .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
         .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
-        .init("Privacy and blocking", "Content blocking, clean links and Private tabs", "presets standard strict custom adblock tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Privacy & Protection", "Poyolu Shields and Private browsing", "presets standard advanced aggressive custom shields adblock https only tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Adjust protection", "Customise Shields", "scripts cosmetic youtube popups redirects tracking clean links banners", .shieldDetails),
+        .init("Site permissions", "Control what websites can access", "camera microphone location javascript", .siteAccess),
+        .init("Exceptions", "Review site overrides", "shields allowlist disabled", .shieldExceptions),
+        .init("Browsing data", "Clear history and website data", "delete cookies cache storage", .browsingData),
         .init("Filter lists", "Manage and refresh blocking lists", "easylist tracker adblocking ublock cookie update protection adguard custom subscription", .filters),
         .init("Privacy Report", "Review blocked trackers", "statistics privacy report clear", .privacyReport),
         .init("Secure DNS", "Choose an encrypted DNS provider", "dns cloudflare quad9 network", .secureDNS),
         .init("Private sign-ins", "Manage exceptions for Private browsing", "private sites cookies sign in incognito", .privateSignIns),
-        .init("Websites", "Dark pages, HTTPS and Picture in Picture", "pip video dark shade https only", .websites),
+        .init("Websites", "Dark pages and Picture in Picture", "pip video dark shade", .websites),
         .init("Page tools", "Find Reader, translation, desktop layout and hidden items in the page menu", "translate translating text force desktop hide distracting items restore all", .websites),
         .init("Passwords", "Apple Passwords and AutoFill", "login credential keychain passkeys ios", .passwords),
         .init("Downloads", "Choose where files are saved", "save folder files download", .downloads),
@@ -481,8 +494,8 @@ private struct SettingsRootPane: View {
             }
             category("Browse & protect", step: 2) {
                 SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
-                SpotLinkRow(title: "Privacy and blocking",
-                            value: model.settings.contentBlocking ? "On" : "Off") { open(.privacy) }
+                SpotLinkRow(title: "Privacy & Protection",
+                            value: model.settings.contentBlocking ? model.settings.protectionMode.rawValue.capitalized : "Off") { open(.privacy) }
                 SpotLinkRow(title: "Sign-in profiles", value: model.profiles.label(for: model.profiles.preferredID)) { open(.profiles) }
                 SpotLinkRow(title: "Passwords") { open(.passwords) }
             }
@@ -514,14 +527,7 @@ private struct SettingsRootPane: View {
         .skyRise(step)
     }
 
-    private var websitesSummary: String {
-        switch (model.darkPagesEverywhere, model.httpsOnly) {
-        case (true, true): "Dark, HTTPS only"
-        case (true, false): "Dark pages"
-        case (false, true): "HTTPS only"
-        case (false, false): "Default"
-        }
-    }
+    private var websitesSummary: String { model.darkPagesEverywhere ? "Dark pages" : "Default" }
 
     private var customSubtitle: String {
         let spotlight = background == StartBackground.spotlight.rawValue
@@ -679,9 +685,6 @@ private struct WebsitesPane: View {
                 SpotToggleRow(title: "Dark pages",
                               subtitle: "Darken sites that have no dark look of their own",
                               isOn: model.darkPagesEverywhere) { on in model.darkPagesEverywhere = on }
-                SpotToggleRow(title: "HTTPS-only mode",
-                              subtitle: "Use secure connections, and ask before an insecure site",
-                              isOn: model.httpsOnly) { on in model.httpsOnly = on }
                 SpotToggleRow(title: "Picture in Picture on leaving",
                               subtitle: "A playing video keeps going in a small window when you leave Poyolu",
                               isOn: model.autoPictureInPicture) { on in model.autoPictureInPicture = on }
@@ -695,11 +698,6 @@ private struct WebsitesPane: View {
                         model.darkShade = shade
                     }
                 }
-            }
-            SpotLabel("Site data")
-            SpotGroup {
-                SpotLinkRow(title: "Automatically clear site data",
-                            subtitle: "Choose sites from a sign-in profile") { open(.profiles) }
             }
             SpotLabel("Page tools")
             Text("While viewing a site, open the ··· menu for Reader, Translate Page, Hide Distracting Items and desktop layout options. Available tools depend on the page.")
@@ -719,36 +717,55 @@ private struct PrivacyPane: View {
     let back: () -> Void
 
     var body: some View {
-        SpotPane(title: "Privacy and blocking", back: back) {
-            PrivacyPresetPicker()
-            SpotLabel("Content blocking")
+        SpotPane(title: "Privacy & Protection", back: back) {
+            SpotLabel("Poyolu Shields")
             SpotGroup {
-                SpotToggleRow(title: "Content blocking", subtitle: "Block trackers and ads on every site",
+                SpotToggleRow(title: "Poyolu Shields", subtitle: "Filter ads, trackers and unwanted page content",
                               isOn: model.settings.contentBlocking) { on in
                     model.updateSettings { $0.contentBlocking = on }
                 }
-                SpotLinkRow(title: "Protection & filter lists", value: model.settings.protectionMode.rawValue.capitalized) { open(.filters) }
-                SpotLinkRow(title: "Privacy Report", subtitle: "Trackers blocked in the last 7 days",
-                            value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
+                if model.settings.contentBlocking {
+                    ForEach(ProtectionMode.allCases, id: \.self) { mode in
+                        SettingsChoiceRow(title: mode.rawValue.capitalized, subtitle: mode.summary,
+                                          selected: model.settings.protectionMode == mode) {
+                            model.updateSettings { $0.selectProtection(mode) }
+                            if mode == .custom { open(.shieldDetails) }
+                        }
+                    }
+                }
             }
-            SpotLabel("Tracking protection")
+            if model.settings.contentBlocking {
+                SpotLabel("Ads, trackers & website privacy")
+                SpotGroup {
+                    SpotLinkRow(title: "Adjust protection", subtitle: "Scripts, popups, clean links and cookie banners") {
+                        open(.shieldDetails)
+                    }
+                    SpotLinkRow(title: "Filter lists", value: "\(model.settings.enabledFilterLists.count)") { open(.filters) }
+                }
+            }
+            SpotLabel("Connections & permissions")
             SpotGroup {
-                SpotToggleRow(title: "Clean links", subtitle: "Remove tracking bits like utm_ from links you open, copy and share",
-                              isOn: model.cleanLinks) { on in
-                    model.cleanLinks = on
-                }
-                SpotToggleRow(title: "Close cookie banners", subtitle: "Reject cookies where a site lets you, and hide the banner",
-                              isOn: model.dismissCookieBanners) { on in
-                    model.dismissCookieBanners = on
-                }
+                SpotToggleRow(title: "HTTPS-only mode", subtitle: "Ask before using an insecure connection",
+                              isOn: model.httpsOnly) { on in model.customizeShields { $0.httpsOnly = on } }
                 SpotLinkRow(title: "Secure DNS", subtitle: "Encrypted lookups through a provider you pick",
                             value: model.secureDNS.provider == .off ? "Off" : model.secureDNS.provider.name) { open(.secureDNS) }
+                SpotLinkRow(title: "Site permissions", subtitle: "JavaScript, camera, microphone and location") { open(.siteAccess) }
+            }
+            SpotLabel("Activity & exceptions")
+            SpotGroup {
+                SpotLinkRow(title: "Privacy Report", subtitle: "Estimated matches in the last 7 days",
+                            value: "\(model.privacyReport.weekTotal())") { open(.privacyReport) }
+                SpotLinkRow(title: "Exceptions", subtitle: "Site overrides and private sign-ins",
+                            value: "\(model.sitePreferences.shieldExceptions.count + model.privateSignIns.sites.count)") {
+                    open(.shieldExceptions)
+                }
+                SpotLinkRow(title: "Browsing data", subtitle: "History, cookies, cache and automatic clearing") { open(.browsingData) }
             }
             SpotLabel("Links to other apps")
             SpotGroup {
                 ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
                     SettingsChoiceRow(title: setting.displayName, selected: model.settings.externalApps == setting) {
-                        model.updateSettings { $0.externalApps = setting }
+                        model.updateSettings { $0.selectProtection(.custom); $0.externalApps = setting }
                     }
                 }
             }
@@ -758,7 +775,7 @@ private struct PrivacyPane: View {
                               isOn: model.settings.lockPrivateTabs) { on in
                     model.updateSettings { $0.lockPrivateTabs = on }
                 }
-                SpotLinkRow(title: "Private sign-ins", value: "\(model.privateSignIns.sites.count)") { open(.privateSignIns) }
+                SpotLinkRow(title: "Sign-in exceptions", subtitle: "Manage sites that stay signed in") { open(.shieldExceptions) }
             }
             Text("Private tabs never appear in history, backups or restored tabs.")
                 .font(.system(size: 13))
@@ -1268,7 +1285,7 @@ private struct PrivacyReportPane: View {
                 .buttonStyle(.plain)
             }
             .padding(.top, 22)
-            Text("Counts trackers that content blocking stopped in normal tabs. Private tabs aren't counted.")
+            Text("Estimated matches from normal tabs. Private tabs are excluded.")
                 .font(.system(size: 13))
                 .foregroundStyle(Spot.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1337,45 +1354,5 @@ private struct SecureDNSPane: View {
                 .padding(.top, 10)
         }
         .task { await dns.refresh() }
-    }
-}
-
-private struct PrivacyPresetPicker: View {
-    @Environment(BrowserModel.self) private var model
-    @AppStorage("privacy.custom") private var manual = false
-
-    private func lists(_ strict: Bool) -> [String] {
-        strict ? FilterListCatalog.all.map(\.id) : FilterListCatalog.defaultEnabledIDs
-    }
-
-    private func matches(_ strict: Bool) -> Bool {
-        let settings = model.settings
-        return settings.contentBlocking && settings.externalApps == .alwaysAsk &&
-            model.cleanLinks && model.dismissCookieBanners && model.httpsOnly == strict &&
-            Set(settings.enabledFilterLists) == Set(lists(strict))
-    }
-
-    private func apply(_ strict: Bool) {
-        manual = false
-        model.cleanLinks = true
-        if !model.dismissCookieBanners { model.dismissCookieBanners = true }
-        model.httpsOnly = strict
-        model.updateSettings {
-            $0.contentBlocking = true
-            $0.selectProtection(strict ? .aggressive : .advanced)
-            $0.externalApps = .alwaysAsk
-        }
-    }
-
-    var body: some View {
-        SpotLabel("Privacy preset")
-        SpotGroup {
-            SettingsChoiceRow(title: "Balanced", subtitle: "Advanced filtering, clean links, close banners and ask before opening apps. HTTPS-only off.",
-                              selected: !manual && matches(false)) { apply(false) }
-            SettingsChoiceRow(title: "Strict", subtitle: "Adds all filter lists and HTTPS-only. Some sites may break.",
-                              selected: !manual && matches(true)) { apply(true) }
-            SettingsChoiceRow(title: "Custom", subtitle: "Keep current protections and adjust them below.",
-                              selected: manual || (!matches(false) && !matches(true))) { manual = true }
-        }
     }
 }

@@ -17,7 +17,9 @@ final class ProtectionTests: XCTestCase {
         XCTAssertTrue(settings.enabledFilterLists.contains("ubo-badware"))
         settings.selectProtection(.aggressive)
         XCTAssertTrue(settings.pageFiltering)
-        XCTAssertEqual(settings.enabledFilterLists.count, FilterListCatalog.all.count)
+        XCTAssertLessThan(settings.enabledFilterLists.count, FilterListCatalog.all.count)
+        XCTAssertTrue(settings.enabledFilterLists.contains("ag-social"))
+        XCTAssertFalse(settings.enabledFilterLists.contains("peter-lowe"))
         settings.selectProtection(.custom)
         XCTAssertEqual(try JSONDecoder().decode(BrowserSettings.self, from: JSONEncoder().encode(settings)), settings)
     }
