@@ -42,16 +42,26 @@ Privacy & Protection uses the same navigation, group margins and wrapping rules 
 
 ## Performance evidence
 
-Two macOS Actions runs compiled the production Settings index in release mode. Each measured the median of seven batches of 480 queries. The comparison reuses the same entries and checks all result IDs in order.
+Four macOS Actions runs compiled the production Settings index in release mode. Each measured the median of seven batches of 480 queries. The comparison reuses the same entries and checks all result IDs in order.
 
 | Run | Previous algorithm | Cached index | Reduction in elapsed time |
 | --- | ---: | ---: | ---: |
 | [50704184275](https://github.com/PogoPocoyo/Poyolu/actions/runs/50704184275) | 66.75 ms | 28.13 ms | 57.9% |
 | [50704648349](https://github.com/PogoPocoyo/Poyolu/actions/runs/50704648349) | 47.00 ms | 25.41 ms | 45.9% |
+| [50705370416](https://github.com/PogoPocoyo/Poyolu/actions/runs/50705370416) | 86.33 ms | 43.75 ms | 49.3% |
+| [50706852538](https://github.com/PogoPocoyo/Poyolu/actions/runs/50706852538) | 65.84 ms | 36.62 ms | 44.4% |
 
-[Browser regression checks](https://github.com/PogoPocoyo/Poyolu/actions/runs/50704184303) exercised both shades on WebKit and Chromium. Each engine and shade completed 14 checks. Appending 1,000 elements inside the test feed caused zero additional calls to the intercepted style reader. The appearance implementation was unchanged in the final packaging revision.
+[Browser regression checks](https://github.com/PogoPocoyo/Poyolu/actions/runs/50704184303) exercised both shades on WebKit and Chromium. Each engine and shade completed 14 checks. Appending 1,000 elements inside the test feed caused zero additional calls to the intercepted style reader. Later revisions kept the same appearance code.
 
 The page menu checks media immediately and backs off from 1.2 to 6 seconds while open. In Low Power Mode repeat checks wait 6 seconds. Closing the menu or leaving the active scene stops the task. Motion-sensitive or low-power users get a static decorative background. These changes limit repeated work. A real battery comparison needs matched device runs using the [release checklist](UIValidation.md).
+
+## Release verification
+
+The [iPhone build and test suite](https://github.com/PogoPocoyo/Poyolu/actions/runs/50706852538) and [iPhone 15 Pro Max simulator checks](https://github.com/PogoPocoyo/Poyolu/actions/runs/50706852545) used the same [app revision](https://github.com/PogoPocoyo/Poyolu/commit/1394436dbe53e5ec7a05c46b2e64a902f3227830).
+
+- All 142 core tests passed. The unsigned package contained the arm64 browser and share extension. Its SHA-256 matched the uploaded artifact.
+- All five visual references passed, including large text. The 203-frame typing recording had 94 changing frame pairs and zero bright pixels in the two strips around the address field. Two earlier recordings with overlapping results reached 196 and 177 pixels in those same strips. Keep the long-to-short command transition in the fixture.
+- During the 236-frame Dark Page recording the brightest frame averaged 28 out of 255 in the central test region. No bright flash was detected in that sequence. This covers the controlled local test pages. Continue checking real sites and physical devices separately.
 
 ## Future changes
 

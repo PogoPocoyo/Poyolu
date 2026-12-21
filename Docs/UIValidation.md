@@ -42,7 +42,9 @@ On another machine with Pillow and FFmpeg, run `python3 Scripts/check-visuals.py
 - The screenshot comparison resizes to 430 × 932, excludes the status bar, excludes the keyboard in suggestions and focuses on the visible sheet for Shields. Subtracting a blurred version of the image removes broad changes to the underlying wallpaper. This preserves the positions of text, dividers and icons. The mean detail error must stay below 7 and fewer than 4% of pixels may differ by at least 45 levels. A separate contrast check catches blank surfaces.
 - Settings must also differ when Dynamic Type is raised to Accessibility 2. The large-text reference specifically catches detached chevrons and cut-off labels.
 - The Dark Page recording traverses a native dark page, a light page, reload, Back, Forward and a late background change. Every decoded frame must keep the central test area below 110 on a 0–255 brightness scale. The recording starts after the first dark page has loaded. The browser fixtures separately cover startup.
+- Confirm the recorder captures the full sequence. A slow simulator can take several seconds to attach its video encoder. The fixture waits for startup before signalling the app to begin.
 - The typing recording changes the query ten times. More than ten adjacent frame pairs must visibly change in the results area. This detects a hard swap with no intermediate motion. It is a smoke test and cannot certify frame pacing on a phone.
+- Every recorded typing frame also gets checked at one pixel per point. The simulator records the top of the address field in the fixture. The gaps above the field and between the field and the keyboard must stay clear while the command list shrinks. A cluster of 30 or more bright pixels in either strip triggers review. If the fixture moves to a different toolbar or keyboard, update its geometry and recheck a recording with a known overlap.
 
 ### When a check fails
 

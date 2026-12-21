@@ -22,6 +22,7 @@ Use the definitions in [PoyoluMotion](../Poyolu/Design/DesignSystem.swift) for n
 ## Results and input
 
 - Keep a stable identity for each result. Use one ID for the live web search and one for the calculator. A URL identifies a deduplicated destination. Commands and Settings entries occupy separate namespaces. Never use the current query as the identity of the panel.
+- Keep the panel's anchoring frame inside the resize animation. Clip to the available height outside the animation. With a bottom bar the lower edge stays put, even when a long command list suddenly becomes two results. Reverse the anchor for a top bar.
 - Animate structural changes to the ID list. A text edit that leaves the same rows visible should update those labels in place. Scope the animation to the affected view so the caret and keyboard do not join a layout transition.
 - Show local commands, calculator, tabs and pins immediately. Normal browsing waits 100 ms before searching a snapshot of history off the main actor. Return up to five matches and check for cancellation every 64 visits. Before displaying matches, verify the query, current mode and privacy state. Skip history for commands, empty input and Private browsing.
 - Settings and the address command palette share a local search index. Normalize each entry once and normalize each query once. Keep the old matching behavior covered by the [benchmark](../Benchmarks/SettingsSearch.swift).
