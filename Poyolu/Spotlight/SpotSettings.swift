@@ -335,7 +335,7 @@ struct SettingsIndex {
         .init("Tabs & Spaces", "Grid or list, size, grouping, sorting and archives", "tab organizer layout card pinned group sort archive", .tabs),
         .init("Sign-in profiles", "Separate cookies, logins and Spaces", "profile account tab spaces switch sessions", .profiles),
         .init("Automatically clear site data", "Choose sites under a sign-in profile", "auto clear delete remove cookies storage on close", .profiles),
-        .init("Privacy & Protection", "Poyolu Shields and Private browsing", "presets standard advanced aggressive custom shields adblock https only tracking cookies face id passcode lock private incognito", .privacy),
+        .init("Privacy & Protection", "Poyolu Shields and Private browsing", "presets standard advanced aggressive custom shields adblock https only tracking cookies face id passcode lock private incognito share website data sign-ins", .privacy),
         .init("Adjust protection", "Customise Shields", "scripts cosmetic youtube popups redirects tracking clean links banners", .shieldDetails),
         .init("Site permissions", "Control what websites can access", "camera microphone location javascript", .siteAccess),
         .init("Exceptions", "Review site overrides", "shields allowlist disabled", .shieldExceptions),
@@ -703,6 +703,7 @@ private struct WebsitesPane: View {
 // MARK: - Privacy
 
 private struct PrivacyPane: View {
+    @State private var confirmSharingChange = false
     @Environment(BrowserModel.self) private var model
     let open: (SettingsPane) -> Void
     let back: () -> Void
@@ -760,8 +761,25 @@ private struct PrivacyPane: View {
                     }
                 }
             }
-            SpotLabel("Private browsing")
+            SpotLabel("Incognito")
             SpotGroup {
+                SpotToggleRow(title: "Share website data between Private tabs",
+                              subtitle: "Stay signed in across tabs until the last Private page closes. Sign-in exceptions pause while sharing is on.",
+                              isOn: model.settings.sharePrivateWebsiteData) { on in
+                    if model.tabs.hasPrivatePages {
+                        confirmSharingChange = true
+                    } else {
+                        model.updateSettings { $0.sharePrivateWebsiteData = on }
+                    }
+                }
+                .confirmationDialog("Reload Private tabs?", isPresented: $confirmSharingChange, titleVisibility: .visible) {
+                    Button("Reload Private Tabs", role: .destructive) {
+                        model.updateSettings { $0.sharePrivateWebsiteData.toggle() }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Changing stores ends the current Private session. Tabs keep their addresses, but unsaved changes and temporary sign-ins will be lost.")
+                }
                 SpotToggleRow(title: "Lock Private tabs", subtitle: "Face ID or passcode after you leave Poyolu",
                               isOn: model.settings.lockPrivateTabs) { on in
                     model.updateSettings { $0.lockPrivateTabs = on }

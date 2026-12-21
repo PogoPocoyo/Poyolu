@@ -14,8 +14,17 @@ struct CardLiftGesture: UIGestureRecognizerRepresentable {
     let ended: (CGPoint) -> Void
     let cancelled: () -> Void
 
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            recognizer.state == .possible && recognizer.numberOfTouches == 0
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let recognizer = UILongPressGestureRecognizer()
+        recognizer.delegate = context.coordinator
         recognizer.minimumPressDuration = minimumDuration
         recognizer.numberOfTouchesRequired = 1
         recognizer.allowableMovement = 10
@@ -72,4 +81,27 @@ struct CardSwipeGesture: UIGestureRecognizerRepresentable {
         default: break
         }
     }
+}
+
+/// Mounted only after the hold. UIKit keeps the original touch with its
+/// recognizer. Subsequent taps hit this surface instead of opening a card,
+/// pressing its close button, or switching Spaces underneath the first finger.
+struct LiftTapSurface: UIViewRepresentable {
+    let tapped: (CGPoint) -> Void
+
+    final class Surface: UIView {
+        var tapped: ((CGPoint) -> Void)?
+
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            tapped?(gesture.location(in: self))
+        }
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        let surface = Surface()
+        surface.addGestureRecognizer(UITapGestureRecognizer(target: surface, action: #selector(Surface.tap(_:))))
+        return surface
+    }
+
+    func updateUIView(_ view: Surface, context: Context) { view.tapped = tapped }
 }

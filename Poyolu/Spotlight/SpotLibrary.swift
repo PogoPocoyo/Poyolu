@@ -104,7 +104,7 @@ struct LibraryView: View {
                     ForEach(model.recentlyClosed.prefix(5)) { closed in
                         row(title: closed.title.isEmpty ? AddressResolver.displayHost(for: closed.url) : closed.title,
                             subtitle: AddressResolver.displayHost(for: closed.url), meta: "Closed",
-                            symbol: "arrow.uturn.backward", color: spotSiteColor(closed.url)) {
+                            site: closed.url) {
                             withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { model.isShowingLibrary = false }
                             model.reopen(closed)
                         }
@@ -119,7 +119,7 @@ struct LibraryView: View {
                     ForEach(historyEntries) { entry in
                         row(title: entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title,
                             subtitle: AddressResolver.displayHost(for: entry.url), meta: when(entry.visitedAt),
-                            symbol: "link", color: spotSiteColor(entry.url)) { openPage(entry.url) }
+                            site: entry.url) { openPage(entry.url) }
                             .contextMenu {
                                 Button { UIPasteboard.general.url = entry.url } label: { Label("Copy Link", systemImage: "link") }
                                 Button(role: .destructive) { model.removeHistoryEntry(entry.id) } label: {
@@ -140,7 +140,7 @@ struct LibraryView: View {
                     ForEach(records) { record in
                         row(title: record.filename, subtitle: AddressResolver.displayHost(for: record.sourceURL),
                             meta: meta(record), symbol: record.filename.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc",
-                            color: Color.white.opacity(0.16), trailingSpace: record.state == .inProgress ? 38 : 0) {
+                            trailingSpace: record.state == .inProgress ? 38 : 0) {
                             guard record.state == .finished else { return }
                             if let file = model.downloads.previewFile(for: record) {
                                 previewAccess = file
@@ -191,11 +191,16 @@ struct LibraryView: View {
         model.load(url)
     }
 
-    private func row(title: String, subtitle: String, meta: String, symbol: String, color: Color, trailingSpace: CGFloat = 0,
+    private func row(title: String, subtitle: String, meta: String, site: URL? = nil, symbol: String = "doc",
+                     trailingSpace: CGFloat = 0,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                SpotIconSquare(symbol: symbol, color: color, side: 34, radius: 10)
+                if let site {
+                    SiteIcon(url: site, size: 34)
+                } else {
+                    SpotIconSquare(symbol: symbol, color: .white.opacity(0.16), side: 34, radius: 10)
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(PoyoluTypography.result).lineLimit(2)
                     Text(subtitle).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary).lineLimit(1)
@@ -420,7 +425,7 @@ private struct BookmarksSection: View {
             open(bookmark.url)
         } label: {
             HStack(spacing: 12) {
-                SpotIconSquare(symbol: "star.fill", color: spotSiteColor(bookmark.url), side: 34, radius: 10)
+                SiteIcon(url: bookmark.url, size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(bookmark.title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     Text(AddressResolver.displayHost(for: bookmark.url))

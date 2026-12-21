@@ -66,3 +66,13 @@ The [iPhone build and test suite](https://github.com/PogoPocoyo/Poyolu/actions/r
 ## Future changes
 
 For each intentional departure, record the affected screen, the concrete problem, the reason for the decision, alternatives considered where useful, and how to verify it. Include a synthetic example or test when the behaviour is easy to regress. Keep personal pages and user information out of captures.
+
+## Tab overview and Incognito
+
+The selected card used to acquire its whole white border during the instantaneous handoff from the live page to its snapshot. A switch to another tab could also show that tab as selected for one run-loop turn before opening it. Hand off the page and selection together and fade only the ring. A closing card owns its exit offset until the animation completes, so another card can respond immediately.
+
+A second finger can add or remove cards and preview a destination Space. Keep the original grid mounted and make no assignment changes until the holding finger releases. The existing Space move preserves order and whole islands. A partial move detaches only the selected members. The existing Select menu remains available.
+
+Grid and list titles omit the site tile and profile name. Site icons elsewhere come from visited pages. A neutral globe covers missing or blocked images, including pages that have yet to load in this launch. The browser holds icons in memory and gives every Private web view its own cache.
+
+Shared Incognito website data must expire, even for sites with saved exceptions. Pause those exceptions while sharing is enabled and keep their saved stores intact. Ask before changing modes with open Private pages because WebKit requires new web views.

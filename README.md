@@ -17,7 +17,7 @@ Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [des
 
 ### Browsing and organisation
 
-- Open Essentials, pin and reorder sites, and organise tabs into Spaces and collapsible Tab Islands. Select multiple tabs to move or close them. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
+- Open Essentials, pin and reorder sites, and organise tabs into Spaces and collapsible Tab Islands. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
 - Choose the startup view, change the navigation bar and search engine, and use Quick Peek on links. Open the Library for bookmarks, history and downloads.
 - Use Find in Page, Reader, translation, Dark Page, desktop layouts, page zoom and Hide Distracting Items. Copy a link, share it or open it in another browser.
 - Export and import versioned JSON backups through Files. Review the preview before confirming. Credentials, cookies, browsing history and Private data are excluded.
@@ -25,7 +25,7 @@ Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [des
 ### Privacy and site controls
 
 - Poyolu Shields combines WebKit content rules, cosmetic filters, site scripts, clean links, popup controls, cookie banner controls and site permissions. Filter coverage depends on WebKit and the chosen lists. Match counts are estimates.
-- Private tabs use isolated stores by default. Optional controls include a Face ID or passcode lock and Stay Signed In for selected sites. Private downloads only go to the destination you choose. Forget This Site removes matching history and website data.
+- Private tabs use isolated stores by default. Under Settings → Privacy & Protection → Incognito, enable “Share website data between Private tabs” for a temporary shared session. Closing the last Private page clears it. Saved sign-in exceptions pause while sharing is enabled. Optional controls include a Face ID or passcode lock and Stay Signed In for selected sites. Private downloads only go to the destination you choose. Forget This Site removes matching history and website data.
 - Apple Passwords supplies native AutoFill in web forms. Poyolu does not read Apple's credential store. Passkey support depends on the signed app's entitlements. Check Settings → Passwords. Poyolu can offer Safari when a passkey sign-in fails.
 
 ## Repository layout

@@ -159,6 +159,7 @@ final class BrowserModel {
     /// Incremented when a tab's web view is replaced, so views refresh.
     private(set) var webViewRevision = 0
 
+    @ObservationIgnored private var privateSession = PrivateSession<WKWebsiteDataStore>()
     @ObservationIgnored private var webTabs: [UUID: WebTab] = [:]
     @ObservationIgnored private var peekSourceID: UUID?
     @ObservationIgnored private var activePeek: WebTab?
@@ -268,6 +269,16 @@ final class BrowserModel {
         let before = settings
         change(&settings)
         try? stateStore.saveSettings(settings)
+        if before.sharePrivateWebsiteData != settings.sharePrivateWebsiteData {
+            // WebKit fixes the store at initialization. Keep records and IDs,
+            // materializing background pages only when the user selects them.
+            for tab in tabs.tabs(in: .private) {
+                webTabs.removeValue(forKey: tab.id)?.tearDown()
+            }
+            endPrivateSession()
+            webViewRevision += 1
+            if selectedMode == .private { materializeSelectedTab() }
+        }
         let plan = ShieldRules(settings)
         let rebuild = before.contentBlocking != settings.contentBlocking ||
             before.enabledFilterLists != settings.enabledFilterLists || blocker.plan != plan
@@ -321,7 +332,10 @@ final class BrowserModel {
         return webTabs[id]
     }
 
-    func webTab(for id: UUID) -> WebTab? { webTabs[id] }
+    func webTab(for id: UUID) -> WebTab? {
+        _ = webViewRevision
+        return webTabs[id]
+    }
 
     /// Trackers blocked so far across the open tabs' current pages.
     var trackersBlockedInOpenTabs: Int {
@@ -616,7 +630,7 @@ final class BrowserModel {
             return
         }
         guard windowReady, let url = tab.url else { return }
-        let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateSignIns.storeID(for: url) : nil)
+        let webTab = makeWebTab(for: tab, storeID: tab.mode == .private ? privateStoreID(for: url) : nil)
         webTab.load(url)
     }
 
@@ -640,7 +654,7 @@ final class BrowserModel {
     func load(_ url: URL) {
         if tabs.selected == nil { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         guard let tab = tabs.selected else { return }
-        let storeID = tab.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let storeID = tab.mode == .private ? privateStoreID(for: url) : nil
         let webTab: WebTab
         if let existing = webTabs[tab.id], existing.privateStoreID == storeID {
             webTab = existing
@@ -736,10 +750,8 @@ final class BrowserModel {
         webTabs.removeValue(forKey: id)?.tearDown()
         tabs.close(id)
         if closed?.mode == .normal { scheduleSiteCleanup() }
-        if closed?.isPrivate == true && tabs.tabs(in: .private).isEmpty {
-            privateDesktopLayouts.removeAll()
-            privateHiddenItems.removeAll()
-            privateProtection.removeAll()
+        if closed?.isPrivate == true && !tabs.hasPrivatePages {
+            endPrivateSession()
         }
         if tabs.tabs.isEmpty && closed?.isPrivate != true { tabs.open(mode: .normal, profileID: profiles.preferredID) }
         // Closing the selected tab stays in its space, as in Arc: the next
@@ -778,13 +790,30 @@ final class BrowserModel {
         if let id = tabs.selectedID { close(id) }
     }
 
+    private func endPrivateSession() {
+        if activePeek?.mode == .private {
+            closePeek()
+            activePeek?.tearDown()
+            activePeek = nil
+            peekSourceID = nil
+        }
+        if linkPreview?.mode == .private {
+            linkPreview?.tearDown()
+            linkPreview = nil
+        }
+        privateDesktopLayouts.removeAll()
+        privateHiddenItems.removeAll()
+        privateProtection.removeAll()
+        if let retired = privateSession.retire() {
+            retired.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        }
+    }
+
     func closeAllPrivateTabs() {
         for tab in tabs.tabs(in: .private) { webTabs.removeValue(forKey: tab.id)?.tearDown() }
         let wasPrivate = selectedMode == .private
         tabs.closeAll(in: .private)
-        privateDesktopLayouts.removeAll()
-        privateHiddenItems.removeAll()
-        privateProtection.removeAll()
+        endPrivateSession()
         if wasPrivate { tabs.open(mode: .private) }
         materializeSelectedTab()
         webViewRevision += 1
@@ -864,12 +893,19 @@ final class BrowserModel {
         spaces.group(ids.intersection(selectableTabs(in: space)), in: space, name: name, addingTo: target)
     }
 
-    func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID) {
+    func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID, following anchor: UUID? = nil) {
         guard spaces.space(target) != nil, target != source else { return }
         let picked = ids.intersection(selectableTabs(in: source))
         guard !picked.isEmpty else { return }
+        if let anchor, !picked.contains(anchor) || picked != ids { return }
         spaces.moveSelection(picked, from: source, to: target)
-        if let selected = tabs.selectedID, picked.contains(selected) {
+        if let anchor {
+            // A held drop follows its cards. Avoid creating a start page in
+            // the source or loading its neighbour on the way to the target.
+            tabs.select(anchor)
+            materializeSelectedTab()
+            scheduleSave()
+        } else if let selected = tabs.selectedID, picked.contains(selected) {
             // The overview stays in the source Space after a bulk move.
             enterSpace(source)
         }
@@ -927,10 +963,8 @@ final class BrowserModel {
         guard !pages.isEmpty else { return }
         for tab in pages { webTabs.removeValue(forKey: tab.id)?.tearDown() }
         tabs.closePrivateSelection(Set(pages.map(\.id)))
-        if !tabs.tabs(in: .private).contains(where: { $0.url != nil }) {
-            privateDesktopLayouts.removeAll()
-            privateHiddenItems.removeAll()
-            privateProtection.removeAll()
+        if !tabs.hasPrivatePages {
+            endPrivateSession()
             showPrivateStartPage()
         } else {
             materializeSelectedTab()
@@ -1057,7 +1091,7 @@ final class BrowserModel {
             return
         }
         activePeek?.tearDown()
-        let storeID = source.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let storeID = source.mode == .private ? privateStoreID(for: url) : nil
         let peekTab = WebTab(mode: source.mode, privateStoreID: storeID, profileID: source.profileID, host: self)
         peekSourceID = source.tabID
         adoptPeekOnDismiss = false
@@ -1497,6 +1531,7 @@ final class BrowserModel {
     }
 
     func clearHistory(since date: Date?) {
+        SiteIcons.normal.clear()
         pendingTabUndo = nil
         mutateHistory(.clear(date), saveImmediately: true)
         PageShots.shared.removeAll()
@@ -1505,6 +1540,7 @@ final class BrowserModel {
     /// Forget This Site: removes its history (subdomains included), its
     /// per-site settings and its cookies and website data in normal browsing.
     func forgetSite(_ site: String) async {
+        SiteIcons.normal.clear()
         pendingTabUndo = nil
         mutateHistory(.forgetSite(site), saveImmediately: true)
         sitePreferences.forgetSite(site)
@@ -1586,6 +1622,7 @@ final class BrowserModel {
     }
 
     func clearProfileData(cacheOnly: Bool) async {
+        SiteIcons.normal.clear()
         let store = SignInStores.store(for: profiles.preferredID)
         let types: Set<String> = cacheOnly ? [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
             : WKWebsiteDataStore.allWebsiteDataTypes()
@@ -1596,16 +1633,17 @@ final class BrowserModel {
     // MARK: - Private browsing
 
     var canStaySignedInOnSelectedSite: Bool {
-        selectedMode == .private && AddressResolver.isStorableWebURL(selectedTab?.url)
+        !settings.sharePrivateWebsiteData && selectedMode == .private && AddressResolver.isStorableWebURL(selectedTab?.url)
     }
 
     var isSelectedSiteSignInException: Bool {
-        privateSignIns.storeID(for: selectedTab?.url) != nil
+        privateStoreID(for: selectedTab?.url) != nil
     }
 
     /// Stay Signed In: this site's Private tabs get a dedicated persistent
     /// store, kept on this device only and separate from normal browsing.
     func toggleStaySignedInForSelectedSite() {
+        guard canStaySignedInOnSelectedSite else { return }
         guard let tab = selectedTab, tab.mode == .private, let url = tab.url, let site = SiteKey.site(for: url) else { return }
         if privateSignIns.storeID(for: url) != nil {
             Task { await removePrivateSignIn(site: site) }
@@ -1878,11 +1916,15 @@ extension BrowserModel: WebTabHost {
     }
 
     func privateStoreID(for url: URL?) -> UUID? {
-        privateSignIns.storeID(for: url)
+        settings.privateStoreID(for: url, exceptions: privateSignIns)
+    }
+
+    func transientPrivateStore() -> WKWebsiteDataStore {
+        privateSession.store(sharing: settings.sharePrivateWebsiteData) { .nonPersistent() }
     }
 
     func webTabPageChanged(_ webTab: WebTab) {
-        guard let id = webTab.tabID, let record = tabs.tab(id),
+        guard let id = webTab.tabID, webTabs[id] === webTab, let record = tabs.tab(id),
               record.url != webTab.url || record.title != webTab.title else { return }
         if webTab.mode == .normal { markUsed(id) }
         tabs.update(id, url: webTab.url, title: webTab.title)
@@ -1903,7 +1945,7 @@ extension BrowserModel: WebTabHost {
 
     func webTab(_ webTab: WebTab, previewFor url: URL) -> WebTab {
         if let old = linkPreview { old.tearDown() }
-        let storeID = webTab.mode == .private ? privateSignIns.storeID(for: url) : nil
+        let storeID = webTab.mode == .private ? privateStoreID(for: url) : nil
         let preview = WebTab(mode: webTab.mode, privateStoreID: storeID, profileID: webTab.profileID, host: self)
         preview.load(url)
         linkPreview = preview
@@ -1981,7 +2023,7 @@ extension BrowserModel: WebTabHost {
             peek = replacement
             return
         }
-        guard let tabID = webTab.tabID, let tab = tabs.tab(tabID) else { return }
+        guard let tabID = webTab.tabID, webTabs[tabID] === webTab, let tab = tabs.tab(tabID) else { return }
         webTab.tearDown()
         webTabs[tabID] = nil
         let replacement = makeWebTab(for: tab, storeID: storeID)

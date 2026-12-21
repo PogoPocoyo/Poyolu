@@ -19,6 +19,7 @@ protocol WebTabHost: AnyObject {
     /// For Private tabs: the persistent store a URL should use (a Stay Signed
     /// In exception), or nil for a throwaway in-memory store.
     func privateStoreID(for url: URL?) -> UUID?
+    func transientPrivateStore() -> WKWebsiteDataStore
 
     func webTabPageChanged(_ tab: WebTab)
     func webTabDidFinishLoad(_ tab: WebTab)
@@ -73,6 +74,8 @@ final class WebTab: NSObject, Identifiable {
     let privateStoreID: UUID?
     let profileID: UUID?
     let webView: WKWebView
+    let icons: SiteIcons
+    @ObservationIgnored private var iconTask: Task<Void, Never>?
     @ObservationIgnored weak var host: WebTabHost?
 
     private(set) var title = ""
@@ -136,19 +139,18 @@ final class WebTab: NSObject, Identifiable {
 
     init(mode: BrowsingMode, privateStoreID: UUID? = nil, profileID: UUID? = nil, host: WebTabHost?) {
         self.mode = mode
+        icons = mode == .private ? SiteIcons() : .normal
         self.profileID = mode == .normal ? profileID : nil
         self.privateStoreID = mode == .private ? privateStoreID : nil
         self.host = host
         let configuration = WKWebViewConfiguration()
-        // Normal tabs share only the selected profile’s persistent store. A Private web view
-        // gets its own in-memory store, isolated from normal tabs and from
-        // other Private tabs, unless it's on a Stay Signed In site, which has
-        // its own persistent on-device store.
+        // All Private views (including previews) use the browser's current
+        // session policy. Normal views never consult the Private session.
         if mode == .private {
             if let privateStoreID {
                 configuration.websiteDataStore = WKWebsiteDataStore(forIdentifier: privateStoreID)
             } else {
-                configuration.websiteDataStore = .nonPersistent()
+                configuration.websiteDataStore = host?.transientPrivateStore() ?? .nonPersistent()
             }
         } else {
             configuration.websiteDataStore = SignInStores.store(for: profileID)
@@ -520,6 +522,8 @@ final class WebTab: NSObject, Identifiable {
 
     /// Releases the page. Called when its tab closes.
     func tearDown() {
+        iconTask?.cancel()
+        if mode == .private { icons.clear() }
         pageTranslation.documentReplaced(on: self)
         observations.removeAll()
         snapshotTask?.cancel()
@@ -1040,6 +1044,7 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        iconTask?.cancel()
         readerNavigationRevision &+= 1
         pageTranslation.documentReplaced(on: self)
         pageFinishedLoading = false
@@ -1073,6 +1078,11 @@ extension WebTab: WKNavigationDelegate {
         endRefreshing()
         updateSiteColor()
         host?.webTabDidFinishLoad(self)
+        iconTask?.cancel()
+        iconTask = Task { [icons, profileID, weak webView] in
+            guard let webView, !Task.isCancelled else { return }
+            await icons.discover(in: webView, profile: profileID)
+        }
         needsPageShot = mode == .normal && tabID != nil && PageShots.shared.isEnabled
         if webView.window != nil { scheduleSnapshot(after: 0.8) }
     }

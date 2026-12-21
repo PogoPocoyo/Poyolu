@@ -485,6 +485,9 @@ struct SpotBrowser: View {
             var instant = Transaction()
             instant.disablesAnimations = true
             withTransaction(instant) {
+                // Never draw the new tab as a selected snapshot for a
+                // single run-loop turn before handing it to the live view.
+                pageLanded = false
                 transition = .fade
                 model.select(id)
                 model.isShowingTabSwitcher = true
@@ -1082,7 +1085,7 @@ struct SpotBrowser: View {
             seen.insert(url)
             let host = AddressResolver.displayHost(for: url)
             var row = SpotSuggestion(id: .destination(url), title: title.isEmpty ? host : title, subtitle: "\(label) · \(host)",
-                                     url: url, symbol: symbol, color: spotSiteColor(url))
+                                     url: url, symbol: symbol, color: .clear, privateTabID: isPrivate ? id : nil)
             if let id { row.run = { model.select(id) } }
             rows.append(row)
         }
@@ -1490,7 +1493,7 @@ struct SpotBrowser: View {
                             webView.go(to: item)
                         } label: {
                             HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 3).fill(spotSiteColor(item.url)).frame(width: 10, height: 10)
+                                SiteIcon(url: item.url, size: 18, privateTabID: isPrivate ? model.tabs.selectedID : nil)
                                 Text(item.title?.isEmpty == false ? item.title! : AddressResolver.displayHost(for: item.url))
                                     .font(.system(size: 16))
                                     .lineLimit(1)

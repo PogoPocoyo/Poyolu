@@ -58,3 +58,15 @@ Open the affected capture and its [reference](VisualReferences/). Confirm the sa
 - Open Settings from the menu and a command. Try larger text, long captions, narrow landscape height, both background choices and motion disabled. Check Back, Done, keyboard dismissal, section separation and the last row.
 - Verify Privacy & Protection, Library, Tab Islands, multi-select and bulk Undo. Check for a lit or tappable menu after dismissal. Try Reduce Transparency, Reduce Motion and Low Power Mode independently and together.
 - For power and latency measurements use a signed Release build and the previous build on the same phone. Match brightness, thermal state, network, tabs, wallpaper and power mode. Alternate runs with the same URLs and queries. Compare median load time, frame hitches, idle CPU/GPU activity, wakeups and energy in Instruments during idle, typing, navigation and Settings. Keep low-power results separate. Simulator timings and desktop microbenchmarks cannot establish battery savings.
+
+## Tab and Incognito regressions
+
+Run `swift test --package-path PoyoluCore` for swipe state, held selection, group membership, settings migration and session lifetime. The native WebKit cookie test runs on Apple platforms. In the browser fixture environment, run `python3 Scripts/test-site-icons.py` and `ENGINE=webkit python3 Scripts/test-site-icons.py`. They use synthetic icons served over loopback.
+
+On an iPhone, use synthetic sites with different icons, editable forms and a test login.
+
+1. Record opening the grid by button and pinch, then opening a different card. Check the handoff frame by frame. The selection ring should fade in once and remain visible on the selected card. Repeat with a pinned card, list layout, Reduce Motion and Low Power Mode.
+2. Flick two neighbouring cards in quick succession before the first disappears. Cancel a third swipe. Check the remaining card, Recently Closed and bulk Undo.
+3. Hold a card, tap others out of order, tap a Space, then release over its grid. Verify the same forms, order, pin positions and whole and partial island membership. Repeat with a tap back to the source, an interrupted hold and a release outside the grid. Each cancellation must leave both Spaces unchanged.
+4. Check pinned cards, the page menu, share sheet, back history, Library and suggestions. Look for a globe when no valid icon exists. Verify grid and list titles omit the icon and profile. Visit a distinct icon in Private and check that it never enters the normal cache or restored session.
+5. On a site without a saved exception, set distinct cookie and local storage values in normal and Private tabs. With sharing off a second Private tab starts empty. With sharing on it sees only the Private values. Test link previews, closing one tab, closing the final page with a blank start page left, bulk close and Close All. Reopen immediately and check that only normal data survived. Check cancellation of the reload prompt and confirm saved exceptions pause while sharing is on.

@@ -188,9 +188,7 @@ struct SpotPageMenu: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(spotSiteColor(url, live: webTab?.siteColor))
-                .frame(width: 34, height: 34)
+            SiteIcon(url: url, size: 34, privateTabID: model.selectedMode == .private ? model.tabs.selectedID : nil)
             VStack(alignment: .leading, spacing: 1) {
                 Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? "Start Page"))
                     .font(.system(size: 15, weight: .semibold))
@@ -599,9 +597,7 @@ struct SpotShareSheet: View {
     private var sheet: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(spotSiteColor(url, live: model.selectedWebTab?.siteColor))
-                    .frame(width: 44, height: 44)
+                SiteIcon(url: url, size: 44, privateTabID: model.selectedMode == .private ? model.tabs.selectedID : nil)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.system(size: 16, weight: .bold)).lineLimit(1)
                     Text(AddressResolver.displayHost(for: url)).font(.system(size: 13)).foregroundStyle(Spot.secondary)

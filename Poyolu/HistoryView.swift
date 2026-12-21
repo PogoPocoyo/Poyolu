@@ -81,7 +81,7 @@ struct HistoryView: View {
 
     private func row(_ entry: HistoryEntry) -> some View {
         HStack(spacing: 12) {
-            SiteMonogram(title: entry.title, url: entry.url, size: 32)
+            SiteIcon(url: entry.url, size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title)
                     .lineLimit(1)

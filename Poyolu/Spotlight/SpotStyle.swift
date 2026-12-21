@@ -275,11 +275,3 @@ struct SpotIconSquare: View {
             .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(color))
     }
 }
-
-/// The colour that stands for a site: its own page colour if Poyolu has
-/// seen it, else a stable colour from its name.
-@MainActor
-func spotSiteColor(_ url: URL?, live: UIColor? = nil) -> Color {
-    if let live, !live.isNearlyWhiteOrBlack { return Color(uiColor: live) }
-    return SiteMonogram.color(for: url)
-}

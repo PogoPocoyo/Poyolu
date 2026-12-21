@@ -13,6 +13,7 @@ struct SpotSuggestion: Identifiable {
     let url: URL?
     let symbol: String
     let color: Color
+    var privateTabID: UUID? = nil
     var answer: String? = nil
     var run: (() -> Void)? = nil
 }
@@ -80,8 +81,12 @@ struct SuggestionPanel: View {
     private func result(_ row: SpotSuggestion) -> some View {
         Button { select(row) } label: {
             HStack(spacing: 12) {
-                SpotIconSquare(symbol: row.symbol, color: row.color)
-                    .accessibilityHidden(true)
+                if case .destination(let url) = row.id {
+                    SiteIcon(url: url, size: 30, privateTabID: row.privateTabID)
+                } else {
+                    SpotIconSquare(symbol: row.symbol, color: row.color)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title).font(PoyoluTypography.result).lineLimit(1)
                     Text(row.subtitle).font(PoyoluTypography.secondary)

@@ -496,7 +496,7 @@ struct ManageEssentialsView: View {
                         renaming = pin
                     } label: {
                         HStack(spacing: 12) {
-                            SiteMonogram(title: pin.title, url: pin.url, size: 34)
+                            SiteIcon(url: pin.url, size: 34)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(pin.title).foregroundStyle(.primary)
                                 Text(AddressResolver.displayHost(for: pin.url))
