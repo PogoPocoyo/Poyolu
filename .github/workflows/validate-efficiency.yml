@@ -6,6 +6,11 @@ on:
       - 'Docs/**'
       - '**/*.md'
       - 'Scripts/test-appearance.py'
+      - 'Scripts/visual-checks.sh'
+      - 'Scripts/prepare-visuals.py'
+      - 'Scripts/check-visuals.py'
+      - 'Scripts/Simulator*'
+      - '.github/workflows/visual-checks.yml'
       - '.github/workflows/dark-page.yml'
 permissions:
   contents: read

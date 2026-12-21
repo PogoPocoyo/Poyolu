@@ -50,8 +50,18 @@ for screen in settings privacy shields suggestions large tabs history typing dar
       sleep 1
     done
     test -e "$data/tmp/start-video" || { echo "Video fixture did not load"; exit 1; }
-    xcrun simctl io "$device" recordVideo --codec=h264 --force "$out/$screen.mp4" &
+    # Wait for simctl to attach to the display. On a cold runner a fixed
+    # three-second delay can miss the long-to-short command transition.
+    log="$work/$screen-recorder.log"
+    movie="$work/$screen.mp4"
+    xcrun simctl io "$device" recordVideo --codec=h264 --force "$movie" >"$log" 2>&1 &
     recorder=$!
+    for i in {1..18}; do
+      if grep -q 'Recording started' "$log" || [[ -s "$movie" ]]; then break; fi
+      kill -0 "$recorder" 2>/dev/null || { cat "$log"; exit 1; }
+      sleep 1
+    done
+    # Record a settled initial state even when the encoder starts slowly.
     sleep 3
     touch "$data/tmp/recording"
   fi
@@ -62,7 +72,9 @@ for screen in settings privacy shields suggestions large tabs history typing dar
   test -f "$data/tmp/ready" || { echo "No ready signal for $screen"; exit 1; }
   if [[ -n "${recorder:-}" ]]; then
     kill -INT "$recorder"
-    wait "$recorder" || test -s "$out/$screen.mp4"
+    wait "$recorder" || test -s "$movie"
+    cat "$log"
+    mv "$movie" "$out/$screen.mp4"
     recorder=""
   fi
   cat "$data/tmp/ready" | tee "$out/$screen.txt"
