@@ -45,7 +45,7 @@ async def run(base):
             page = await browser.new_page(viewport={"width":430,"height":800},color_scheme="dark")
             errors = []
             page.on('pageerror',lambda e: errors.append(str(e)))
-            await page.add_init_script(script=js(tinted))
+            await page.add_init_script(script=js(tinted).replace('catch (_) { stop(); }','catch (error) { window.appearanceFailure=error.stack; stop(); }'))
             await page.add_init_script(script="""window.flashSamples=[];
                 function track(){if(document.body){
                     const s=getComputedStyle(document.body), f=getComputedStyle(document.documentElement).filter;
@@ -56,7 +56,7 @@ async def run(base):
             async def check(name,dark):
                 await page.evaluate("new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(1))))")
                 count=await page.locator("#poyolu-dark-mode").count()
-                assert count == 1, (name, page.url, count, errors, (await page.content())[:700])
+                assert count == 1, (name, page.url, count, errors, await page.evaluate("({state: document.readyState, controller:window.__poyoluAppearance?.mode,failure:window.appearanceFailure, samples:window.flashSamples?.length, styles:document.styleSheets.length, nav:performance.getEntriesByType('navigation')[0].type})"), (await page.content())[:250])
                 filtered = await page.evaluate("getComputedStyle(document.documentElement).filter.includes('invert')")
                 assert filtered!=dark,(name,'filter',filtered)
                 pixels=Image.open(io.BytesIO(await page.screenshot())).convert('RGB')
