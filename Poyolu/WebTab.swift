@@ -342,6 +342,7 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var lastCleanedLink: URL?
     @ObservationIgnored private var provisionalAppearance: WKNavigation?
     @ObservationIgnored private var committedPage: URL?
+    @ObservationIgnored private var restoringHistory = false
     @ObservationIgnored private var appearance = PoyoluPageAppearance()
 
     // The canvas belongs to the requested appearance, independently of whether
@@ -973,7 +974,10 @@ extension WebTab: WKNavigationDelegate {
         // they aren't mistaken for unsolicited ones.
         pageFinishedLoading = false
         refreshContentRules(for: destination)
-        if !opensNewWindow, wantsDark(for: destination) { prepareAppearance(for: destination) }
+        if !opensNewWindow {
+            restoringHistory = navigationAction.navigationType == .backForward
+            if wantsDark(for: destination) { prepareAppearance(for: destination) }
+        }
         prepareScripts(for: destination)
         applyContentMode(for: destination, to: preferences)
         // JavaScript can be turned off per site from the page menu (Poyolu's
@@ -1049,6 +1053,13 @@ extension WebTab: WKNavigationDelegate {
         provisionalAppearance = nil
         committedPage = webView.url
         prepareAppearance(for: committedPage)
+        if restoringHistory {
+            // A cached page can return without rerunning document-start
+            // scripts. Its preference or shade may have changed since then.
+            restoringHistory = false
+            let source = PageScripts.setDarkMode(appearance.shade != nil)
+            webView.evaluateJavaScript(source, in: nil, in: Self.observationWorld, completionHandler: nil)
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1069,6 +1080,7 @@ extension WebTab: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if let current = provisionalAppearance, current === navigation {
             provisionalAppearance = nil
+            restoringHistory = false
             prepareAppearance(for: committedPage ?? webView.url ?? url)
         }
         pageFinishedLoading = webView.url != nil

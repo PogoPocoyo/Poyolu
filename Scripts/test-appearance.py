@@ -1,4 +1,4 @@
-"""Run with Python Playwright + Pillow, using a local Chromium installation.
+"""Run with Python Playwright and Pillow in WebKit or Chromium.
 Drive the same JavaScript embedded in PageScripts, including document start.
 """
 import asyncio, os, io, pathlib
@@ -82,12 +82,20 @@ async def run(base):
             await page.locator("a").click()
             await page.wait_for_url(base+'day')
             await check("follow link",False)
-            await page.go_back()
-            await page.wait_for_url(base+'night',timeout=5000)
-            await check('back',True)
-            await page.go_forward()
-            await page.wait_for_url(base+'day',timeout=5000)
-            await check('forward',False)
+            # Reassert the active preference just as WebTab.didCommit does
+            # for a backForward action, including a cached document. Retain
+            # the frame samples captured before the commit for flash detection.
+            for action, name, path, dark in [(page.go_back, 'back', 'night', True),
+                                             (page.go_forward, 'forward', 'day', False)]:
+                await action(wait_until='commit')
+                await page.wait_for_url(base+path, wait_until='commit', timeout=5000)
+                await page.evaluate(js(tinted))
+                await page.wait_for_load_state('load')
+                await check(name, dark)
+            # Reproduce a provisional sheet being lost during restoration.
+            await page.evaluate("document.getElementById('poyolu-dark-mode').remove()")
+            await page.evaluate(js(tinted))
+            await check('reattach', False)
             await page.evaluate(js(not tinted))
             await check('shade',False)
             work=await page.evaluate("""async () => {

@@ -164,13 +164,11 @@ struct AboutSettingsView: View {
 
     // Update this list when cutting a new user-facing build.
     private let changes = [
-        "Choose Select Tabs in the tab overview menu to group pages into collapsible Tab Islands, move them together or close them in one action.",
-        "Undo a bulk close from the overview or its menu. Pinned tabs stay open. Private tabs cannot be recovered.",
-        "Open full-screen Settings over frosted glass, or choose a flat gray background. Find controls with animated search and turn off Settings motion any time.",
-        "Translate longer pages and open articles in Reader more reliably.",
-        "Force a wider desktop layout on sites that still look mobile.",
-        "Undo a hidden item or restore all hidden items for a site. Choices are saved on normal tabs.",
-        "Use the cleaner page menu or tap the checkmark in the tab overview to return to the Start Page."
+        "Suggestions move into place as you type. Type > to search commands and settings.",
+        "Dark Page checks for a website’s own dark theme before applying a filter. Choose True black or Dark gray under Websites.",
+        "Tap the shield to see activity, change protection for this site or review its permissions. Advanced is the default for new installations.",
+        "Settings uses more of the screen and gives longer descriptions room to wrap.",
+        "Low Power Mode pauses decorative effects and simplifies transitions."
     ]
 
     var body: some View {

@@ -48,6 +48,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check design rules and benchmark Settings search
+        run: python3 Scripts/check-design.py --benchmark
       - name: Test core with the uBlock filters subscription
         run: |
           mkdir -p "$RUNNER_TEMP/filters"

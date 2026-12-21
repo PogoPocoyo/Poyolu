@@ -332,11 +332,17 @@ enum PageScripts {
       const attrs = { attributes:true, attributeFilter:
         ['class','style','data-theme','data-mode','data-color-scheme','data-dark-mode','color-scheme'] };
       function resolve() {
-        if (stopped || !root) return;
+        if (stopped || !document.documentElement) return;
+        // History restoration can replace the provisional root while leaving
+        // the document and isolated world's controller alive.
+        if (root !== document.documentElement) {
+          root = document.documentElement;
+          body = undefined;
+        }
         clearTimeout(timer);
         if (frame) { cancelAnimationFrame(frame); frame = 0; }
         try {
-          if (!style.isConnected) root.appendChild(style);
+          if (!style.isConnected) (document.head || root).appendChild(style);
           if (body !== document.body) {
             body = document.body;
             changes.disconnect();
@@ -378,10 +384,10 @@ enum PageScripts {
       const bootstrap = new MutationObserver(attach);
       function attach() {
         if (!document.documentElement) return;
-        if (!root) {
+        if (root !== document.documentElement) {
           root = document.documentElement;
           bootstrap.disconnect();
-          root.appendChild(style);
+          (document.head || root).appendChild(style);
           if (!document.body && document.readyState === 'loading') {
             write(guard);
             bootstrap.observe(root, {childList:true});
@@ -405,7 +411,9 @@ enum PageScripts {
       document.addEventListener('DOMContentLoaded', () => { bootstrap.disconnect(); resolve(); },
                                 { ...options, once:true });
       window.addEventListener('load', schedule, { ...options, once:true });
-      window.addEventListener('pageshow', e => { if (e.persisted) resolve(); }, options);
+      window.addEventListener('pageshow', e => {
+        if (e.persisted || !style.isConnected || root !== document.documentElement) resolve();
+      }, options);
       theme.addEventListener('change', schedule, options);
       document.addEventListener('load', e => {
         if (e.target?.localName === 'link' && e.target.rel === 'stylesheet') schedule();

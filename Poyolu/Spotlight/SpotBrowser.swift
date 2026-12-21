@@ -1199,7 +1199,7 @@ struct SpotBrowser: View {
         let color = model.selectedWebTab?.siteColor
         let tinted = siteBar.tint ?? config.matchesSiteColor
         if tinted, let color { return color.prefersDarkInk ? Color.black.opacity(0.85) : .white }
-        if config.darkGlass { return .white }
+        if config.darkGlass || reduceTransparency { return .white }
         // Clear glass shows the page through it: follow the page's colour.
         return color?.prefersDarkInk == true ? Color.black.opacity(0.85) : .white
     }
