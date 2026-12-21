@@ -154,7 +154,6 @@ struct SpotRow<Trailing: View>: View {
     var subtitle: String? = nil
     var minHeight: CGFloat = PoyoluSpacing.rowHeight
     @ViewBuilder var trailing: Trailing
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var copy: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -168,12 +167,9 @@ struct SpotRow<Trailing: View>: View {
     }
 
     var body: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) { copy; trailing }
-            } else {
-                HStack(spacing: 8) { copy; trailing }
-            }
+        HStack(spacing: 8) {
+            copy
+            trailing
         }
         .padding(.horizontal, PoyoluSpacing.row)
         .padding(.vertical, subtitle == nil ? 6 : 9)
@@ -206,6 +202,7 @@ struct SpotToggleRow: View {
 
 /// A row that opens something: value in grey and a chevron.
 struct SpotLinkRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     var subtitle: String? = nil
     var value: String = ""
@@ -213,8 +210,10 @@ struct SpotLinkRow: View {
 
     var body: some View {
         Button(action: action) {
-            SpotRow(title: title, subtitle: subtitle) {
-                if !value.isEmpty {
+            let stacked = !value.isEmpty && (typeSize >= .xxLarge || value.count > 18)
+            let detail = stacked ? [subtitle, value].compactMap { $0 }.joined(separator: "\n") : subtitle
+            SpotRow(title: title, subtitle: detail) {
+                if !value.isEmpty && !stacked {
                     Text(value).font(.subheadline).foregroundStyle(Spot.secondary).lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

@@ -13,6 +13,8 @@ enum LibrarySection: String, CaseIterable, Identifiable {
 /// a big "Library" title, a segmented switch, and rows on a card.
 struct LibraryView: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
     @State private var preview: URL?
     @State private var previewAccess: DownloadManager.FileAccess?
     @State private var pendingFileDeletion: DownloadRecord?
@@ -28,7 +30,7 @@ struct LibraryView: View {
                 VStack(spacing: 0) {
                     SpotLabel(head)
                     list
-                    if model.librarySection == .history && !historyEntries.isEmpty {
+                    if model.librarySection == .history && !model.history.entries.isEmpty {
                         Color.clear.frame(height: 14)
                         SpotGroup {
                             Button { confirmClear = true } label: {
@@ -42,12 +44,11 @@ struct LibraryView: View {
                         }
                     }
                 }
-                .padding(.bottom, 40)
+                .padding(.bottom, PoyoluSpacing.bottom)
             }
             .scrollIndicators(.hidden)
-            .padding(.top, 8)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, PoyoluSpacing.screen)
         .foregroundStyle(.white)
         .background(Spot.pageBackground.ignoresSafeArea())
         .gesture(edgeBack)
@@ -75,7 +76,7 @@ struct LibraryView: View {
     }
 
     private func close() {
-        withAnimation(Spot.motion) { model.isShowingLibrary = false }
+        withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { model.isShowingLibrary = false }
     }
 
     private var edgeBack: some Gesture {
@@ -93,7 +94,7 @@ struct LibraryView: View {
         }
     }
 
-    private var historyEntries: [HistoryEntry] { Array(model.history.search("").prefix(200)) }
+    private var historyEntries: [HistoryEntry] { model.history.search("", limit: 200) }
 
     @ViewBuilder private var list: some View {
         switch model.librarySection {
@@ -104,14 +105,14 @@ struct LibraryView: View {
                         row(title: closed.title.isEmpty ? AddressResolver.displayHost(for: closed.url) : closed.title,
                             subtitle: AddressResolver.displayHost(for: closed.url), meta: "Closed",
                             symbol: "arrow.uturn.backward", color: spotSiteColor(closed.url)) {
-                            withAnimation(Spot.motion) { model.isShowingLibrary = false }
+                            withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { model.isShowingLibrary = false }
                             model.reopen(closed)
                         }
                     }
                 }
-                if !historyEntries.isEmpty { SpotLabel("Earlier") }
+                if !model.history.entries.isEmpty { SpotLabel("Earlier") }
             }
-            if historyEntries.isEmpty {
+            if model.history.entries.isEmpty {
                 empty("No history yet", "Pages you visit in normal tabs show up here.")
             } else {
                 SpotGroup {
@@ -196,18 +197,19 @@ struct LibraryView: View {
             HStack(spacing: 12) {
                 SpotIconSquare(symbol: symbol, color: color, side: 34, radius: 10)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                    Text(subtitle).font(.system(size: 13)).foregroundStyle(Spot.secondary).lineLimit(1)
+                    Text(title).font(PoyoluTypography.result).lineLimit(2)
+                    Text(subtitle).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Text(meta).font(.system(size: 13)).foregroundStyle(Spot.secondary)
+                Text(meta).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary).lineLimit(2)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, PoyoluSpacing.screen)
             .padding(.trailing, trailingSpace)
+            .padding(.vertical, 8)
             .frame(minHeight: 60)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PoyoluControls())
     }
 
     private func empty(_ title: String, _ text: String) -> some View {
@@ -242,6 +244,8 @@ struct LibraryView: View {
 /// then the bookmarks outside any folder. Hold a row for its options.
 private struct BookmarksSection: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
     let open: (URL) -> Void
     @State private var spaceID: UUID?
     @State private var showingAll = false
@@ -293,7 +297,7 @@ private struct BookmarksSection: View {
         VStack(alignment: .leading, spacing: 0) {
             if let folder {
                 Button {
-                    withAnimation(Spot.motion) { folderID = nil }
+                    withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { folderID = nil }
                 } label: {
                     Label(model.spaces.space(space)?.name ?? "Bookmarks", systemImage: "chevron.left")
                         .font(.system(size: 15, weight: .semibold))
@@ -360,12 +364,12 @@ private struct BookmarksSection: View {
             }
         }
         .scrollIndicators(.hidden)
-        .padding(.vertical, 10)
+        .padding(.vertical, 5)
     }
 
     private func chip(_ title: String, symbol: String? = nil, on: Bool, action: @escaping () -> Void) -> some View {
         Button {
-            withAnimation(Spot.motion) { action() }
+            withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { action() }
         } label: {
             HStack(spacing: 5) {
                 if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .semibold)) }
@@ -376,6 +380,7 @@ private struct BookmarksSection: View {
             .padding(.horizontal, 14)
             .frame(height: 34)
             .background(Capsule().fill(Color.white.opacity(on ? 0.2 : 0.06)))
+            .frame(minHeight: PoyoluSpacing.touch)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -384,7 +389,7 @@ private struct BookmarksSection: View {
 
     private func folderRow(_ folder: BookmarkStore.Folder) -> some View {
         Button {
-            withAnimation(Spot.motion) { folderID = folder.id }
+            withAnimation(reduced || saving ? nil : PoyoluMotion.rearrange) { folderID = folder.id }
         } label: {
             HStack(spacing: 12) {
                 SpotIconSquare(symbol: "folder.fill", color: Color.white.opacity(0.16), side: 34, radius: 10)
@@ -394,7 +399,7 @@ private struct BookmarksSection: View {
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.4))
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, PoyoluSpacing.screen)
             .frame(minHeight: 60)
             .contentShape(Rectangle())
         }
@@ -423,7 +428,7 @@ private struct BookmarksSection: View {
                 }
                 Spacer(minLength: 8)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, PoyoluSpacing.screen)
             .frame(minHeight: 60)
             .contentShape(Rectangle())
         }

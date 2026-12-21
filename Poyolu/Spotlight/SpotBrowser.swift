@@ -181,9 +181,9 @@ struct SpotBrowser: View {
             .preferredColorScheme(.dark)
         }
         .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: mode)
+        .animation(simpleMotion ? PoyoluMotion.fade : Spot.motion, value: mode)
         .animation(simpleMotion ? nil : Spot.pillMotion, value: isCompact)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: pickingDistractions)
+        .animation(simpleMotion ? nil : PoyoluMotion.rearrange, value: pickingDistractions)
         .onChange(of: mode) { _, newMode in
             if newMode != .page { model.setHidingItems(false) }
         }
@@ -283,7 +283,7 @@ struct SpotBrowser: View {
             return
         }
         coverTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(simpleMotion ? 150 : 480))
             guard !Task.isCancelled, backdropHidden else { return }
             backdropCovered = true
         }
@@ -629,7 +629,7 @@ struct SpotBrowser: View {
                 ZStack {
                     if let tab = target, tab.url != nil {
                         let live = model.webTab(for: tab.id)?.snapshot
-                        Color.white
+                        Spot.pageBackground
                         PagePicture(url: live == nil ? tab.url : nil, snapshot: live, profileID: tab.profileID, isPrivate: tab.isPrivate)
                     } else {
                         // A new tab: the start page, over the real background.
@@ -739,7 +739,7 @@ struct SpotBrowser: View {
                 } label: {
                     Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
                         .font(.subheadline.weight(.medium)).lineLimit(1)
-                        .padding(.horizontal, 14).frame(height: 40)
+                        .padding(.horizontal, PoyoluSpacing.row).frame(height: PoyoluSpacing.touch)
                         .spotGlass(Capsule(), tint: background == StartBackground.spotlight.rawValue ? Spot.darkGlass : nil)
                 }
                 .buttonStyle(SinkButtonStyle())
@@ -764,7 +764,7 @@ struct SpotBrowser: View {
                 .offset(y: mode == .home ? 0 : -28)
                 .scaleEffect(mode == .home ? 1 : 0.96)
 
-            SpotTabStrip(tabs: stripTabs, active: mode == .home && hasStrip && !backdropCovered, open: { id, rect in
+            SpotTabStrip(tabs: showsStrip ? stripTabs : [], active: mode == .home && hasStrip && !backdropCovered && !settingsUp, open: { id, rect in
                 transition = .zoom(rect)
                 DispatchQueue.main.async { withAnimation(Spot.motion) { model.select(id) } }
             })
@@ -976,6 +976,7 @@ struct SpotBrowser: View {
     }
 
     private var pageTransition: AnyTransition {
+        if simpleMotion { return .opacity }
         switch transition {
         case .zoom(let rect):
             let k = rect.width / max(W, 1)
@@ -991,16 +992,16 @@ struct SpotBrowser: View {
 
     // MARK: Search
 
-    private var searchDim: some View {
-        let on = mode == .search && searchFrom == .page
-        return ZStack {
-            if !reduceTransparency && !saving { Rectangle().fill(.ultraThinMaterial) }
-            Color.black.opacity(reduceTransparency ? 0.85 : 0.4)
+    @ViewBuilder private var searchDim: some View {
+        if mode == .search && searchFrom == .page {
+            ZStack {
+                if !reduceTransparency && !saving { Rectangle().fill(.ultraThinMaterial) }
+                Color.black.opacity(reduceTransparency ? 0.85 : 0.4)
+            }
+            .frame(width: W, height: H)
+            .transition(.opacity)
+            .onTapGesture(perform: cancelSearch)
         }
-        .frame(width: W, height: H)
-        .opacity(on ? 1 : 0)
-        .allowsHitTesting(on)
-        .onTapGesture(perform: cancelSearch)
     }
 
     private func performCommand(_ action: () -> Void) {
@@ -1050,8 +1051,8 @@ struct SpotBrowser: View {
     }
 
     private var suggestionRows: [SpotSuggestion] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard mode == .search else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if needle.hasPrefix(">") {
             return commandRows(String(needle.dropFirst()).trimmingCharacters(in: .whitespaces))
         }
@@ -1223,7 +1224,7 @@ struct SpotBrowser: View {
             }
         }
         .frame(width: W, height: H, alignment: .topLeading)
-        .animation(Spot.pillMotion, value: config)
+        .animation(simpleMotion ? nil : Spot.pillMotion, value: config)
     }
 
     @ViewBuilder private func barButton(_ kind: ToolbarItemKind) -> some View {
@@ -1762,6 +1763,8 @@ final class CardFrames {
 /// finishes, the arrow comes back with a turn. Reads the page's progress
 /// itself, so only this button redraws as it ticks.
 private struct PillReloadButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
     let webTab: WebTab
     let ink: Color
     let action: () -> Void
@@ -1779,11 +1782,11 @@ private struct PillReloadButton: View {
                     .stroke(ink.opacity(0.9), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .opacity(loading ? 1 : 0)
-                    .animation(.easeOut(duration: 0.3), value: webTab.progress)
+                    .animation(reduced || saving ? nil : PoyoluMotion.rearrange, value: webTab.progress)
                 Image(systemName: loading ? "xmark" : "arrow.clockwise")
                     .font(.system(size: loading ? 9 : 14, weight: .bold))
                     .contentTransition(.symbolEffect(.replace))
-                    .symbolEffect(.rotate, value: finished)
+                    .symbolEffect(.rotate, value: reduced || saving ? 0 : finished)
             }
             .frame(width: 22, height: 22)
             .frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
@@ -1791,7 +1794,7 @@ private struct PillReloadButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(ink)
-        .animation(.easeInOut(duration: 0.25), value: loading)
+        .animation(reduced || saving ? nil : PoyoluMotion.rearrange, value: loading)
         .onChange(of: loading) { _, now in if !now { finished += 1 } }
         .accessibilityLabel(loading ? "Stop loading" : "Reload")
     }

@@ -127,7 +127,7 @@ struct SettingsView: View {
 
     private func back() {
         if path.isEmpty { close() }
-        else { withTransaction(navigationTransaction) { path.removeLast() } }
+        else { withTransaction(navigationTransaction) { _ = path.removeLast() } }
     }
 
     private func close() {
@@ -451,6 +451,7 @@ private struct SettingsRootPane: View {
             }
         }
         .padding(.horizontal, 14)
+        .padding(.vertical, 2)
         .frame(minHeight: PoyoluSpacing.rowHeight)
         .background(RoundedRectangle(cornerRadius: PoyoluSpacing.controlRadius, style: .continuous)
             .fill(.white.opacity(0.10)))

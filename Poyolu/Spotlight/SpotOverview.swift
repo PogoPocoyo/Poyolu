@@ -8,6 +8,8 @@ import SwiftUI
 struct SpotOverview: View, Equatable {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.poyoluLowPower) private var saving
+    private var simpleMotion: Bool { reduceMotion || saving }
     let size: CGSize
     let insets: EdgeInsets
     let cardFrames: CardFrames
@@ -83,7 +85,7 @@ struct SpotOverview: View, Equatable {
     private var dragID: UUID? { cardLift?.id }
     private var dragHover: TabSection? { cardLift?.hover }
     private var reorderMotion: Animation? {
-        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.84)
+        simpleMotion ? nil : PoyoluMotion.resize
     }
     /// Where each group sits in the switcher, for dropping a lifted card on
     /// it. Not observed: only read while dragging.
@@ -384,7 +386,7 @@ struct SpotOverview: View, Equatable {
         let chosen = selecting ? picked.intersection(island.members).count : 0
         return HStack(spacing: 4) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                withAnimation(simpleMotion ? nil : PoyoluMotion.rearrange) {
                     model.spaces.toggleIsland(island.id)
                 }
             } label: {
@@ -400,7 +402,7 @@ struct SpotOverview: View, Equatable {
                         .background(.white.opacity(0.16), in: Capsule())
                     Spacer(minLength: 0)
                 }
-                .padding(.leading, 15).frame(minHeight: 46)
+                .padding(.leading, PoyoluSpacing.row).frame(minHeight: PoyoluSpacing.rowHeight)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("\(island.name), \(count) tabs")
@@ -436,7 +438,7 @@ struct SpotOverview: View, Equatable {
         .foregroundStyle(.white)
         .buttonStyle(.plain)
         .frame(width: max(1, W - 32))
-        .spotDarkGlass(RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .spotDarkGlass(RoundedRectangle(cornerRadius: PoyoluSpacing.controlRadius, style: .continuous))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { frame in
             if island.collapsed, let id = model.tabs.selectedID, island.members.contains(id) {
                 record(frame, for: id)
@@ -574,7 +576,7 @@ struct SpotOverview: View, Equatable {
                         tabCards(groups.first?.tabs ?? [], width: cardWidth)
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: list.map(\.id))
+                .animation(simpleMotion ? nil : PoyoluMotion.resize, value: list.map(\.id))
             }
         }
         .contentMargins(.top, insets.top + (searchShown ? 68 : 17), for: .scrollContent)
@@ -686,7 +688,7 @@ struct SpotOverview: View, Equatable {
         GeometryReader { proxy in
             let live = model.webTab(for: tab.id)?.snapshot
             ZStack(alignment: .top) {
-                Color.white
+                Spot.pageBackground
                 PagePicture(url: selected && live != nil ? nil : tab.url, snapshot: live,
                             profileID: tab.profileID, isPrivate: tab.isPrivate)
             }
@@ -986,7 +988,7 @@ struct SpotOverview: View, Equatable {
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
                 .padding(.horizontal, 14)
                 .frame(minWidth: 52)
-                .frame(height: 40)
+                .frame(height: PoyoluSpacing.touch)
                 .background {
                     if on {
                         Capsule()
@@ -1010,8 +1012,8 @@ struct SpotOverview: View, Equatable {
                 button
             }
         }
-        .scaleEffect(dragHover == section ? 1.12 : 1)
-        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: dragHover == section)
+        .scaleEffect(!simpleMotion && dragHover == section ? 1.08 : 1)
+        .animation(simpleMotion ? nil : PoyoluMotion.resize, value: dragHover == section)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { segmentFrames[section] = $0 }
         .accessibilityAddTraits(on ? .isSelected : [])
     }
@@ -1132,7 +1134,7 @@ struct SpotOverview: View, Equatable {
             }
         }
         .padding(.bottom, 18)
-        .animation(.easeOut(duration: 0.26), value: model.pinnedTabIDs)
+        .animation(simpleMotion ? nil : PoyoluMotion.resize, value: model.pinnedTabIDs)
     }
 
     private func pinnedTile(_ tab: TabRecord) -> some View {
@@ -1214,7 +1216,7 @@ struct SpotOverview: View, Equatable {
         .offset(y: searchShown ? 0 : -70)
         .allowsHitTesting(searchShown)
         .accessibilityHidden(!searchShown)
-        .animation(Spot.motion, value: searchShown)
+        .animation(simpleMotion ? nil : PoyoluMotion.resize, value: searchShown)
     }
 
     // MARK: Swipe to close

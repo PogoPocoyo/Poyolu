@@ -37,7 +37,7 @@ struct ProtectionDashboard: View {
             .navigationTitle("Poyolu Shields")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { SheetDoneButton { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { SheetDoneButton { dismiss() } }
             }
         }
     }

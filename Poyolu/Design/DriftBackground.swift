@@ -18,7 +18,7 @@
 //
 // Differences from Spicy Lyrics: the drift runs at one steady speed. Its
 // music-driven clock (tempo, loudness and beat pulses) is left out. With
-// Reduce Motion on it slows to a tenth, as Spicy Lyrics does when paused.
+// Reduce Motion or Low Power Mode enabled the background holds still.
 //
 // Cost: the shaders are compiled once per launch, off the main thread
 // (DriftGPU), not once per background. The picture is so blurred that the
@@ -41,7 +41,6 @@ enum DriftSettings {
     static let tintIntensity: Float = 0
     static let transitionDuration: Double = 1.0
     static let speed: Double = 1.0
-    static let reducedSpeed: Double = 0.1
     static let blurSize = 128
     /// The view draws at this scale (points to pixels).
     static let drawScale: CGFloat = 1
@@ -147,14 +146,19 @@ struct DriftBackground: UIViewRepresentable {
         let source = image ?? DriftPalette.defaultImage
         if let mtk = view as? MTKView, let renderer = context.coordinator.renderer {
             let visible = isActive && scenePhase == .active
-            let frozen = still || lowPower
+            let frozen = still || lowPower || reduceMotion
             let paused = !visible || frozen
             if mtk.isPaused != paused { mtk.isPaused = paused }
             if mtk.enableSetNeedsDisplay != paused { mtk.enableSetNeedsDisplay = paused }
-            guard visible else { return }
-            let fps = reduceMotion ? 10 : 30
-            if mtk.preferredFramesPerSecond != fps { mtk.preferredFramesPerSecond = fps }
-            renderer.speed = frozen ? 0 : (reduceMotion ? DriftSettings.reducedSpeed : DriftSettings.speed)
+            let cache = context.coordinator
+            guard visible else { cache.frozenImage = nil; return }
+            if frozen, source === cache.frozenImage, cache.monochrome == monochrome,
+               cache.warp == warp, cache.frozenSize == mtk.drawableSize { return }
+            cache.frozenImage = frozen ? source : nil
+            cache.monochrome = monochrome
+            cache.warp = warp
+            cache.frozenSize = mtk.drawableSize
+            renderer.speed = frozen ? 0 : DriftSettings.speed
             renderer.warpScale = warp
             renderer.saturation = monochrome ? 0 : DriftSettings.saturation
             renderer.pushIn = pushIn && !reduceMotion
@@ -164,6 +168,7 @@ struct DriftBackground: UIViewRepresentable {
                 mtk.setNeedsDisplay()
             }
         } else if let imageView = view as? UIImageView, imageView.image !== source {
+            if reduceMotion || lowPower || !isActive { imageView.image = source; return }
             UIView.transition(with: imageView, duration: 0.6, options: .transitionCrossDissolve) {
                 imageView.image = source
             }
@@ -176,6 +181,10 @@ struct DriftBackground: UIViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        weak var frozenImage: UIImage?
+        var frozenSize: CGSize = .zero
+        var monochrome = false
+        var warp: Float = 1
         let renderer = DriftGPU.shared.flatMap(DriftRenderer.init(gpu:))
     }
 }

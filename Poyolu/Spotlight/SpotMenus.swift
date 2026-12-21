@@ -11,6 +11,9 @@ import WebKit
 /// buttons, text size, and this site's own switches as chips.
 struct SpotPageMenu: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
+    private var simpleMotion: Bool { reduced || saving }
     let size: CGSize
     let insets: EdgeInsets
     /// The navigation bar's frame (both rows when it has two).
@@ -22,6 +25,7 @@ struct SpotPageMenu: View {
     /// Glass as the bar it grows out of.
     var tint: Color? = nil
     var ink: Color = .white
+    @Environment(\.scenePhase) private var phase
     @State private var siteOpen = false
     @State private var showingGameClaim = false
     @State private var eligiblePiPPage: PiPPage?
@@ -37,7 +41,7 @@ struct SpotPageMenu: View {
     }
 
     private var pipPage: PiPPage? {
-        guard shown, let webTab, !webTab.isLoading else { return nil }
+        guard shown, phase == .active, let webTab, !webTab.isLoading else { return nil }
         return PiPPage(tab: ObjectIdentifier(webTab), url: webTab.url, revision: webTab.readerNavigationRevision)
     }
 
@@ -54,26 +58,26 @@ struct SpotPageMenu: View {
                 .contentShape(Rectangle())
                 .allowsHitTesting(shown)
                 .onTapGesture(perform: close)
-            ScrollView {
-                content
+            if shown {
+                ScrollView {
+                    content
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.hidden)
+                .frame(maxHeight: max(0, room))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: barFrame.width)
+                .glassSurface(RoundedRectangle(cornerRadius: 30, style: .continuous), tint: tint, interactive: false)
+                .frame(width: size.width,
+                       height: max(0, room),
+                       alignment: onTop ? .top : .bottom)
+                .position(x: size.width / 2,
+                          y: onTop ? barFrame.maxY + 10 + room / 2 : barFrame.minY - 10 - room / 2)
+                .transition(simpleMotion ? .opacity : .scale(scale: 0.68, anchor: anchor).combined(with: .opacity))
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollIndicators(.hidden)
-            .frame(maxHeight: max(0, room))
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(width: barFrame.width)
-            .glassSurface(RoundedRectangle(cornerRadius: 30, style: .continuous), tint: tint, interactive: false)
-            .frame(width: size.width,
-                   height: max(0, room),
-                   alignment: onTop ? .top : .bottom)
-            .position(x: size.width / 2,
-                      y: onTop ? barFrame.maxY + 10 + room / 2 : barFrame.minY - 10 - room / 2)
-            .scaleEffect(shown ? 1 : 0.2, anchor: anchor)
-            .opacity(shown ? 1 : 0)
-            .allowsHitTesting(shown)
         }
         .frame(width: size.width, height: size.height)
-        .animation(shown ? .spring(response: 0.42, dampingFraction: 0.8) : .spring(response: 0.3, dampingFraction: 0.95),
+        .animation(simpleMotion ? PoyoluMotion.fade : (shown ? PoyoluMotion.present : PoyoluMotion.dismiss),
                    value: shown)
         .accessibilityHidden(!shown)
         .sheet(isPresented: $showingGameClaim) {
@@ -100,15 +104,21 @@ struct SpotPageMenu: View {
             guard let page = pipPage, let webTab else { return }
             // Check only while the menu is open, including media that
             // becomes ready after the first check. Never start playback here.
+            var interval = 1200
             while !Task.isCancelled {
                 let result = await webTab.pictureInPicture("available")
                 guard !Task.isCancelled, pipPage == page else { return }
-                eligiblePiPPage = (result == "available" || result == "pip") ? page : nil
+                let eligible = (result == "available" || result == "pip") ? page : nil
+                if eligiblePiPPage != eligible { eligiblePiPPage = eligible }
                 let downloadable = await hasDownloadableVideo(webTab)
                 guard !Task.isCancelled, pipPage == page else { return }
-                downloadablePage = downloadable ? page : nil
-                do { try await Task.sleep(for: .milliseconds(1200)) }
+                let next = downloadable ? page : nil
+                if downloadablePage != next { downloadablePage = next }
+                // Back off while the same menu sits open. Either closing it
+                // or putting the app in the background cancels this task.
+                do { try await Task.sleep(for: .milliseconds(saving ? 6000 : interval)) }
                 catch { return }
+                interval = min(interval * 2, 6000)
             }
         }
     }
@@ -215,7 +225,8 @@ struct SpotPageMenu: View {
                 .font(.system(size: 15, weight: .semibold))
                 .frame(width: 36, height: 36)
                 .background(Circle().fill(ink.opacity(0.1)))
-                .contentShape(Circle())
+                .frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
+                .contentShape(Rectangle())
         }
         .buttonStyle(SinkButtonStyle())
         .accessibilityLabel(label)
@@ -279,10 +290,10 @@ struct SpotPageMenu: View {
         return VStack(spacing: 0) {
             Button {
                 UISelectionFeedbackGenerator().selectionChanged()
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { siteOpen.toggle() }
+                withAnimation(simpleMotion ? nil : PoyoluMotion.resize) { siteOpen.toggle() }
             } label: {
                 HStack(spacing: 12) {
-                    rowIcon(blocking ? "shield.lefthalf.filled" : "globe")
+                    rowIcon(ShieldStatus(model).symbol)
                     Text(site.isEmpty ? "This Site" : site).font(.system(size: 15, weight: .semibold)).lineLimit(1)
                     if blocking && blocked > 0 {
                         Text("≈\(blocked) blocked").font(.system(size: 13)).foregroundStyle(ink.opacity(0.5))
@@ -347,7 +358,7 @@ struct SpotPageMenu: View {
             divider
             listRow("Custom Style…", symbol: "paintbrush.pointed") { then { model.isEditingSiteStyle = true } }
         }
-        .transition(.opacity.combined(with: .move(edge: .top)))
+        .transition(simpleMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
     }
 
     private var divider: some View {
@@ -375,7 +386,7 @@ struct SpotPageMenu: View {
                 SpotMiniSwitch(on: on, ink: ink)
             }
             .padding(.horizontal, 12)
-            .frame(height: 46)
+            .frame(minHeight: PoyoluSpacing.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -386,24 +397,24 @@ struct SpotPageMenu: View {
         let zoom = model.selectedSitePreferences.zoom ?? 1.0
         return HStack(spacing: 0) {
             Button { model.zoom(by: -1) } label: {
-                Image(systemName: "minus").font(.system(size: 12, weight: .bold)).frame(width: 34, height: 32)
+                Image(systemName: "minus").font(.system(size: 12, weight: .bold)).frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
             }
             .accessibilityLabel("Smaller text")
             Button { model.zoom(by: 0) } label: {
                 Text("\(Int((zoom * 100).rounded()))%")
                     .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .frame(width: 46, height: 32)
+                    .frame(width: 46, height: PoyoluSpacing.touch)
                     .contentTransition(.numericText())
             }
             .accessibilityLabel("Reset text size")
             Button { model.zoom(by: 1) } label: {
-                Image(systemName: "plus").font(.system(size: 12, weight: .bold)).frame(width: 34, height: 32)
+                Image(systemName: "plus").font(.system(size: 12, weight: .bold)).frame(width: PoyoluSpacing.touch, height: PoyoluSpacing.touch)
             }
             .accessibilityLabel("Bigger text")
         }
         .buttonStyle(.plain)
         .background(Capsule().fill(ink.opacity(0.1)))
-        .animation(Spot.motion, value: zoom)
+        .animation(simpleMotion ? nil : PoyoluMotion.rearrange, value: zoom)
     }
 
     // MARK: Places and the tab
@@ -518,7 +529,7 @@ struct SpotPageMenu: View {
             }
             .foregroundStyle(destructive ? Color(red: 0.95, green: 0.3, blue: 0.27) : ink)
             .padding(.horizontal, 12)
-            .frame(height: 46)
+            .frame(minHeight: PoyoluSpacing.rowHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -547,6 +558,9 @@ struct SpotPageMenu: View {
 /// it, and actions. "More" opens the system share sheet for every app.
 struct SpotShareSheet: View {
     @Environment(BrowserModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
+    private var simpleMotion: Bool { reduced || saving }
     @Environment(\.openURL) private var openURL
     let size: CGSize
 
@@ -560,15 +574,16 @@ struct SpotShareSheet: View {
                 .frame(width: size.width, height: size.height)
                 .allowsHitTesting(shown)
                 .onTapGesture(perform: close)
-            sheet
-                .frame(width: size.width - 16)
-                .spotDarkGlass(RoundedRectangle(cornerRadius: 34, style: .continuous))
-                .padding(.bottom, 8)
-                .offset(y: shown ? 0 : 600)
-                .allowsHitTesting(shown)
+            if shown {
+                sheet
+                    .frame(width: size.width - 16)
+                    .spotDarkGlass(PoyoluSurfaces.panel)
+                    .padding(.bottom, 8)
+                    .transition(simpleMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)
-        .animation(Spot.motion, value: shown)
+        .animation(simpleMotion ? PoyoluMotion.fade : (shown ? PoyoluMotion.present : PoyoluMotion.dismiss), value: shown)
         .accessibilityHidden(!shown)
     }
 
@@ -677,6 +692,8 @@ struct SpotShareSheet: View {
 /// A small switch drawn in the menu's ink, so it reads on light glass and
 /// dark glass alike.
 struct SpotMiniSwitch: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.poyoluLowPower) private var saving
     let on: Bool
     let ink: Color
 
@@ -689,7 +706,7 @@ struct SpotMiniSwitch: View {
                     .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
                     .padding(2)
             }
-            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: on)
+            .animation(reduced || saving ? nil : PoyoluMotion.resize, value: on)
     }
 }
 

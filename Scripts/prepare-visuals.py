@@ -14,28 +14,28 @@ inject("PoyoluApp", "DriftGPU.prewarm()", """
         UserDefaults.standard.set(false, forKey: StartLook.grainKey)
         UserDefaults.standard.set(false, forKey: StartLook.driftKey)
         """)
+Path("Poyolu/SimulatorCapture.swift").write_text(Path("Scripts/SimulatorCapture.swift").read_text())
 inject("PoyoluApp", "BrowserView()", """
             BrowserView()
                 .dynamicTypeSize(ProcessInfo.processInfo.environment["CAPTURE"] == "large" ? .accessibility2 : .large)
-                .task {
-                    let screen = ProcessInfo.processInfo.environment["CAPTURE"]
-                    try? await Task.sleep(for: .milliseconds(500))
-                    switch screen {
-                    case "settings", "large": model.isShowingSettings = true
-                    case "privacy": model.settingsStart = .privacy; model.isShowingSettings = true
-                    case "suggestions": model.focusAddressBar()
-                    default: break
-                    }
-                    try? await Task.sleep(for: .seconds(3))
-                    let signal = FileManager.default.temporaryDirectory.appendingPathComponent("ready")
-                    try? Data("Screen ready\\n".utf8).write(to: signal)
-                }
+                .task { await SimulatorCapture.run(model) }
         """)
 inject("Spotlight/SpotBrowser", ".sheet(isPresented: $showProtection)", """
         .task {
             let screen = ProcessInfo.processInfo.environment["CAPTURE"]
             try? await Task.sleep(for: .milliseconds(950))
             if screen == "shields" { showProtection = true }
+            if screen == "typing" {
+                query = "tab"
+                try? await Task.sleep(for: .seconds(1))
+                guard await SimulatorCapture.waitForVideo() else { return }
+                for prefix in [">", ">s", ">se", ">set", "tab", "2+2", "p", "pr", "priv", "tab"] {
+                    query = prefix
+                    try? await Task.sleep(for: .milliseconds(320))
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+                SimulatorCapture.signal("ready")
+            }
             if screen == "suggestions" {
                 for prefix in [">", ">s", ">se", ">set", "tab"] {
                     query = prefix

@@ -286,7 +286,14 @@ enum PageScripts {
     /// when the user explicitly requests dark rendering on this site.
     static func setDarkMode(_ enabled: Bool, shade: DarkShade = .current) -> String {
         guard enabled else { return "globalThis.__poyoluAppearance?.stop(); 0" }
-        return darkPageSource
+        return shade == .black ? blackSource : tintedSource
+    }
+
+    // Each of the two immutable scripts is prepared at most once per process.
+    private static let blackSource = makeDarkSource(.black)
+    private static let tintedSource = makeDarkSource(.tinted)
+    private static func makeDarkSource(_ shade: DarkShade) -> String {
+        darkPageSource
             .replacingOccurrences(of: "__SHADE__", with: shade == .black ? "#000" : "#1c1c1c")
             .replacingOccurrences(of: "__INVERT__", with: String(shade.invert))
     }
@@ -307,7 +314,7 @@ enum PageScripts {
         '{filter:invert(1) hue-rotate(180deg)!important}';
       const white = 'html{background-color:#fff!important}';
       let stopped = false, pending = true, root, body, timer, frame, fallback = false;
-      let applied = '', lastCheck = 0, burst = 0;
+      let applied = '', lastCheck = -Infinity, burst = 0;
       const events = new AbortController();
       const options = { signal: events.signal };
       const theme = matchMedia('(prefers-color-scheme: dark)');
@@ -353,13 +360,16 @@ enum PageScripts {
         if (frame || stopped) return;
         frame = requestAnimationFrame(() => { frame = 0; resolve(); });
       }
-      const changes = new MutationObserver(() => {
+      const changes = new MutationObserver(records => {
         // Some sites animate inline style attributes every frame. Bound this
         // burst and coalesce until they settle instead of tracking the animation.
         const now = performance.now();
         burst = now - lastCheck < 100 ? burst + 1 : 0;
         lastCheck = now;
-        if (burst < 4) schedule();
+        // A theme class can change in a site's own animation-frame callback.
+        // Resolve the first change in this microtask before WebKit paints.
+        if (burst === 0 || records.some(r => r.attributeName.startsWith('data-'))) resolve();
+        else if (burst < 4) schedule();
         else {
           clearTimeout(timer);
           timer = setTimeout(schedule, 120);

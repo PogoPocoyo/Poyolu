@@ -2,6 +2,11 @@ name: Validate Poyolu efficiency changes
 on:
   push:
     branches: [build/poyolu-efficiency]
+    paths-ignore:
+      - 'Docs/**'
+      - '**/*.md'
+      - 'Scripts/test-appearance.py'
+      - '.github/workflows/dark-page.yml'
 permissions:
   contents: read
 jobs:

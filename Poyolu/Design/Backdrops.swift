@@ -272,13 +272,14 @@ private struct GrainView: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) {
         guard let view = view as? MTKView else { return }
-        let fps = reduceMotion ? 6 : 24
-        if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
         let visible = active && scenePhase == .active
-        let paused = !visible || lowPower
-        if view.isPaused != paused { view.isPaused = paused }
+        let paused = !visible || lowPower || reduceMotion
+        let changed = view.isPaused != paused
+        if changed { view.isPaused = paused }
         if view.enableSetNeedsDisplay != paused { view.enableSetNeedsDisplay = paused }
-        if visible && lowPower { view.setNeedsDisplay() }
+        // Keep one static grain texture. SwiftUI updates (such as every
+        // character in the address bar) must not request a new Metal frame.
+        if visible && paused && (changed || context.coordinator?.hasDrawn == false) { view.setNeedsDisplay() }
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: GrainRenderer?) {
@@ -290,6 +291,7 @@ final class GrainRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
+    private(set) var hasDrawn = false
     /// How strong the specks are.
     private static let strength: Float = 0.2
 
@@ -322,6 +324,7 @@ final class GrainRenderer: NSObject, MTKViewDelegate {
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        hasDrawn = true
         var uniforms = SIMD2<UInt32>(UInt32.random(in: 0...UInt32.max), 0)
         var strength = Self.strength
         encoder.setRenderPipelineState(pipeline)
