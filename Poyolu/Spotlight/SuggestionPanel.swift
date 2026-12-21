@@ -68,7 +68,12 @@ struct SuggestionPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipShape(PoyoluSurfaces.panel)
         .spotDarkGlass(PoyoluSurfaces.panel)
+        // Keep the anchor and panel in the same animation transaction.
+        // Otherwise the parent jumps to the new origin while the old rows
+        // still have their full height, briefly covering the address field.
+        .frame(height: available, alignment: onTop ? .top : .bottom)
         .animation(simple ? nil : PoyoluMotion.resize, value: height)
+        .clipped()
         .accessibilityIdentifier("address.suggestions")
     }
 

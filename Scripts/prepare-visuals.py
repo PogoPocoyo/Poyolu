@@ -34,7 +34,7 @@ inject("Spotlight/SpotBrowser", ".sheet(isPresented: $showProtection)", """
                     try? await Task.sleep(for: .milliseconds(320))
                 }
                 try? await Task.sleep(for: .milliseconds(500))
-                SimulatorCapture.signal("ready")
+                SimulatorCapture.signal("ready", String(format: "%.2f", searchRect.minY))
             }
             if screen == "suggestions" {
                 for prefix in [">", ">s", ">se", ">set", "tab"] {
