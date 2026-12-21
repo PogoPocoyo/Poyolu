@@ -165,7 +165,7 @@ struct AboutSettingsView: View {
     // Update this list when cutting a new user-facing build.
     private let changes = [
         "Suggestions move into place as you type. Type > to search commands and settings.",
-        "Dark Page checks for a website’s own dark theme before applying a filter. Choose True black or Dark gray under Websites.",
+        "Dark Page checks for a website’s own dark theme before applying a filter. Choose AMOLED black or Tinted black under Websites.",
         "Tap the shield to see activity, change protection for this site or review its permissions. Advanced is the default for new installations.",
         "Settings uses more of the screen and gives longer descriptions room to wrap.",
         "Low Power Mode pauses decorative effects and simplifies transitions."

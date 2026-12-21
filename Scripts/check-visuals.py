@@ -1,7 +1,7 @@
 """Read-only, simulator-only comparison. No screenshots from a real device."""
 import sys, subprocess
 from pathlib import Path
-from PIL import Image, ImageChops, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 out = Path(sys.argv[1])
 references = Path('Docs/VisualReferences')
@@ -14,21 +14,30 @@ def screen_check(screen):
     image = luma(out / (screen + ".png"))
     ref = luma(references / (screen + ".jpg"))
     bottom = 600 if screen == "suggestions" else 913
-    top = 440 if screen == "shields" else 56
+    top = {"shields":440, "suggestions":270}.get(screen, 56)
     roi = (14, top, 416, bottom)
-    delta = ImageChops.difference(image.crop(roi), ref.crop(roi))
+    def details(source):
+        # The same translucent sheet can show a different area of the
+        # wallpaper on each run. Remove the low-frequency background, then
+        # compare text, dividers, icons and controls at their exact positions.
+        source = source.crop(roi)
+        return ImageChops.subtract(source, source.filter(ImageFilter.GaussianBlur(6)), offset=100)
+    crop = details(image)
+    delta = ImageChops.difference(crop, details(ref))
     error = ImageStat.Stat(delta).mean[0]
-    # Allow material variation and tiny text antialiasing differences. A
-    # missing panel, shifted group, or blank pane still produces a large delta.
-    changed = sum(delta.histogram()[52:]) / (delta.width*delta.height)
-    print(f"{screen}: mean luma error {error:.2f}, changed pixels {changed:.2%}")
-    assert error < 19 and changed < 0.10, f"Review visual changes to {screen}"
-    assert ImageStat.Stat(image.crop(roi)).stddev[0] > 10, f"Blank {screen}"
+    changed = sum(delta.histogram()[45:]) / (delta.width*delta.height)
+    print(f"{screen}: mean detail error {error:.2f}, changed pixels {changed:.2%}")
+    assert error < 7 and changed < 0.04, f"Review visual changes to {screen}"
+    assert ImageStat.Stat(crop).stddev[0] > 12, f"Blank {screen}"
 
 def stream(name):
-    import imageio_ffmpeg
-    command = [imageio_ffmpeg.get_ffmpeg_exe(), '-v', 'error', '-i', str(out / (name + '.mp4')),
-               '-vf', 'scale=86:186:flags=area', '-vsync', '0', '-pix_fmt', 'gray', '-f', 'rawvideo', '-']
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        decoder = get_ffmpeg_exe()
+    except ImportError:
+        decoder = "ffmpeg"
+    command = [decoder, '-v', 'error', '-i', str(out / (name + '.mp4')),
+               '-vf', 'scale=86:186:flags=area,setpts=N', '-vsync', '0', '-pix_fmt', 'gray', '-f', 'rawvideo', '-']
     with subprocess.Popen(command, stdout=subprocess.PIPE) as reader:
         while True:
             pixels = reader.stdout.read(86*186)
@@ -36,7 +45,7 @@ def stream(name):
             yield Image.frombytes("L", (86,186), pixels)
         assert reader.wait() == 0
 
-for name in ['settings','privacy','shields','suggestions']:
+for name in ['settings','privacy','shields','suggestions','large']:
     screen_check(name)
 large = luma(out / 'large.png')
 assert ImageStat.Stat(ImageChops.difference(large,luma(out/'settings.png'))).mean[0] > 5, "Dynamic Type did not change"

@@ -28,7 +28,7 @@ struct BrowserView: View {
                 LibraryView()
                     .allowsHitTesting(!settingsMounted)
                     .accessibilityHidden(settingsMounted)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    .transition(reduceMotion || saving ? .opacity : .move(edge: .trailing))
                     .zIndex(5)
             }
             // Keep the actual browser mounted underneath the Settings material.
@@ -91,7 +91,7 @@ struct BrowserView: View {
                 }
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion, value: model.isShowingLibrary)
+        .animation(reduceMotion || saving ? PoyoluMotion.fade : Spot.motion, value: model.isShowingLibrary)
         .sensoryFeedback(.selection, trigger: model.tabs.selectedID)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: model.isShowingTabSwitcher)
         // A tap of feedback when a tab opens or closes, and when a page is

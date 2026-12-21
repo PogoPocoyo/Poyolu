@@ -90,7 +90,7 @@ struct SpotHeader: View {
         HStack(spacing: 12) {
             SpotCircleButton(symbol: "chevron.backward", label: "Back", action: back)
             Text(title)
-                .font(.system(size: large ? 32 : 24, weight: .heavy))
+                .scaledFont(large ? 32 : 24, weight: .heavy, relativeTo: large ? .largeTitle : .title2)
                 .tracking(large ? -0.6 : 0)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -228,6 +228,7 @@ struct SpotLinkRow: View {
 
 /// Segmented choices on a translucent card, the chosen one lit.
 struct SpotSegments<Value: Hashable>: View {
+    @Environment(\.poyoluLowPower) private var saving
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.settingsMotionEnabled) private var motion
     @Environment(\.dynamicTypeSize) private var size
@@ -241,7 +242,7 @@ struct SpotSegments<Value: Hashable>: View {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let on = option.0 == selection
                 Button {
-                    withAnimation(reduced || !motion ? nil : PoyoluMotion.resize) { pick(option.0) }
+                    withAnimation(reduced || saving || !motion ? nil : PoyoluMotion.resize) { pick(option.0) }
                 } label: {
                     Text(option.1)
                         .font(PoyoluTypography.result)

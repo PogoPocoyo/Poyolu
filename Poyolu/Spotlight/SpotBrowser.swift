@@ -897,7 +897,8 @@ struct SpotBrowser: View {
         .offset(offset)
         .frame(width: W, height: H, alignment: .topLeading)
         .opacity(pageLanded ? 0 : 1)
-        .animation(model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion,
+        .animation(simpleMotion ? nil :
+                   (model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion),
                    value: pinch)
         .allowsHitTesting(mode == .page)
         .accessibilityHidden(mode == .tabs || mode == .home)
