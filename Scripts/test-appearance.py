@@ -29,7 +29,7 @@ class Fixture(BaseHTTPRequestHandler):
             body{{margin:0;min-height:100vh;background-color:{bg}}}
             body.night{{background-color:#141414}}</style></head>
             <body><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='red'/%3E%3C/svg%3E">
-            <div id="feed"></div></body></html>"""
+            <div id="feed"></div><a href="/day" style="display:block;width:100px;height:44px">Next</a></body></html>"""
         self.send_response(200)
         self.send_header('Content-Type', 'text/html')
         self.end_headers()
@@ -55,7 +55,8 @@ async def run(base):
             samples=[]
             async def check(name,dark):
                 await page.evaluate("new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok(1))))")
-                assert await page.locator("#poyolu-dark-mode").count()==1
+                count=await page.locator("#poyolu-dark-mode").count()
+                assert count == 1, (name, page.url, count, errors, (await page.content())[:700])
                 filtered = await page.evaluate("getComputedStyle(document.documentElement).filter.includes('invert')")
                 assert filtered!=dark,(name,'filter',filtered)
                 pixels=Image.open(io.BytesIO(await page.screenshot())).convert('RGB')
@@ -75,9 +76,17 @@ async def run(base):
             await check('light again',False)
             await page.reload()
             await check('reload',False)
+            # Test history with a user-activated navigation. Chromium can
+            # discard adjacent script-only, no-gesture entries when going back.
+            await page.goto(base+'night')
+            await page.locator("a").click()
+            await page.wait_for_url(base+'day')
+            await check("follow link",False)
             await page.go_back()
+            await page.wait_for_url(base+'night',timeout=5000)
             await check('back',True)
             await page.go_forward()
+            await page.wait_for_url(base+'day',timeout=5000)
             await check('forward',False)
             await page.evaluate(js(not tinted))
             await check('shade',False)

@@ -15,6 +15,10 @@ jobs:
   appearance:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,6 +28,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/browser"
           source "$RUNNER_TEMP/browser/bin/activate"
           pip install -q playwright==1.55.0 pillow==11.3.0
-          CHROME_BIN="$(command -v google-chrome)" python3 Scripts/test-appearance.py
-          python3 -m playwright install --with-deps webkit
-          ENGINE=webkit python3 Scripts/test-appearance.py
+          if [[ "${{ matrix.engine }}" == webkit ]]; then
+            python3 -m playwright install --with-deps webkit
+            ENGINE=webkit python3 Scripts/test-appearance.py
+          else
+            CHROME_BIN="$(command -v google-chrome)" python3 Scripts/test-appearance.py
+          fi
