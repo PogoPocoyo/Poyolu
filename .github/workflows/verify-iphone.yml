@@ -1,0 +1,41 @@
+name: Verify iPhone package on macOS 15
+on:
+  push:
+    branches: [build/verify-b8083f58-macos-15]
+permissions:
+  contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b8083f5892ceddcc6f9366bac926d083cee47f10
+      - name: Release build
+        run: |
+          set -o pipefail
+          xcodebuild -quiet -project Poyolu.xcodeproj -scheme Poyolu -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package unsigned app
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/Poyolu.app dist/Payload/
+          cd dist
+          test -x Payload/Poyolu.app/Poyolu
+          test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
+          /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string b8083f5892ceddcc6f9366bac926d083cee47f10" Payload/Poyolu.app/Info.plist
+          zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
+          unzip -tq *.ipa
+          shasum -a 256 *.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: dist/Poyolu-Glass-${{ github.run_id }}.ipa
+          retention-days: 14
+          if-no-files-found: error
