@@ -73,7 +73,7 @@ struct SpotPageMenu: View {
                        alignment: onTop ? .top : .bottom)
                 .position(x: size.width / 2,
                           y: onTop ? barFrame.maxY + 10 + room / 2 : barFrame.minY - 10 - room / 2)
-                .transition(simpleMotion ? .opacity : .scale(scale: 0.68, anchor: anchor).combined(with: .opacity))
+                .transition(simpleMotion ? .opacity : .scale(scale: 0.92, anchor: anchor).combined(with: .opacity))
             }
         }
         .frame(width: size.width, height: size.height)
@@ -241,7 +241,6 @@ struct SpotPageMenu: View {
                  symbol: model.isSelectedPageBookmarked ? "star.fill" : "star") {
                 let pinned = model.isSelectedPageBookmarked
                 model.toggleBookmarkForSelectedPage()
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.showToast(pinned ? "Bookmark removed" : "Bookmarked")
             }
             if let page = pipPage, readerPage == page {
@@ -287,7 +286,6 @@ struct SpotPageMenu: View {
         let shrink = bar.shrink ?? model.settings.hideToolbarOnScroll
         return VStack(spacing: 0) {
             Button {
-                UISelectionFeedbackGenerator().selectionChanged()
                 withAnimation(simpleMotion ? nil : PoyoluMotion.resize) { siteOpen.toggle() }
             } label: {
                 HStack(spacing: 12) {

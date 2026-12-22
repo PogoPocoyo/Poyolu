@@ -30,10 +30,12 @@ enum PoyoluMotion {
     static let remove = Animation.easeIn(duration: 0.14)
     static let rearrange = Animation.easeInOut(duration: 0.22)
     static let resize = Animation.spring(duration: 0.28, bounce: 0.04)
-    static let present = Animation.spring(duration: 0.32, bounce: 0.05)
-    static let dismiss = Animation.easeInOut(duration: 0.24)
-    static let page = Animation.timingCurve(0.2, 0.9, 0.25, 1, duration: 0.44)
-    static let pill = Animation.spring(response: 0.44, dampingFraction: 0.84)
+    static let present = Animation.spring(duration: 0.25, bounce: 0.02)
+    static let dismiss = Animation.easeInOut(duration: 0.19)
+    static let page = Animation.timingCurve(0.2, 0.9, 0.25, 1, duration: 0.33)
+    static let pill = Animation.spring(response: 0.32, dampingFraction: 0.94)
+    static let card = Animation.spring(duration: 0.33, bounce: 0.015)
+    static let lift = Animation.spring(duration: 0.17, bounce: 0.025)
     static let fade = Animation.easeOut(duration: 0.14)
 
     static func result(fromTop: Bool, simplified: Bool) -> AnyTransition {

@@ -62,3 +62,25 @@ public struct TabLiftSelection {
         return target
     }
 }
+
+public enum TabReview {
+    /// No tracking-parameter stripping, URL decoding or fragment folding.
+    public static func key(_ url: URL?) -> String? {
+        guard let url, AddressResolver.isStorableWebURL(url), url.user == nil, url.password == nil else { return nil }
+        return url.absoluteString
+    }
+
+    public static func candidates(_ tabs: [TabRecord], profile: UUID?, selected: UUID?,
+                                  pinned: Set<UUID>, used: [UUID: Date], cutoff: Date) -> [UUID: String] {
+        let pages = tabs.filter { !$0.isPrivate && $0.profileID == profile && key($0.url) != nil }
+        let protected = pinned.union(selected.map { [$0] } ?? [])
+        var seen = Set(pages.filter { protected.contains($0.id) }.compactMap { key($0.url) })
+        var result = [UUID: String]()
+        for page in pages where !protected.contains(page.id) {
+            guard let url = key(page.url) else { continue }
+            if !seen.insert(url).inserted { result[page.id] = "Duplicate" }
+            else if let last = used[page.id], last < cutoff { result[page.id] = "Inactive" }
+        }
+        return result
+    }
+}

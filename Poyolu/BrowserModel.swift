@@ -868,10 +868,63 @@ final class BrowserModel {
 
     // MARK: Tab Islands and multi-selection
 
+    private var lastMove: (receipt: ProfileSpaces.MoveReceipt, selected: UUID?, pins: Set<UUID>)?
+    var moveCount: Int {
+        guard let lastMove, spaces.space(lastMove.receipt.source) != nil,
+              spaces.space(lastMove.receipt.target) != nil else { return 0 }
+        return lastMove.receipt.ids.count
+    }
+
+    func undoMove() -> UUID? {
+        guard let move = lastMove else { return nil }
+        lastMove = nil
+        guard Set(pinnedTabIDs).intersection(move.receipt.ids) == move.pins,
+              move.receipt.ids.isSubset(of: Set(activeNormalTabs.map(\.id))),
+              spaces.undoTransfer(move.receipt) else {
+            showToast("Tabs have changed. Move could not be undone.")
+            return nil
+        }
+        if let id = move.selected, tabs.tab(id) != nil, spaces.assignment[id] == move.receipt.source {
+            tabs.select(id)
+            materializeSelectedTab()
+        } else { enterSpace(move.receipt.source) }
+        scheduleSave()
+        return move.receipt.source
+    }
+
+    func review(in space: UUID, days: Int) -> [UUID: String] {
+        TabReview.candidates(tabsInSpace(space), profile: profiles.preferredID, selected: tabs.selectedID,
+                             pinned: Set(pinnedTabIDs), used: tabLastUsed,
+                             cutoff: Date().addingTimeInterval(-Double(days) * 86400))
+    }
+
+    func reviewClose(_ ids: Set<UUID>, in space: UUID, days: Int, archive: Bool) {
+        let valid = ids.intersection(review(in: space, days: days).keys)
+        guard !valid.isEmpty, selectedMode == .normal, spaces.currentID == space else { return }
+        if archive {
+            loadArchiveIfNeeded()
+            guard archivedTabs.count + valid.count <= 300 else {
+                showToast("Archive full. Restore or remove older entries first.")
+                return
+            }
+        }
+        closeTabs(valid, in: space)
+        guard archive, let batch = pendingTabUndo?.batch, batch.ids == valid else { return }
+        let entries = batch.pages.compactMap { page -> ArchivedTab? in
+            guard let url = page.url else { return nil }
+            return ArchivedTab(url: url, title: page.title, spaceID: space, archivedAt: Date(), profileID: batch.profileID)
+        }
+        pendingTabUndo?.archiveIDs = Set(entries.map(\.id))
+        archivedTabs.insert(contentsOf: entries, at: 0)
+        saveArchive()
+    }
+    var canUndoArchive: Bool { pendingTabUndo?.archiveIDs.isEmpty == false }
+
     private struct PendingTabUndo {
         let batch: TabCloseBatch
         let historyIDs: Set<UUID>
         let displaced: [ClosedTab]
+        var archiveIDs = Set<UUID>()
     }
     private var pendingTabUndo: PendingTabUndo?
 
@@ -895,10 +948,10 @@ final class BrowserModel {
 
     func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID, following anchor: UUID? = nil) {
         guard spaces.space(target) != nil, target != source else { return }
-        let picked = ids.intersection(selectableTabs(in: source))
-        guard !picked.isEmpty else { return }
-        if let anchor, !picked.contains(anchor) || picked != ids { return }
-        spaces.moveSelection(picked, from: source, to: target)
+        let picked = ids.intersection(Set(tabsInSpace(source).filter { $0.url != nil }.map(\.id)))
+        guard picked == ids, anchor.map({ picked.contains($0) }) ?? true,
+              let receipt = spaces.transfer(picked, from: source, to: target) else { return }
+        lastMove = (receipt, tabs.selectedID, Set(pinnedTabIDs).intersection(picked))
         if let anchor {
             // A held drop follows its cards. Avoid creating a start page in
             // the source or loading its neighbour on the way to the target.
@@ -909,7 +962,7 @@ final class BrowserModel {
             // The overview stays in the source Space after a bulk move.
             enterSpace(source)
         }
-        showToast("Moved \(picked.count) to \(spaces.space(target)?.name ?? "group")")
+        scheduleSave()
     }
 
     /// The history list stays capped at 20. A separate, in-memory batch can
@@ -945,6 +998,10 @@ final class BrowserModel {
               tabs.undoBatch(pending.batch, profileID: profiles.preferredID, assignment: spaces.assignment)
         else { return }
         pendingTabUndo = nil
+        if !pending.archiveIDs.isEmpty {
+            archivedTabs.removeAll { pending.archiveIDs.contains($0.id) }
+            saveArchive()
+        }
         let others = closedHistory.filter { !pending.historyIDs.contains($0.id) }
         let room = max(0, 20 - others.filter { $0.profileID == pending.batch.profileID }.count)
         closedHistory = others + Array(pending.displaced.prefix(room))
@@ -1049,14 +1106,15 @@ final class BrowserModel {
         if tabID == tabs.selectedID { spaces.didSelect(tabID: tabID) }
     }
 
-    func removeSpace(_ spaceID: UUID) {
-        guard spaces.space(spaceID) != nil, spaces.spaces.count > 1 else { return }
+    func removeSpace(_ spaceID: UUID, relocatingTo destination: UUID) {
+        guard spaces.space(spaceID) != nil, spaces.space(destination) != nil, destination != spaceID else { return }
+        lastMove = nil
         loadArchiveIfNeeded()
         if pendingTabUndo?.batch.spaceID == spaceID { pendingTabUndo = nil }
-        spaces.remove(spaceID)
-        bookmarks.spaceRemoved(spaceID, fallback: spaces.currentID)
+        spaces.remove(spaceID, relocatingTo: destination)
+        bookmarks.spaceRemoved(spaceID, fallback: destination)
         for index in archivedTabs.indices where archivedTabs[index].spaceID == spaceID {
-            archivedTabs[index].spaceID = spaces.currentID
+            archivedTabs[index].spaceID = destination
         }
         saveArchive()
         if let selected = tabs.selected, selected.mode == .normal { spaces.didSelect(tabID: selected.id) }
@@ -1102,7 +1160,9 @@ final class BrowserModel {
 
     /// Dismisses the peek; once the sheet is gone, its page moves into a new
     /// tab next to its source, in the source's mode, without reloading.
-    func openPeekInTab() {
+    private var backgroundPeek = false
+    func openPeekInTab(background: Bool = false) {
+        backgroundPeek = background
         adoptPeekOnDismiss = true
         peek = nil
     }
@@ -1119,6 +1179,7 @@ final class BrowserModel {
         if peekTab.mode == .normal { scheduleSiteCleanup() }
         defer {
             adoptPeekOnDismiss = false
+            backgroundPeek = false
             peekSourceID = nil
         }
         guard adoptPeekOnDismiss, let url = peekTab.url,
@@ -1127,7 +1188,7 @@ final class BrowserModel {
             return
         }
         let record = tabs.open(url: url, title: peekTab.title, mode: peekTab.mode,
-                               after: peekSourceID, profileID: peekTab.profileID)
+                               after: peekSourceID, select: !backgroundPeek, profileID: peekTab.profileID)
         syncSpaces()
         peekTab.tabID = record.id
         webTabs[record.id] = peekTab
@@ -1952,28 +2013,37 @@ extension BrowserModel: WebTabHost {
         return preview
     }
 
+    func existingTab(for url: URL, from source: WebTab) -> UUID? {
+        guard source === selectedWebTab, let key = TabReview.key(url),
+              source.mode != .private || !isPrivateLocked else { return nil }
+        return tabs.tabs(in: source.mode).first {
+            $0.profileID == source.profileID && $0.id != source.tabID && TabReview.key($0.url) == key
+        }?.id
+    }
+
     func webTab(_ webTab: WebTab, linkAction action: LinkAction, url: URL) {
         switch action {
         case .open:
             if webTab === selectedWebTab { load(url) } else { webTab.load(url) }
-        case .openInNewTab:
-            // A new tab next to this one, in the background, as Safari does.
-            // It takes over the preview's page if it has one, so the page
-            // doesn't load again.
-            let sourceID = webTab.tabID ?? tabs.selectedID ?? UUID()
+        case .existing:
+            if let id = existingTab(for: url, from: webTab) { select(id) }
+        case .openInNewTab, .background:
+            guard let sourceID = webTab.tabID ?? tabs.selectedID, accessibleTab(sourceID),
+                  webTab.mode != .private || !isPrivateLocked else { return }
+            let foreground = action == .openInNewTab
             if let preview = linkPreview, preview.mode == webTab.mode, preview.profileID == webTab.profileID {
                 linkPreview = nil
                 let record = tabs.open(url: preview.url ?? url, title: preview.title, mode: webTab.mode,
-                                       after: sourceID, select: false, profileID: webTab.profileID)
+                                       after: sourceID, select: foreground, profileID: webTab.profileID)
                 preview.tabID = record.id
                 webTabs[record.id] = preview
                 webViewRevision += 1
             } else {
-                tabs.open(url: url, mode: webTab.mode, after: sourceID, select: false, profileID: webTab.profileID)
+                tabs.open(url: url, mode: webTab.mode, after: sourceID, select: foreground, profileID: webTab.profileID)
             }
-            syncSpaces()
+            if foreground { materializeSelectedTab() }
+            else { syncSpaces(); showToast("Opened in background") }
             scheduleSave()
-            showToast(webTab.mode == .private ? "Opened in new Private tab" : "Opened in new tab")
         case .copy:
             UIPasteboard.general.url = shareable(url)
             showToast("Link copied")

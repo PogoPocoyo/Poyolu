@@ -42,6 +42,13 @@ struct SpotOverview: View, Equatable {
     @State private var islandName = ""
     @State private var pendingClose = Set<UUID>()
     @State private var undoNotice: UUID?
+    @State private var spaceMenu: UUID?
+    @State private var deleting: UUID?
+    @State private var reviewing = false
+    @State private var movingUndo = false
+    @State private var moveNotice: UUID?
+    private var showingMove: Bool { !isPrivate && movingUndo && model.moveCount > 0 }
+
     private var columnCount: Int { layout == .list ? 1 : overviewSize.gridColumns }
     private var canReorder: Bool {
         sort == .manual && !groupByHost && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -194,9 +201,12 @@ struct SpotOverview: View, Equatable {
                 selectionBar
             } else {
                 bottomBar
-                if undoNotice != nil && undoCount > 0 && !groupsMenu && menuTab == nil {
+                if (showingMove || (undoNotice != nil && undoCount > 0)) && !groupsMenu && menuTab == nil {
                     undoBar
                 }
+            }
+            if let id = spaceMenu, let space = model.spaces.space(id) {
+                spaceActions(space)
             }
         }
         .frame(width: W, height: H)
@@ -207,6 +217,31 @@ struct SpotOverview: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+        .sheet(isPresented: $reviewing) {
+            if case .space(let id) = shown {
+                TabReviewSheet(space: id) { ids, days, archive in
+                    model.reviewClose(ids, in: id, days: days, archive: archive)
+                    movingUndo = false
+                    undoNotice = UUID()
+                }
+            }
+        }
+        .confirmationDialog("Delete Space and move its contents?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible, presenting: deleting) { source in
+            ForEach(model.spaces.spaces.filter { $0.id != source }) { item in
+                Button("Move to " + groupName(item) + " and Delete Space", role: .destructive) {
+                    model.removeSpace(source, relocatingTo: item.id)
+                    selectGroup(.space(item.id))
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { source in
+            Text("Choose a destination for all \(model.tabsInSpace(source).count) tabs, islands, archived pages, bookmarks and folders. No pages will be closed.")
+        }
+        .onChange(of: moveNotice) { _, token in movingUndo = token != nil }
+        .onChange(of: model.isShowingTabSwitcher) { _, _ in spaceMenu = nil; movingUndo = false }
+
         .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.words)
@@ -247,6 +282,7 @@ struct SpotOverview: View, Equatable {
             }
         }
         .onChange(of: model.profiles.preferredID) { _, _ in
+            movingUndo = false; spaceMenu = nil; deleting = nil; reviewing = false
             cancelLift()
             resetSelection()
             undoNotice = nil
@@ -347,6 +383,7 @@ struct SpotOverview: View, Equatable {
     private func movePicked(_ ids: Set<UUID>, to destination: UUID) {
         guard case .space(let source) = shown else { return }
         model.moveTabs(ids, from: source, to: destination)
+        moveNotice = UUID()
         resetSelection()
     }
 
@@ -358,11 +395,17 @@ struct SpotOverview: View, Equatable {
         case .privateTabs: model.closePrivateSelection(valid)
         case .space(let space):
             model.closeTabs(valid, in: space)
+            movingUndo = false
             undoNotice = UUID()
         }
     }
 
     private func undoTabs() {
+        if showingMove {
+            movingUndo = false
+            if let source = model.undoMove() { shown = .space(source) }
+            return
+        }
         guard case .space(let space) = shown else { return }
         undoNotice = nil
         model.undoClose(in: space)
@@ -370,14 +413,15 @@ struct SpotOverview: View, Equatable {
 
     private var undoBar: some View {
         HStack(spacing: 14) {
-            Text("\(undoCount) " + (undoCount == 1 ? "tab closed" : "tabs closed"))
+            Text(showingMove ? "\(model.moveCount) moved" :
+                 "\(undoCount) " + (model.canUndoArchive ? "archived" : (undoCount == 1 ? "tab closed" : "tabs closed")))
                 .font(.subheadline.weight(.medium))
             Spacer(minLength: 4)
             Button(action: undoTabs) {
                 Label("Undo", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
                     .frame(minHeight: 44)
             }
-            Button { undoNotice = nil } label: {
+            Button { undoNotice = nil; movingUndo = false } label: {
                 Image(systemName: "xmark").frame(width: 36, height: 44)
             }.accessibilityLabel("Dismiss")
         }
@@ -387,9 +431,9 @@ struct SpotOverview: View, Equatable {
         .spotDarkGlass(Capsule())
         .position(x: W / 2, y: rowY - 38)
         .transition(.opacity)
-        .task(id: undoNotice) {
+        .task(id: showingMove ? moveNotice : undoNotice) {
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            withAnimation(.easeOut(duration: 0.2)) { undoNotice = nil }
+            withAnimation(PoyoluMotion.fade) { undoNotice = nil; movingUndo = false }
         }
     }
 
@@ -721,7 +765,7 @@ struct SpotOverview: View, Equatable {
                 VStack(spacing: 0) {
                     preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22, recordsFrame: !lifted)
                         .overlay(alignment: .topTrailing) { closeButton(tab) }
-                        .frame(width: width, height: overviewSize == .large ? min(width * 0.95, H * 0.62) : width * 1.372)
+                    .frame(width: width, height: overviewSize == .large ? min(width * 1.08, H * 0.62) : min(width * 1.46, H * 0.64))
                     tabTitle(tab)
                         .padding(.horizontal, 4)
                         .frame(height: 28, alignment: .bottom)
@@ -735,11 +779,11 @@ struct SpotOverview: View, Equatable {
             let live = model.webTab(for: tab.id)?.snapshot
             ZStack(alignment: .top) {
                 Spot.pageBackground
-                PagePicture(url: selected && live != nil ? nil : tab.url, snapshot: live,
+                PagePicture(url: live == nil ? tab.url : nil, snapshot: live,
                             profileID: tab.profileID, isPrivate: tab.isPrivate)
             }
             .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-            .shadow(color: .black.opacity(layout == .list ? 0 : 0.4), radius: 14, y: 12)
+            .shadow(color: .black.opacity(layout == .list || simpleMotion ? 0 : 0.24), radius: 7, y: 5)
             .opacity(hiddenCard == tab.id ? 0 : 1)
             .overlay {
                 selectionRing(visible: selected && hiddenCard != tab.id, radius: radius + 4.5)
@@ -789,7 +833,8 @@ struct SpotOverview: View, Equatable {
                 .font(.system(size: 10, weight: .heavy))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(Circle().fill(Color(red: 0.12, green: 0.12, blue: 0.13).opacity(0.6)))
+                .background(.black.opacity(0.60), in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                 .padding(7)
                 .contentShape(Rectangle())
         }
@@ -808,9 +853,11 @@ struct SpotOverview: View, Equatable {
     }
 
     private func tabTitle(_ tab: TabRecord) -> some View {
-        Text(tab.displayTitle)
-            .font(.system(size: 13, weight: .semibold))
-            .lineLimit(1)
+        let label = !isPrivate && !query.isEmpty ? model.spaces.space(model.spaces.spaceID(for: tab.id))?.name : nil
+        return Text((label.map { $0 + " · " } ?? "") + tab.displayTitle)
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1).truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: layout == .list ? .leading : .center)
     }
 
     /// Closes a tab. Once only start pages are left, the grid gives way to
@@ -918,21 +965,21 @@ struct SpotOverview: View, Equatable {
                 segment(.space(space.id)) {
                     Text(groupName(space)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 }
-                // Hold a group to rename that group. (A context menu here
-                // could keep the first group's action, so it renamed the
-                // wrong one.)
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { shown = .space(space.id) }
-                    model.enterSpace(space.id)
-                    startRenaming(spaceID: space.id)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.4, maximumDistance: 9).onEnded { _ in
+                    guard cardLift == nil, pillOffset == 0 else { return }
+                    withAnimation(simpleMotion ? PoyoluMotion.fade : PoyoluMotion.present) {
+                        groupsMenu = false
+                        spaceMenu = space.id
+                    }
                 })
+                .accessibilityAction(named: "Manage Space") { spaceMenu = space.id }
             }
             // A new, empty tab group, at the end of the groups.
             Button(action: addGroup) {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.55))
-                    .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -958,7 +1005,7 @@ struct SpotOverview: View, Equatable {
     }
 
     private func addGroup() {
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+        withAnimation(simpleMotion ? nil : PoyoluMotion.resize) {
             let space = model.spaces.addSpace(named: "Group \(model.spaces.spaces.count)")
             shown = .space(space.id)
             groupsMenu = false
@@ -969,17 +1016,47 @@ struct SpotOverview: View, Equatable {
         }
     }
 
-    /// Deletes a group. Its tabs aren't lost: they move to the first
-    /// remaining group, which the grid then shows.
-    private func deleteGroup(_ id: UUID) {
-        let hadTabs = !model.tabsInSpace(id).filter { $0.url != nil }.isEmpty
-        model.removeSpace(id)
-        let current = model.spaces.currentID
-        shown = .space(current)
-        model.enterSpace(current)
-        if hadTabs, let space = model.spaces.space(current) {
-            model.showToast("Tabs moved to \(groupName(space))")
+    private func spaceActions(_ space: SpaceStore.Space) -> some View {
+        let frame = segmentFrames[.space(space.id)] ?? groupPickerFrame
+        let width = min(264, W - 32)
+        let x = max(width / 2 + 16, min(W - width / 2 - 16, frame.midX))
+        let anchor = UnitPoint(x: max(0, min(1, (frame.midX - x) / width + 0.5)), y: 1)
+        let peers = model.spaces.spaces
+        return ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.15).onTapGesture { spaceMenu = nil }
+            ScrollView {
+                VStack(spacing: 0) {
+                    Text(groupName(space)).font(.headline).padding(.top, 12)
+                    groupColors(space)
+                    groupRow("Rename", symbol: "pencil") { spaceMenu = nil; startRenaming(spaceID: space.id) }
+                    Menu {
+                        Button("Move Left") { model.spaces.shift(space.id, by: -1); spaceMenu = nil }
+                            .disabled(peers.first?.id == space.id)
+                        Button("Move Right") { model.spaces.shift(space.id, by: 1); spaceMenu = nil }
+                            .disabled(peers.last?.id == space.id)
+                    } label: {
+                        Label("Reorder", systemImage: "arrow.left.arrow.right")
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).padding(.horizontal)
+                    }.disabled(peers.count < 2)
+                    groupRow("Move Tabs", symbol: "rectangle.stack") {
+                        spaceMenu = nil
+                        selectGroup(.space(space.id))
+                        beginSelection()
+                    }
+                    if peers.count > 1 {
+                        groupRow("Delete Space…", symbol: "trash", destructive: true) {
+                            spaceMenu = nil; deleting = space.id
+                        }
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(width: width, height: max(1, min(308, frame.minY - insets.top - 20)))
+            .spotDarkGlass(RoundedRectangle(cornerRadius: 24))
+            .position(x: x, y: frame.minY - 10 - max(1, min(308, frame.minY - insets.top - 20)) / 2)
+            .transition(simpleMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9, anchor: anchor)))
         }
+        .frame(width: W, height: H)
     }
 
     /// Asks for a new name for one group, found by its id at that moment.
@@ -991,7 +1068,7 @@ struct SpotOverview: View, Equatable {
     }
 
     private func selectGroup(_ section: TabSection) {
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+        withAnimation(simpleMotion ? nil : PoyoluMotion.resize) {
             pillOffset = 0
             shown = section
             groupsMenu = false
@@ -1015,13 +1092,13 @@ struct SpotOverview: View, Equatable {
            model.spaces.spaces.contains(where: { target == .space($0.id) }) || target == .privateTabs {
             selectGroup(target)
         } else {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { pillOffset = 0 }
+            withAnimation(simpleMotion ? nil : PoyoluMotion.resize) { pillOffset = 0 }
         }
     }
 
     private func segment<Label: View>(_ section: TabSection, @ViewBuilder label: () -> Label) -> some View {
         let on = highlightedSection == section
-        let button = Button { selectGroup(section) } label: {
+        let button = Button { if spaceMenu == nil { selectGroup(section) } } label: {
             label()
                 .foregroundStyle(on ? Color.white : Color.white.opacity(0.55))
                 .padding(.horizontal, 14)
@@ -1067,7 +1144,7 @@ struct SpotOverview: View, Equatable {
         .spotDarkGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .frame(width: W - 32, height: max(0, rowY - 12 - insets.top), alignment: .bottomTrailing)
         .position(x: W / 2, y: (rowY - 12 + insets.top) / 2)
-        .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
+        .transition(simpleMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.91, anchor: .bottomTrailing)))
     }
 
     private var groupActions: some View {
@@ -1082,16 +1159,27 @@ struct SpotOverview: View, Equatable {
                 Divider().overlay(Color.white.opacity(0.1))
                 groupRow("Select Tabs", symbol: "checkmark.circle") { beginSelection() }
             }
+            if !isPrivate && !ids.isEmpty {
+                groupRow("Review Tabs", symbol: "square.stack") { reviewing = true }
+            }
+            if !isPrivate && model.moveCount > 0 {
+                groupRow("Undo Move", symbol: "arrow.uturn.backward") {
+                    movingUndo = false
+                    if let source = model.undoMove() { shown = .space(source) }
+                }
+            }
             if undoCount > 0 {
                 Divider().overlay(Color.white.opacity(0.1))
-                groupRow("Undo Close (\(undoCount))", symbol: "arrow.uturn.backward") { undoTabs() }
+                groupRow(model.canUndoArchive ? "Undo Archive" : "Undo Close", symbol: "arrow.uturn.backward") {
+                    movingUndo = false; undoTabs()
+                }
             }
             if case .space(let id) = shown, let space = model.spaces.space(id) {
                 Divider().overlay(Color.white.opacity(0.1))
                 groupRow("Rename Group", symbol: "pencil") { startRenaming(spaceID: space.id) }
                 if model.spaces.spaces.count > 1 {
                     Divider().overlay(Color.white.opacity(0.1))
-                    groupRow("Delete Group", symbol: "trash", destructive: true) { deleteGroup(space.id) }
+                    groupRow("Delete Space…", symbol: "trash", destructive: true) { deleting = space.id }
                 }
             }
             if !ids.isEmpty {
@@ -1197,6 +1285,11 @@ struct SpotOverview: View, Equatable {
         }
         .frame(height: 74)
         .contextMenu {
+                Menu("Move to Space") {
+                    ForEach(model.spaces.spaces.filter { $0.id != model.spaces.spaceID(for: tab.id) }) { target in
+                        Button(groupName(target)) { transfer(tab.id, to: target.id) }
+                    }
+                }
             Button { withAnimation(Spot.motion) { model.togglePinned(tab.id) } } label: {
                 Label("Unpin Tab", systemImage: "pin.slash")
             }
@@ -1334,12 +1427,31 @@ struct SpotOverview: View, Equatable {
         }
         lift.target = lift.source
         lift.selection = selection
-        cardLift = lift
+        withAnimation(simpleMotion ? nil : PoyoluMotion.lift) { cardLift = lift }
     }
 
     @ViewBuilder private var liftedCard: some View {
         if let lift = cardLift, let tab = model.tabs.tab(lift.id) {
             cardContent(tab, width: lift.anchor.width, lifted: true)
+                .background {
+                    if let selection = lift.selection, selection.ids.count > 1 {
+                        let ids = selection.ids.subtracting([lift.id]).sorted { $0.uuidString < $1.uuidString }.prefix(2)
+                        ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                            if let page = model.tabs.tab(id) {
+                                let depth = CGFloat(index + 1)
+                                PagePicture(url: nil, snapshot: model.webTab(for: id)?.snapshot, profileID: page.profileID, isPrivate: false)
+                                    .frame(width: lift.anchor.width, height: max(1, lift.anchor.height - 12))
+                                    .background(Spot.pageBackground)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.35)))
+                                    .rotationEffect(.degrees(simpleMotion ? 0 : Double(depth) * 2.5))
+                                    .offset(x: depth * 6, y: -depth * 7)
+                                    .zIndex(-Double(index))
+                                    .transition(.opacity)
+                            }
+                        }
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if let selection = lift.selection, selection.usedSecondFinger {
                         Text(selection.ids.count.formatted())
@@ -1347,13 +1459,13 @@ struct SpotOverview: View, Equatable {
                             .padding(10).background(Color.accentColor, in: Circle())
                     }
                 }
-                .scaleEffect(simpleMotion ? 1 : 1.07)
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 18)
+                .scaleEffect(simpleMotion ? 1 : 1.035)
+                .shadow(color: .black.opacity(simpleMotion ? 0 : 0.32), radius: 12, y: 9)
                 .position(x: lift.anchor.midX + lift.point.x - lift.start.x,
                           y: lift.anchor.midY + lift.point.y - lift.start.y)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-                .transaction { $0.animation = nil }
+                .animation(simpleMotion ? nil : PoyoluMotion.lift, value: lift.selection?.ids.count)
         }
     }
 
@@ -1403,6 +1515,14 @@ struct SpotOverview: View, Equatable {
         withAnimation(reorderMotion) { cardLift = nil }
     }
 
+    private func transfer(_ id: UUID, to target: UUID) {
+        let source = model.spaces.spaceID(for: id)
+        guard source != target else { return }
+        model.moveTabs([id], from: source, to: target, following: id)
+        shown = .space(target)
+        moveNotice = UUID()
+    }
+
     private func drop() {
         guard scenePhase == .active, model.isShowingTabSwitcher, let lift = cardLift, lift.section == shown,
               let tab = model.tabs.tab(lift.id), dragOrder(for: lift.id) == lift.original else {
@@ -1421,12 +1541,12 @@ struct SpotOverview: View, Equatable {
             cardLift = nil
             model.moveTabs(selection.ids, from: selection.source, to: target, following: selection.anchor)
             shown = .space(target)
+            moveNotice = UUID()
             return
         }
         withAnimation(reorderMotion) {
             if lift.hasMoved, case .space(let spaceID) = lift.hover, tab.mode == .normal {
-                model.moveTab(tab.id, toSpace: spaceID)
-                model.showToast("Moved to \(model.spaces.space(spaceID).map(groupName) ?? "group")")
+                transfer(tab.id, to: spaceID)
             } else if canReorder, lift.hasMoved, lift.target != lift.source, dragViewport.contains(lift.point) {
                 let index = TabDragSlots.insertionAnchor(lifting: lift.source, targeting: lift.target,
                                                         count: lift.original.count)
@@ -1455,7 +1575,7 @@ struct SpotOverview: View, Equatable {
                     if space.id != model.spaces.spaceID(for: tab.id) {
                         Divider().overlay(Color.white.opacity(0.1))
                         menuRow("Move to \(groupName(space))", symbol: "rectangle.stack") {
-                            model.moveTab(tab.id, toSpace: space.id)
+                            transfer(tab.id, to: space.id)
                         }
                     }
                 }
@@ -1566,5 +1686,55 @@ final class SegmentFrames {
 
     func exactSection(containing point: CGPoint) -> TabSection? {
         frames.first { $0.value.contains(point) }?.key
+    }
+}
+
+private struct TabReviewSheet: View {
+    @Environment(BrowserModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let space: UUID
+    let apply: (Set<UUID>, Int, Bool) -> Void
+    @State private var days = 30
+    @State private var selection = Set<UUID>()
+    @State private var confirm = false
+
+    var body: some View {
+        let reasons = model.review(in: space, days: days)
+        let candidates = model.tabsInSpace(space).filter { reasons[$0.id] != nil }
+        let selected = selection.intersection(reasons.keys)
+        NavigationStack {
+            List {
+                Picker("Inactive for", selection: $days) {
+                    ForEach([1, 7, 14, 30, 90], id: \.self) { Text("\($0) days").tag($0) }
+                }
+                Section("This Space · \(selected.count) selected") {
+                    if candidates.isEmpty { Text("No duplicate or inactive tabs.") }
+                    ForEach(candidates) { page in
+                        Button {
+                            if !selection.insert(page.id).inserted { selection.remove(page.id) }
+                        } label: {
+                            HStack {
+                                Image(systemName: selection.contains(page.id) ? "checkmark.circle.fill" : "circle")
+                                VStack(alignment: .leading) {
+                                    Text(page.displayTitle).lineLimit(1)
+                                    Text((reasons[page.id] ?? "") + " · " + AddressResolver.displayHost(for: page.url))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.frame(minHeight: 44)
+                        }
+                    }
+                }
+                Section {
+                    Button("Review \(selected.count) selected tabs…") { confirm = true }.disabled(selected.isEmpty)
+                } footer: { Text("Current and pinned tabs are protected. Undo restores pages and order. Unsaved edits may be lost.") }
+            }
+            .navigationTitle("Review Tabs")
+            .toolbar { Button("Done") { dismiss() } }
+            .onChange(of: days) { _, _ in selection.removeAll() }
+            .confirmationDialog("Apply to \(selected.count) tabs?", isPresented: $confirm, titleVisibility: .visible) {
+                Button("Archive") { apply(selected, days, true); dismiss() }
+                Button("Close", role: .destructive) { apply(selected, days, false); dismiss() }
+            }
+        }
     }
 }

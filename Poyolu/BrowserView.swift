@@ -92,11 +92,6 @@ struct BrowserView: View {
             }
         }
         .animation(reduceMotion || saving ? PoyoluMotion.fade : Spot.motion, value: model.isShowingLibrary)
-        .sensoryFeedback(.selection, trigger: model.tabs.selectedID)
-        .sensoryFeedback(.impact(flexibility: .soft), trigger: model.isShowingTabSwitcher)
-        // A tap of feedback when a tab opens or closes, and when a page is
-        // pinned (success) or unpinned.
-        .sensoryFeedback(.impact(weight: .light), trigger: model.tabs.tabs.count)
         .sensoryFeedback(trigger: model.essentials.pins.count) { old, new in
             new > old ? .success : .impact(weight: .light)
         }

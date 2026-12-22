@@ -27,6 +27,7 @@ protocol WebTabHost: AnyObject {
     /// as the system link menu's preview (Quick Peek).
     func webTab(_ tab: WebTab, previewFor url: URL) -> WebTab
     /// One of the link menu's actions.
+    func existingTab(for url: URL, from source: WebTab) -> UUID?
     func webTab(_ tab: WebTab, linkAction action: LinkAction, url: URL)
     /// The link menu closed (its preview can go unless it was kept).
     func webTabLinkMenuEnded(_ tab: WebTab)
@@ -89,6 +90,10 @@ final class WebTab: NSObject, Identifiable {
     var stoppedNavigations = 0
     /// True while the user scrolls down a page (used to tuck the toolbar away).
     private(set) var isScrollingDown = false
+    private(set) var toolbarProgress: CGFloat = 0
+    func resetToolbar() { toolbarProgress = 0; isScrollingDown = false }
+    private(set) var transitionFailed = false
+    private(set) var committedFrame = false
     /// A small picture of the visible page, for the drifting background and
     /// the tab overview's cards.
     private(set) var snapshot: UIImage?
@@ -221,7 +226,7 @@ final class WebTab: NSObject, Identifiable {
         let configuration = WKSnapshotConfiguration()
         let pixels = save ? 600.0 : 400.0
         configuration.snapshotWidth = NSNumber(value: pixels / Double(max(window.traitCollection.displayScale, 1)))
-        configuration.afterScreenUpdates = save && !force
+        configuration.afterScreenUpdates = save || force
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
             guard let image, let self, self.snapshotSequence == sequence,
                   self.readerNavigationRevision == revision, self.webView.url == page else { return }
@@ -1032,6 +1037,8 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        transitionFailed = false
+        committedFrame = false
         snapshotTask?.cancel()
         needsPageShot = false
         readerNavigationRevision &+= 1
@@ -1044,6 +1051,7 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        committedFrame = true
         iconTask?.cancel()
         readerNavigationRevision &+= 1
         pageTranslation.documentReplaced(on: self)
@@ -1088,6 +1096,7 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        transitionFailed = true
         if let current = provisionalAppearance, current === navigation {
             provisionalAppearance = nil
             restoringHistory = false
@@ -1102,6 +1111,7 @@ extension WebTab: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        transitionFailed = true
         pageFinishedLoading = true
         endRefreshing()
     }
@@ -1176,6 +1186,17 @@ extension WebTab: WKUIDelegate {
                 guard let self else { return }
                 self.host?.webTab(self, linkAction: .openInNewTab, url: link)
             }
+            let background = UIAction(title: "Open in Background", image: UIImage(systemName: "rectangle.stack.badge.plus")) { [weak self] _ in
+                guard let self else { return }
+                self.host?.webTab(self, linkAction: .background, url: link)
+            }
+            var actions = [open, newTab, background]
+            if self.host?.existingTab(for: link, from: self) != nil {
+                actions.insert(UIAction(title: "Switch to Existing Tab", image: UIImage(systemName: "square.on.square")) { [weak self] _ in
+                    guard let self else { return }
+                    self.host?.webTab(self, linkAction: .existing, url: link)
+                }, at: 1)
+            }
             let copy = UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
                 guard let self else { return }
                 self.host?.webTab(self, linkAction: .copy, url: link)
@@ -1183,7 +1204,7 @@ extension WebTab: WKUIDelegate {
             let share = UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
                 self?.share(link)
             }
-            return UIMenu(children: [UIMenu(options: .displayInline, children: [open, newTab]),
+            return UIMenu(children: [UIMenu(options: .displayInline, children: actions),
                                      UIMenu(options: .displayInline, children: [copy, share])])
         })
     }
@@ -1238,18 +1259,17 @@ extension WebTab: WKUIDelegate {
 extension WebTab: UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        defer { lastScrollOffset = offset }
+        guard scrollView.isTracking, !scrollView.isZooming else { return }
         let delta = offset - lastScrollOffset
-        let atTop = offset <= 0.5
-        guard abs(delta) > 12 || (atTop && isScrollingDown) else { return }
-        let down = delta > 0 && !atTop && scrollView.isTracking
-        if down != isScrollingDown, scrollView.isTracking || atTop {
-            let value = down && !atTop
-            if value != isScrollingDown { isScrollingDown = value }
-        }
-        lastScrollOffset = offset
+        let next = offset <= 1 ? 0 : min(1, max(0, toolbarProgress + delta / 64))
+        if next != toolbarProgress { toolbarProgress = next }
+        if next >= 0.75 { isScrollingDown = true }
+        if next <= 0.25 { isScrollingDown = false }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        toolbarProgress = isScrollingDown ? 1 : 0
         if !decelerate { scheduleSnapshot(after: 0.2) }
     }
 
@@ -1258,6 +1278,7 @@ extension WebTab: UIScrollViewDelegate {
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        resetToolbar()
         scheduleSnapshot(after: 0.2)
     }
 
@@ -1321,7 +1342,7 @@ func onMain(_ work: @escaping @MainActor () -> Void) {
 
 /// What the link menu's actions ask for.
 enum LinkAction {
-    case open, openInNewTab, copy
+    case open, openInNewTab, background, existing, copy
 }
 
 /// Quick Peek inside the system link menu: the linked page, live.

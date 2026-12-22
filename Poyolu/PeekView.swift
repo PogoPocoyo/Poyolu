@@ -45,7 +45,6 @@ struct PeekView: View {
                 .padding(.horizontal, 10)
                 .scaleEffect(appeared ? 1 : 0.92)
                 .opacity(appeared ? 1 : 0)
-                .blur(radius: appeared ? 0 : 10)
 
             HStack(spacing: 10) {
                 Button {
@@ -53,13 +52,17 @@ struct PeekView: View {
                 } label: {
                     Label("Open in New Tab", systemImage: "plus.square.on.square")
                         .font(.system(size: 16, weight: .semibold))
-                        .padding(.horizontal, 24)
+                    .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 12)
                         .frame(height: 50)
                         .foregroundStyle(.white)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(SinkButtonStyle())
                 .spotGlass(Capsule())
+                Button { model.openPeekInTab(background: true) } label: {
+                    Label("Open in Background", systemImage: "rectangle.stack.badge.plus")
+                        .labelStyle(.iconOnly).frame(width: 50, height: 50)
+                }.buttonStyle(SinkButtonStyle()).spotGlass(Circle())
                 if let url = webTab.url {
                     ShareLink(item: url) {
                         Image(systemName: "square.and.arrow.up")

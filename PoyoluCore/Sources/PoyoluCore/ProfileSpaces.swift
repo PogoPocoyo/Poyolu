@@ -230,11 +230,19 @@ public final class ProfileSpaces {
         save()
     }
 
-    /// Removes a space; its tabs move to the first remaining space.
-    public func remove(_ id: UUID) {
+    public func shift(_ id: UUID, by step: Int) {
+        let slots = allSpaces.indices.filter { allSpaces[$0].profileID == owner }
+        guard let index = slots.firstIndex(where: { allSpaces[$0].id == id }),
+              (step == -1 || step == 1), slots.indices.contains(index + step) else { return }
+        allSpaces.swapAt(slots[index], slots[index + step])
+        save()
+    }
+
+    public func remove(_ id: UUID, relocatingTo destination: UUID? = nil) {
+        if let destination, destination == id || space(destination) == nil { return }
         guard spaces.count > 1, let index = allSpaces.firstIndex(where: { $0.id == id && $0.profileID == owner }) else { return }
         allSpaces.remove(at: index)
-        let fallback = spaces[0].id
+        let fallback = destination ?? spaces[0].id
         for (tab, space) in assignment where space == id { assignment[tab] = fallback }
         for index in allIslands.indices where allIslands[index].spaceID == id {
             allIslands[index].spaceID = fallback
@@ -307,6 +315,37 @@ extension ProfileSpaces {
     }
 
     /// Whole islands travel together. Moving only some members detaches those cards.
+    public struct MoveReceipt {
+        public let source: UUID
+        public let target: UUID
+        public let ids: Set<UUID>
+        fileprivate let before: [TabIsland]
+        fileprivate let after: [TabIsland]
+    }
+
+    public func transfer(_ ids: Set<UUID>, from source: UUID, to target: UUID) -> MoveReceipt? {
+        guard source != target, space(source) != nil, space(target) != nil, !ids.isEmpty,
+              ids.allSatisfy({ assignment[$0] == source }) else { return nil }
+        let before = allIslands.filter { $0.spaceID == source || $0.spaceID == target }
+        moveSelection(ids, from: source, to: target)
+        return MoveReceipt(source: source, target: target, ids: ids, before: before,
+                           after: allIslands.filter { $0.spaceID == source || $0.spaceID == target })
+    }
+
+    /// Refuse stale receipts instead of overwriting subsequent edits.
+    public func undoTransfer(_ receipt: MoveReceipt) -> Bool {
+        let source = receipt.source, target = receipt.target
+        guard space(source) != nil, space(target) != nil,
+              receipt.ids.allSatisfy({ assignment[$0] == target }),
+              allIslands.filter({ $0.spaceID == source || $0.spaceID == target }) == receipt.after else { return false }
+        allIslands.removeAll { $0.spaceID == source || $0.spaceID == target }
+        allIslands += receipt.before
+        for id in receipt.ids { assignment[id] = source }
+        if let last = lastSelected[target], receipt.ids.contains(last) { lastSelected[target] = nil }
+        save()
+        return true
+    }
+
     public func moveSelection(_ ids: Set<UUID>, from source: UUID, to target: UUID) {
         guard source != target, space(source) != nil, space(target) != nil else { return }
         let picked = ids.filter { assignment[$0] == source }

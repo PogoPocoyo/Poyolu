@@ -127,3 +127,46 @@ final class TabInteractionTests: XCTestCase {
         XCTAssertFalse(tabs.hasPrivatePages)
     }
 }
+
+extension TabInteractionTests {
+    func testReviewRespectsIdentityAndPrivacy() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.org/p?id=2#one"))
+        let first = TabRecord(url: url, mode: .normal)
+        let duplicate = TabRecord(url: url, mode: .normal)
+        let privatePage = TabRecord(url: url, mode: .private)
+        let other = TabRecord(url: url, mode: .normal, profileID: UUID())
+        let different = TabRecord(url: URL(string: "https://example.org/p?id=2#two"), mode: .normal)
+        let stale = TabRecord(url: URL(string: "https://example.org/p?id=3"), mode: .normal)
+        let result = TabReview.candidates([duplicate, first, privatePage, other, different, stale],
+            profile: nil, selected: nil, pinned: [first.id], used: [stale.id: .distantPast], cutoff: Date())
+        XCTAssertEqual(result, [duplicate.id: "Duplicate", stale.id: "Inactive"])
+    }
+
+    @available(macOS 14, *)
+    func testTransferUndoAndExplicitRelocation() async throws {
+        try await MainActor.run {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let spaces = ProfileSpaces(defaults: defaults)
+            let source = spaces.currentID
+            let target = spaces.addSpace(named: "Destination").id
+            spaces.setCurrent(source)
+            var tabs = TabStore()
+            let ids = (0..<4).map { tabs.open(url: URL(string: "https://example.org/\($0)"), mode: .normal).id }
+            spaces.reconcile(tabs, profiles: SignInProfiles())
+            spaces.group(Set(ids), in: source, name: "Work")
+            let original = spaces.islands(in: source)
+            let move = try XCTUnwrap(spaces.transfer([ids[3], ids[0]], from: source, to: target))
+            XCTAssertEqual(spaces.assignment[ids[0]], target)
+            XCTAssertTrue(spaces.undoTransfer(move))
+            XCTAssertFalse(spaces.undoTransfer(move))
+            XCTAssertEqual(spaces.islands(in: source), original)
+            spaces.shift(target, by: -1)
+            XCTAssertEqual(ProfileSpaces(defaults: defaults).spaces, spaces.spaces)
+            spaces.remove(source, relocatingTo: target)
+            XCTAssertTrue(ids.allSatisfy { spaces.assignment[$0] == target })
+            XCTAssertEqual(spaces.islands(in: target).first?.members, Set(ids))
+        }
+    }
+}

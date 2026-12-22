@@ -67,7 +67,10 @@ struct SpotBrowser: View {
     /// True once the page has landed in its card in the tab grid; until
     /// then the page itself is the card.
     @State private var pageLanded = false
-    @State private var landingTask: Task<Void, Never>?
+    @State private var flight = UUID()
+    @State private var opening: CardCover?
+    @State private var landingProgress: CGFloat = 0
+    @GestureState private var homeDrag: CGFloat = 0
     /// True once an opaque screen (the page, Settings, the Library) has
     /// finished covering the background: its GPU drift and grain pause.
     @State private var backdropCovered = false
@@ -135,9 +138,11 @@ struct SpotBrowser: View {
                     hidingBar
                 } else {
                     Group {
-                        barButtons
+                barButtons.modifier(ScrollChrome(tab: shrinks && mode == .page ? model.selectedWebTab : nil,
+                                                top: onTop, compact: isCompact, reduced: simpleMotion, buttons: true))
                         cancelButton
-                        pill
+                pill.modifier(ScrollChrome(tab: shrinks && mode == .page ? model.selectedWebTab : nil,
+                                           top: onTop, compact: isCompact, reduced: simpleMotion, buttons: false))
                         historyPopover
                     }
                     .transition(reduceMotion ? .identity : .asymmetric(
@@ -181,7 +186,7 @@ struct SpotBrowser: View {
             .preferredColorScheme(.dark)
         }
         .modifier(PageTranslationHost(visible: mode == .page && !settingsUp))
-        .animation(simpleMotion ? PoyoluMotion.fade : Spot.motion, value: mode)
+        .animation(simpleMotion ? PoyoluMotion.fade : PoyoluMotion.card, value: mode)
         .animation(simpleMotion ? nil : Spot.pillMotion, value: isCompact)
         .animation(simpleMotion ? nil : PoyoluMotion.rearrange, value: pickingDistractions)
         .onChange(of: mode) { _, newMode in
@@ -207,42 +212,34 @@ struct SpotBrowser: View {
             }
         }
         .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
-        // A tick as the ··· menu opens and closes.
-        .onChange(of: model.isShowingPageMenu) { _, _ in UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        .onChange(of: model.isPrivateLocked) { _, locked in if locked { opening = nil; flight = UUID() } }
         .onChange(of: model.tabs.selectedID) { _, _ in
+            if opening?.id != model.tabs.selectedID { opening = nil }
+            model.selectedWebTab?.resetToolbar()
             compact = false
             histPop = false
         }
         .onChange(of: mode) { old, new in
             if new == .home && old != .search { replayStrip() }
             if new != .home { revealed = false }
-            landingTask?.cancel()
             if new == .tabs {
-                landingTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(520))
-                    guard !Task.isCancelled, mode == .tabs else { return }
-                    // The card must show exactly what the flying page shows
-                    // as they swap, or its picture visibly jumps: the
-                    // picture taken as the pinch began is out of date if the
-                    // page scrolled or zoomed under the fingers. Take a
-                    // fresh one now the page has settled (at most ~0.3 s).
-                    if let webTab = model.selectedWebTab {
-                        let old = webTab.snapshot
-                        webTab.captureSnapshot(force: true)
-                        for _ in 0..<10 where webTab.snapshot === old {
-                            try? await Task.sleep(for: .milliseconds(30))
-                        }
-                        // One frame for the card to draw the new picture.
-                        try? await Task.sleep(for: .milliseconds(34))
-                    }
-                    guard !Task.isCancelled, mode == .tabs else { return }
+                opening = nil
+                let token = UUID()
+                flight = token
+                let id = model.tabs.selectedID
+                withAnimation(simpleMotion ? nil : PoyoluMotion.card, completionCriteria: .logicallyComplete) {
+                    landingProgress = 1
+                } completion: {
+                    guard flight == token, mode == .tabs else { return }
+                    if id == model.tabs.selectedID { model.selectedWebTab?.captureSnapshot(force: true) }
                     var instant = Transaction()
                     instant.disablesAnimations = true
                     withTransaction(instant) { pageLanded = true }
-                    UIImpactFeedbackGenerator(style: .soft).impactOccurred()
                 }
-            } else if pageLanded {
-                unland()
+            } else {
+                landingProgress = 0
+                if new != .page { opening = nil }
+                if pageLanded { unland() }
             }
         }
         .background {
@@ -481,21 +478,26 @@ struct SpotBrowser: View {
     /// A tab card was tapped: its page grows out of the card. A different
     /// tab is switched to first, unseen, so the page starts from its own card.
     private func openFromCard(_ id: UUID, _ rect: CGRect) {
-        if id != model.tabs.selectedID {
-            var instant = Transaction()
-            instant.disablesAnimations = true
-            withTransaction(instant) {
-                // Never draw the new tab as a selected snapshot for a
-                // single run-loop turn before handing it to the live view.
-                pageLanded = false
-                transition = .fade
-                model.select(id)
-                model.isShowingTabSwitcher = true
-            }
+        guard let record = model.tabs.tab(id), !record.isPrivate || !model.isPrivateLocked else { return }
+        let token = UUID()
+        flight = token
+        let image = model.webTab(for: id)?.snapshot ??
+            (record.isPrivate ? nil : PageShots.shared.image(for: record.url, profileID: record.profileID))
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            if !rect.isEmpty { cardFrames[id] = rect }
+            opening = CardCover(id: id, token: token, image: image)
+            pageLanded = false
+            transition = .fade
+            if id != model.tabs.selectedID { model.select(id) }
+            model.isShowingTabSwitcher = true
         }
         DispatchQueue.main.async {
-            unland()
-            withAnimation(Spot.motion) { model.isShowingTabSwitcher = false }
+            guard token == flight, model.tabs.selectedID == id, model.isShowingTabSwitcher else { return }
+            withAnimation(simpleMotion ? PoyoluMotion.fade : PoyoluMotion.card) {
+                model.isShowingTabSwitcher = false
+            }
         }
     }
 
@@ -599,7 +601,6 @@ struct SpotBrowser: View {
             }
             return
         }
-        UISelectionFeedbackGenerator().selectionChanged()
         withAnimation(.spring(response: 0.3, dampingFraction: 0.92), completionCriteria: .logicallyComplete) {
             swipeDX = step > 0 ? -(W + Self.swipeGap) : W + Self.swipeGap
             pillDX = 0
@@ -780,9 +781,18 @@ struct SpotBrowser: View {
             .allowsHitTesting(mode == .home && hasStrip)
         }
         .frame(width: W, height: H)
+        .offset(x: simpleMotion ? 0 : homeDrag)
         .contentShape(Rectangle())
         .simultaneousGesture(
             DragGesture(minimumDistance: 16)
+                .updating($homeDrag) { value, progress, transaction in
+                    let dx = value.translation.width
+                    let y = value.startLocation.y - (H / 2 + 98)
+                    guard mode == .home, !simpleMotion, !(hasStrip && (0...176).contains(y)),
+                          abs(dx) > abs(value.translation.height) * 1.5 else { return }
+                    transaction.animation = nil
+                    progress = min(W * 0.38, max(-W * 0.38, dx * 0.62))
+                }
                 .onChanged { value in
                     let dy = value.translation.height
                     guard mode == .home, abs(dy) > abs(value.translation.width) else { return }
@@ -795,7 +805,8 @@ struct SpotBrowser: View {
                     guard mode == .home, !settingsUp, !model.isShowingLibrary,
                           !(hasStrip && (0...176).contains(stripY)) else { return }
                     let from: StartPageSwipe = isPrivate ? .privateTabs : .space(model.spaces.currentID)
-                    let dx = value.translation.width, dy = value.translation.height
+                    let dx = value.translation.width * 0.75 + value.predictedEndTranslation.width * 0.25
+                    let dy = value.translation.height
                     guard let target = StartPageSwipe.target(from: from, spaces: model.spaces.spaces.map(\.id),
                                                             horizontal: dx, vertical: dy) else { return }
                     switchHomeSpace(to: target, edge: dx < 0 ? .trailing : .leading)
@@ -819,7 +830,6 @@ struct SpotBrowser: View {
     /// Keep the user on a start page rather than reopening a website in
     /// the destination. The browser's existing Private lock still applies.
     private func switchHomeSpace(to target: StartPageSwipe, edge: Edge) {
-        UISelectionFeedbackGenerator().selectionChanged()
         spaceSwipe = edge
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : Spot.motion) {
             switch target {
@@ -874,15 +884,18 @@ struct SpotBrowser: View {
     private var pageLayer: some View {
         let selectedID = model.tabs.selectedID
         _ = flyingCardMoves
-        let card = selectedID.flatMap { cardFrames[$0] } ?? defaultCardRect
+        let measured = selectedID.flatMap { cardFrames[$0] }
+        let visible = measured?.intersects(CGRect(origin: .zero, size: size)) == true
+        let zoom = visible && !simpleMotion
+        let card = zoom ? (measured ?? .zero) : CGRect(origin: .zero, size: size)
         let k = max(card.width / max(W, 1), 0.01)
-        let pinch = mode == .page ? (model.selectedWebTab?.pinchScale ?? 1) : 1
+        let pinch = mode == .page && !simpleMotion ? (model.selectedWebTab?.pinchScale ?? 1) : 1
         let inTabs = mode == .tabs
         let scale = inTabs ? k : pinch
         let offset = inTabs
             ? CGSize(width: card.minX, height: card.minY)
             : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
-        let radius: CGFloat = inTabs ? 22 / k
+        let radius: CGFloat = inTabs ? (zoom ? min(22, card.width / 5) / k : 0)
             : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
         return ZStack {
             if let webTab = model.selectedWebTab, W > 0, H > 0 {
@@ -890,6 +903,13 @@ struct SpotBrowser: View {
                             background: webTab.pageSurface, pinch: webTab.pagePinch)
                     .id(selectedID)
                     .transition(pageTransition)
+                if let cover = opening, cover.id == selectedID, !webTab.transitionFailed,
+                   !(isPrivate && model.isPrivateLocked) {
+                    CardHandoff(tab: webTab, cover: cover, visible: mode == .page) {
+                        guard opening?.token == cover.token else { return }
+                        withAnimation(PoyoluMotion.fade) { opening = nil }
+                    }.id(cover.token)
+                }
             }
         }
         .frame(width: W, height: H, alignment: .topLeading)
@@ -899,7 +919,7 @@ struct SpotBrowser: View {
         .scaleEffect(scale, anchor: .topLeading)
         .offset(offset)
         .frame(width: W, height: H, alignment: .topLeading)
-        .opacity(pageLanded ? 0 : 1)
+        .opacity(pageLanded || (inTabs && !zoom) ? 0 : 1)
         .animation(simpleMotion ? nil :
                    (model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion),
                    value: pinch)
@@ -934,12 +954,12 @@ struct SpotBrowser: View {
         // An empty group in the grid shows the plain background, not
         // another group's page.
         let on = model.selectedWebTab != nil && (gridShowsPage || (mode == .page && pinching))
-        if let shot = model.selectedWebTab?.snapshot {
+        if !simpleMotion, !reduceTransparency, let shot = model.selectedWebTab?.snapshot {
             Image(uiImage: shot)
                 .resizable()
                 .scaledToFill()
                 .frame(width: W, height: H)
-                .blur(radius: 34, opaque: true)
+                .blur(radius: 18, opaque: true)
                 // Private browsing is black and white only.
                 .saturation(model.selectedMode == .private ? 0 : 1)
                 .overlay(Color.black.opacity(0.32))
@@ -959,16 +979,6 @@ struct SpotBrowser: View {
                                      keyboard: mode == .page ? keyboard : 0)
         return UIEdgeInsets(top: vertical.top, left: max(0, insets.leading),
                             bottom: vertical.bottom, right: max(0, insets.trailing))
-    }
-
-    /// Where the selected tab's card sits in the grid if it hasn't been
-    /// measured yet.
-    private var defaultCardRect: CGRect {
-        let tabs = model.sectionTabs
-        let index = max(0, tabs.firstIndex { $0.id == model.tabs.selectedID } ?? 0)
-        let width = (W - 46) / 2
-        return CGRect(x: 16 + CGFloat(index % 2) * (width + 14), y: insets.top + 17 + CGFloat(index / 2) * (width * 1.372 + 44),
-                      width: width, height: width * 1.372)
     }
 
     /// The point to scale about so the full page lands on `rect`.
@@ -1092,7 +1102,8 @@ struct SpotBrowser: View {
         let normal = model.selectedMode == .normal
         let tabs = normal ? model.activeNormalTabs : model.sectionTabs
         for tab in tabs where tab.id != model.tabs.selectedID {
-            add(tab.displayTitle, tab.url, "Switch to tab", "square.on.square", id: tab.id)
+            let space = normal ? model.spaces.space(model.spaces.spaceID(for: tab.id))?.name : nil
+            add(tab.displayTitle, tab.url, space.map { "Switch to tab · " + $0 } ?? "Switch to tab", "square.on.square", id: tab.id)
             if seen.count >= 5 { break }
         }
         if normal {
@@ -1411,7 +1422,7 @@ struct SpotBrowser: View {
             switch mode {
             case .home: startSearch()
             case .page:
-                if compact { withAnimation(Spot.pillMotion) { compact = false } } else { startSearch() }
+            if compact { model.selectedWebTab?.resetToolbar(); withAnimation(Spot.pillMotion) { compact = false } } else { startSearch() }
             default: break
             }
         }
@@ -1422,7 +1433,6 @@ struct SpotBrowser: View {
     private var pillHold: some Gesture {
         LongPressGesture(minimumDuration: 0.55).onEnded { _ in
             guard mode == .page, !compact else { return }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             runGesture(up: false)
         }
     }
@@ -1801,5 +1811,72 @@ private struct PillReloadButton: View {
         .animation(reduced || saving ? nil : PoyoluMotion.rearrange, value: loading)
         .onChange(of: loading) { _, now in if !now { finished += 1 } }
         .accessibilityLabel(loading ? "Stop loading" : "Reload")
+    }
+}
+
+private struct CardCover {
+    let id: UUID
+    let token: UUID
+    let image: UIImage?
+}
+
+/// Keep one immutable card visible over the selected live host until WebKit
+/// has submitted an update for this document. Never poll or capture a full screen.
+private struct CardHandoff: View {
+    let tab: WebTab
+    let cover: CardCover
+    let visible: Bool
+    let reveal: () -> Void
+    @State private var stalled = false
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: tab.pageSurface)
+            if let image = cover.image {
+                GeometryReader { proxy in
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
+                        .clipped()
+                }
+            }
+            if stalled {
+                Button("Show live page", action: reveal).buttonStyle(.borderedProminent)
+            }
+        }
+        .task(id: visible) {
+            guard visible else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            stalled = true
+        }
+        .task(id: [visible, tab.isLoading, tab.committedFrame]) {
+            guard visible else { return }
+            let view = tab.webView
+            guard tab.committedFrame || (!view.isLoading && view.url != nil) else { return }
+            let revision = tab.readerNavigationRevision
+            await Task.yield()
+            guard !Task.isCancelled, view.window != nil else { return }
+            let config = WKSnapshotConfiguration()
+            config.afterScreenUpdates = true
+            config.snapshotWidth = 24
+            let image = try? await view.takeSnapshot(configuration: config)
+            guard !Task.isCancelled, revision == tab.readerNavigationRevision,
+                  image != nil || !view.isLoading else { return }
+            reveal()
+        }
+    }
+}
+
+/// Only chrome observes continuous scroll. Layout and WebKit insets change at the detents.
+private struct ScrollChrome: ViewModifier {
+    let tab: WebTab?
+    let top: Bool
+    let compact: Bool
+    let reduced: Bool
+    let buttons: Bool
+    func body(content: Content) -> some View {
+        let progress = reduced ? 0 : (tab?.toolbarProgress ?? 0)
+        let travel = compact ? progress - 1 : progress
+        content.offset(y: (top ? -1 : 1) * travel * 14)
+            .opacity(buttons ? 1 - Double(progress) * 0.85 : 1)
     }
 }
