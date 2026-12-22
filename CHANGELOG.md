@@ -1,0 +1,15 @@
+# Changelog
+
+## 23 December 2026 · Overview, profiles and downloads
+
+- Pinch inward at minimum zoom to preview the overview. Reverse the gesture to return to the page. WebKit and the grid stop scrolling during the gesture.
+- Hold a tab and tap more cards to collect them. Release in the same grid for Island and bulk actions, or select another Space and drop to move. Tap the original Space to cancel. Private stacks stay Private.
+- Grid, list, pinned and start-page tabs share an animated focus outline with an increased-contrast variant.
+- Switch or add profiles from the profile dropdown. Hold a row or use its ellipsis to manage names and auto-clear rules. Default retains its original website store.
+- Choose System, a preset or a custom **Accent Color** in Settings → Settings appearance.
+- Library separates active, queued, paused, failed, completed and cancelled downloads. Transfers show sizes, speed and remaining time when measurable. A verified byte-range continuation and a fresh restart have distinct labels. Clearing completed entries keeps files and unfinished work.
+- Removed Disposable Window. Shortcuts that pointed to it become Off. Incognito and its optional shared session remain available.
+- Integrated the native Dark Page edge fix for sites with an opaque dark canvas. Preserved the chosen shade for filtered pages.
+- Removed the unused second tab switcher and the duplicate downloads layout. Added recovery, gesture, profile, colour and simulator regression coverage.
+
+See [verification guidance](Docs/UIValidation.md) and [architecture](Docs/Architecture.md).

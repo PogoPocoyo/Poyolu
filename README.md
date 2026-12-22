@@ -4,12 +4,16 @@ Poyolu is a personal English-language browser for iOS 18 and later, built with S
 
 > **Personal use only.** This repository is available for the owner's builds. The project owner grants no permission to redistribute or publish builds. Third-party components retain their own licences. This project has no public support commitment.
 
+See the [changelog](CHANGELOG.md) and [architecture](Docs/Architecture.md) for the latest changes.
+
 ## Tabs, Spaces and downloads
 
-- Tap a tab to expand its preview. Hold a card, tap other cards and tap a destination Space with a second finger. Release over the destination grid to move the stack. Undo returns it to its original Space. The pinned row also has an explicit Move to Space command.
+- At minimum page zoom, pinch inward to reveal the overview. Spread your fingers again to stay on the page. Tap a card to open it.
+- Hold a card and tap more cards with a second finger. Release in the same grid for bulk selection, grouping and close actions. Select a destination Space and release over its grid to move the stack. Tap the original Space before release to cancel. Undo returns a move to its original Space. The pinned row has a Move to Space command. Private stacks stay Private.
 - Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
 - Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.
-- Use Download Public File on a direct HTTPS link for a queued, cookie-free download. Direct files use protected staging and validated byte ranges when available. The Downloads panel lets you pause eligible transfers, prioritise a file, retry, restart, or choose one to six concurrent transfers. Up to two queued transfers per host can run at once.
+- Library → Downloads groups active, queued, paused, failed, completed and cancelled items. Expand the queue to change concurrency or pause and resume eligible files. Tap a completed file for Quick Look or use Share. Clear List removes only completed entries and keeps the files. Deleting a file is a separate confirmed action.
+- Use Download Public File on a direct HTTPS link for a queued, cookie-free download. Direct files use protected staging and validated byte ranges when available. The Downloads panel lets you pause eligible transfers, prioritise a file, retry, restart, or choose one to six concurrent transfers. Up to two queued transfers per host can run at once. A validated range response shows Resumed. When a server sends a replacement file, the row identifies the restart. An invalid range leaves the partial available for retry or an explicit restart.
 - Website attachments continue through WebKit, which may have already started them. WebKit resume tokens live in memory. Some links require returning to the website after interruption. Private downloads require confirmation and export through Files without a history or recovery record. When supported, temporary pause and retry controls are available in Library during the unlocked private session.
 
 ## Interface and performance
@@ -18,6 +22,8 @@ Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [des
 
 - Type in the address bar for live results. Type `>` to search commands and Settings. The panel adapts to the keyboard and toolbar position.
 - Tap the shield to review site protection, estimated activity, exceptions and permissions. Advanced is the default on a new installation. Existing choices are retained.
+- Under Settings → Settings appearance → Accent Color, choose System, a preset or a custom colour. Poyolu adjusts the displayed tint for legibility without overwriting the saved colour.
+- Use the profile dropdown on Start, in the page menu or under Settings → Sign-in profiles. Add Profile creates and switches to a new profile. Hold a row or choose its ellipsis to rename an added profile or manage auto-clear rules. History, bookmarks and normal downloads remain shared.
 - Settings supports frosted and flat gray backgrounds, optional motion and larger text. The system accessibility and energy preferences also control motion and transparency.
 - Dark Page respects per-site overrides and preserves native dark websites. Choose a shade under Settings → Websites.
 

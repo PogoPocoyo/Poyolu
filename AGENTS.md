@@ -8,3 +8,11 @@ Start with the [README](README.md). For a user interface change, read the [inter
 - Keep expensive parsing, indexing and filtering out of SwiftUI layout and off the main actor where appropriate. Bound work, cancel superseded requests and stop decoration underneath covered screens.
 - Run the applicable [validation steps](Docs/UIValidation.md). Inspect changed captures before refreshing references. Keep simulator instrumentation in the disposable test checkout. Never put a real browsing history, credential, provisioning profile or private screenshot in a fixture.
 - Keep the scope of publication explicit. A request for an IPA can be fulfilled by an unsigned build artifact. Publish a release or change distribution settings only when requested.
+
+## Overview and transfer changes
+
+Read [Architecture](Docs/Architecture.md) before changing gesture ownership, profile storage or recovery. Keep the recognizer on the stable host. Avoid changing WebKit recognizers during UIKit touch dispatch. Validate every held ID at release and keep the source touch mounted. Test reversal, cancellation, a Private hold and two overlapping swipes.
+
+Use the shared focus ring and app accent. Keep original sRGB values when adapting contrast. Preserve unknown shortcut migration and the active profile's store identity. For transfer changes, exercise real staged bytes with the offline transport, including a failed restart. Never present a restart as a resume or drop partial data when clearing completed history.
+
+Keep [feature documentation](README.md), [the changelog](CHANGELOG.md) and the [simulator checks](Docs/UIValidation.md) in sync with observable behaviour. Record the tested commit and distinguish simulator phases from physical multitouch.

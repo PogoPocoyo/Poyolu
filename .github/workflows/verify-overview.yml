@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 1fc3dfb2b92bcc0ce70a0097584d79e5dcd80cab
+          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
       - name: Release build
         run: |
           set -o pipefail
@@ -29,7 +29,7 @@ jobs:
           test -x Payload/Poyolu.app/Poyolu
           test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
           /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 1fc3dfb2b92bcc0ce70a0097584d79e5dcd80cab" Payload/Poyolu.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca" Payload/Poyolu.app/Info.plist
           zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
           unzip -tq *.ipa
           shasum -a 256 *.ipa
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 1fc3dfb2b92bcc0ce70a0097584d79e5dcd80cab
+          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
       - name: Check design rules and benchmark Settings search
         run: python3 Scripts/check-design.py --benchmark
       - name: Test core with the uBlock filters subscription
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 1fc3dfb2b92bcc0ce70a0097584d79e5dcd80cab
+          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
       - name: Capture iPhone screens and run visual checks
         run: bash Scripts/visual-checks.sh
       - uses: actions/upload-artifact@v4

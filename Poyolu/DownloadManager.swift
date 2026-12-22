@@ -18,6 +18,9 @@ final class DownloadManager: NSObject {
     /// Display name of the user's default save folder, if one is set.
     private(set) var customFolderName: String?
     private(set) var activeProgress: [UUID: Double] = [:]
+    private(set) var placing = Set<UUID>()
+    // Serialize collision checks and cross-volume copies off the main actor.
+    private static let placementQueue = DispatchQueue(label: "Poyolu.download-placement", qos: .utility)
 
     struct PrivateExport: Identifiable {
         let id = UUID()
@@ -71,7 +74,12 @@ final class DownloadManager: NSObject {
         }
     }
     @ObservationIgnored private var privateExports = [PrivateExport]()
-    private(set) var details = [UUID: String]()
+    struct Readout: Equatable {
+        let size: String
+        let status: String
+        let sampledAt: TimeInterval
+    }
+    private(set) var details = [UUID: Readout]()
     private(set) var held = UserDefaults.standard.bool(forKey: "poyolu.queue.held")
     private(set) var limit = min(6, max(1, UserDefaults.standard.object(forKey: "poyolu.queue.limit") as? Int ?? 3))
 
@@ -147,6 +155,11 @@ final class DownloadManager: NSObject {
         held = false
         UserDefaults.standard.set(false, forKey: "poyolu.queue.held")
         for item in list.records where item.transfer == .paused && canRetry(item) {
+            if item.engine == .web, origins[item.id]?.view == nil, item.sourceURL != nil {
+                list.update(item.id) { $0.engine = .direct }
+                restarts.insert(item.id)
+                resumeTokens[item.id] = nil
+            }
             list.update(item.id) { $0.transfer = .queued }
         }
         save()
@@ -154,6 +167,7 @@ final class DownloadManager: NSObject {
     }
 
     func canPause(_ item: DownloadRecord) -> Bool {
+        guard !placing.contains(item.id) else { return false }
         if item.transfer == .queued || item.transfer == .waiting { return true }
         guard item.transfer == .running else { return false }
         switch item.engine {
@@ -200,7 +214,8 @@ final class DownloadManager: NSObject {
 
     func retry(_ item: DownloadRecord, reset: Bool = false) {
         let id = item.id
-        guard canRetry(item), active[id] == nil, item.state == .failed || item.transfer == .paused else { return }
+        guard record(id) == item, canRetry(item), active[id] == nil, !placing.contains(id),
+              item.state == .failed || item.transfer == .paused else { return }
         if item.engine == .web, origins[id]?.view == nil, item.sourceURL != nil {
             // Relaunch loses the WebKit token. Only a safe public GET can restart.
             list.update(id) { $0.engine = .direct }
@@ -209,7 +224,7 @@ final class DownloadManager: NSObject {
         }
         if reset {
             resumeTokens[id] = nil
-            if item.engine == .direct { restarts.insert(id) }
+            if item.engine == .direct || record(id)?.engine == .direct { restarts.insert(id) }
         }
         list.update(id) {
             $0.state = .inProgress; $0.transfer = .queued; $0.attempts = 0; $0.reason = nil
@@ -320,16 +335,12 @@ final class DownloadManager: NSObject {
             discard(id); pump(); return
         }
         // A completion already delivered before Pause wins the race.
-        if case .complete(let file) = outcome {
-            finishNormal(id, stagingFile: file)
-            return
-        }
-        if item.transfer == .pausing {
-            list.update(id) { $0.transfer = .paused }
-            save(); pump(); return
-        }
         switch outcome {
-        case .complete: break
+        case .complete(let file):
+            finishNormal(id, stagingFile: file)
+        case _ where item.transfer == .pausing:
+            list.update(id) { $0.transfer = .paused }
+            save(); pump()
         case .restart:
             restarts.insert(id)
             list.update(id) { $0.transfer = .queued }
@@ -368,7 +379,7 @@ final class DownloadManager: NSObject {
                 parts.append(seconds < 60 ? "~\(seconds)s left" : "~\(seconds / 60)m \(seconds % 60)s left")
             }
         }
-        details[id] = parts.joined(separator: " · ")
+        details[id] = Readout(size: parts[0], status: parts.joined(separator: " · "), sampledAt: now)
     }
 
     // Private transfers have no history. Expose only anonymous session controls
@@ -534,33 +545,43 @@ final class DownloadManager: NSObject {
     }
 
     private func finishNormal(_ id: UUID, stagingFile: URL) {
-        defer { release(id); pump() }
-        guard list.records.contains(where: { $0.id == id && $0.state == .inProgress }) else { return }
+        guard let item = record(id), item.state == .inProgress, placing.insert(id).inserted else { return }
         let folder = resolveCustomFolder()
-        let scoped = folder?.startAccessingSecurityScopedResource() ?? false
-        defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
         let bookmark = folder == nil ? nil : UserDefaults.standard.data(forKey: bookmarkKey)
-        do {
-            let filename = record(id)?.engine == .direct ? (record(id)?.filename ?? "download") : stagingFile.lastPathComponent
-            let result = try DownloadPlacement.move(stagingFile, named: filename,
-                                                    localFolder: Self.downloadsFolder,
-                                                    preferredFolder: bookmark == nil ? nil : folder)
-            let size = (try? result.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            list.update(id) {
-                $0.transfer = nil; $0.reason = nil
-                $0.state = .finished
-                $0.filename = result.url.lastPathComponent
-                $0.relativePath = result.url.lastPathComponent
-                $0.bytes = Int64(size)
-                $0.savedToFolder = result.usedPreferredFolder ? folder?.lastPathComponent : nil
-                $0.externalFolderBookmark = result.usedPreferredFolder ? bookmark : nil
+        let filename = item.engine == .direct ? item.filename : stagingFile.lastPathComponent
+        release(id)
+        pump()
+        Self.placementQueue.async { [weak self] in
+            let scoped = folder?.startAccessingSecurityScopedResource() ?? false
+            defer { if scoped { folder?.stopAccessingSecurityScopedResource() } }
+            let result = try? DownloadPlacement.move(stagingFile, named: filename,
+                                                      localFolder: Self.downloadsFolder,
+                                                      preferredFolder: bookmark == nil ? nil : folder)
+            let size = result.flatMap { try? $0.url.resourceValues(forKeys: [.fileSizeKey]).fileSize } ?? 0
+            let storedName = result?.url.lastPathComponent
+            let external = result?.usedPreferredFolder == true
+            if result != nil { try? FileManager.default.removeItem(at: stagingFile.deletingLastPathComponent()) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.placing.remove(id) != nil else { return }
+                self.list.update(id) {
+                    $0.transfer = nil
+                    guard let storedName else {
+                        $0.state = .failed
+                        $0.reason = "Check available storage"
+                        return
+                    }
+                    $0.reason = nil
+                    $0.state = .finished
+                    $0.filename = storedName
+                    $0.relativePath = storedName
+                    $0.bytes = Int64(size)
+                    $0.savedToFolder = external ? folder?.lastPathComponent : nil
+                    $0.externalFolderBookmark = external ? bookmark : nil
+                }
+                if storedName != nil { self.discard(id) }
+                self.save()
             }
-            discard(id)
-            try? FileManager.default.removeItem(at: stagingFile.deletingLastPathComponent())
-        } catch {
-            list.update(id) { $0.state = .failed; $0.transfer = nil; $0.reason = "Check available storage" }
         }
-        save()
     }
 
     func start(_ download: WKDownload, mode: BrowsingMode, view: WKWebView) {
@@ -608,7 +629,7 @@ final class DownloadManager: NSObject {
     }
 
     func cancel(_ id: UUID) {
-        guard list.records.contains(where: { $0.id == id && $0.state == .inProgress }) else { return }
+        guard !placing.contains(id), record(id)?.state == .inProgress else { return }
         list.update(id) { $0.state = .cancelled; $0.transfer = nil }
         direct[id]?.cancel()
         release(id)

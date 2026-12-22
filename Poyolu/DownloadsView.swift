@@ -129,10 +129,14 @@ struct DownloadsView: View {
             } else {
                 description(record)
             }
-            primaryAction(record)
-            Menu { actions(record) } label: {
-                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
-            }.accessibilityLabel("Actions for \(record.filename)")
+            if model.downloads.placing.contains(record.id) {
+                ProgressView().accessibilityLabel("Saving file")
+            } else {
+                primaryAction(record)
+                Menu { actions(record) } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+                }.accessibilityLabel("Actions for \(record.filename)")
+            }
         }
         .frame(minHeight: 48)
     }
@@ -149,6 +153,8 @@ struct DownloadsView: View {
                 } else if record.state == .failed {
                     Text(record.reason ?? "Transfer interrupted")
                     savedSize(record)
+                } else if model.downloads.placing.contains(record.id) {
+                    Text("Saving file…")
                 } else if record.transfer == .running {
                     LiveTransfer(id: record.id, recovery: recovery(record))
                 } else {
@@ -253,12 +259,24 @@ private struct LiveTransfer: View {
     @Environment(BrowserModel.self) private var model
     let id: UUID
     let recovery: String?
+    @State private var stale: TimeInterval?
     var body: some View {
         let fraction = model.downloads.activeProgress[id]
         ProgressView(value: fraction).progressViewStyle(.linear)
         if let recovery { Text(recovery) }
-        Text(model.downloads.details[id] ?? fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Downloading…")
-            .monospacedDigit()
+        if let sample = model.downloads.details[id] {
+            Text(stale == sample.sampledAt ? sample.size : sample.status)
+                .monospacedDigit()
+                .task(id: sample.sampledAt) {
+                    guard sample.size != sample.status else { return }
+                    let age = ProcessInfo.processInfo.systemUptime - sample.sampledAt
+                    do { try await Task.sleep(for: .seconds(max(0, 5 - age))) } catch { return }
+                    stale = sample.sampledAt
+                }
+        } else {
+            Text(fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Downloading…")
+                .monospacedDigit()
+        }
     }
 }
 
