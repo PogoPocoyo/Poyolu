@@ -34,7 +34,10 @@ public struct TabLiftSelection {
     public let anchor: UUID
     public let source: UUID
     public private(set) var ids: Set<UUID>
+    /// Newest first, excluding the anchor. Only two need a backing image.
+    public private(set) var pickups: [UUID] = []
     public private(set) var destination: UUID?
+    public private(set) var returnedToSource = false
     public private(set) var usedSecondFinger = false
 
     public init(anchor: UUID, source: UUID) {
@@ -46,12 +49,26 @@ public struct TabLiftSelection {
     public mutating func tapCard(_ id: UUID, eligible: Set<UUID>) {
         guard destination == nil, id != anchor, eligible.contains(id) else { return }
         usedSecondFinger = true
-        if !ids.insert(id).inserted { ids.remove(id) }
+        if ids.insert(id).inserted {
+            pickups.insert(id, at: 0)
+        } else {
+            ids.remove(id)
+            pickups.removeAll { $0 == id }
+        }
     }
 
     public mutating func tapSpace(_ id: UUID) {
         usedSecondFinger = true
-        destination = id == source ? nil : id
+        returnedToSource = id == source
+        destination = returnedToSource ? nil : id
+    }
+
+    /// A release in the source grid enters the same selection as Select
+    /// Island. Explicitly tapping the source first always means cancel.
+    public func localSelection(insideGrid: Bool, eligible: Set<UUID>) -> Set<UUID>? {
+        guard insideGrid, !returnedToSource, destination == nil,
+              ids.count > 1, ids.isSubset(of: eligible) else { return nil }
+        return ids
     }
 
     /// Validate the whole batch again at release. Never make a partial move.

@@ -170,9 +170,6 @@ struct SpotPageMenu: View {
             listRow("Smart paste & redirects", symbol: "doc.on.clipboard") {
                 then { model.browserTool = .paste }
             }
-            listRow("Disposable window", symbol: "eraser") {
-                then { model.browserTool = .disposable }
-            }
             if model.selectedMode == .normal {
                 listRow("Session snapshots", symbol: "square.stack.3d.up") {
                     then { model.browserTool = .sessions }

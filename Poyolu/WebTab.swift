@@ -127,10 +127,11 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var needsPageShot = false
     @ObservationIgnored private var snapshotSequence: UInt64 = 0
-    @ObservationIgnored private var pinchArmed = false
+    @ObservationIgnored private var pinchEpoch = 0
+    @ObservationIgnored private var pinchOrigin: CGPoint?
+    @ObservationIgnored private var restoreScrolling = false
     /// HTTPS-only: the plain-HTTP address now being tried securely.
     @ObservationIgnored private var upgradedFrom: URL?
-    @ObservationIgnored private var pageZoomPaused = false
     private let refreshControl = UIRefreshControl()
     /// Pinch in on the page to see all tabs (see init).
     let pagePinch = UIPinchGestureRecognizer()
@@ -278,55 +279,52 @@ final class WebTab: NSObject, Identifiable {
     // MARK: - Pinch to see all tabs
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-        let scrollView = webView.scrollView
         switch gesture.state {
         case .began:
-            pinchArmed = scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
-            if pinchArmed { captureSnapshot(force: true) }
-        case .changed:
-            guard pinchArmed else { return }
-            let scale = min(1, max(0.35, gesture.scale))
-            if scale < 0.99, !isPinching {
-                isPinching = true
-                // The whole window shrinks now, so the page must not also
-                // zoom out inside it (WebKit's rubber-band zoom): stop the
-                // page's own pinch for this gesture and settle its zoom.
-                //
-                // Not from inside this callback, though: UIKit is still
-                // walking its list of gesture recognizers for this touch,
-                // and switching one off mid-walk is what crashed in
-                // -[UIGestureRecognizer _delayTouchesForEvent:inPhase:]
-                // (inserting nil) on iOS 27. The next turn of the run loop
-                // is a frame later, between touch deliveries.
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.isPinching, !self.pageZoomPaused else { return }
-                    let scrollView = self.webView.scrollView
-                    if let zoom = scrollView.pinchGestureRecognizer, zoom.isEnabled {
-                        zoom.isEnabled = false
-                        self.pageZoomPaused = true
-                    }
-                    scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
-                }
-            }
-            if isPinching { pinchScale = scale }
-        default:
-            let wasPinching = isPinching && pinchArmed
-            let wantsOverview = wasPinching && pinchScale < 0.82
-            pinchArmed = false
-            // Changing the screen while UIKit is still delivering this touch
-            // can crash inside its gesture handling (seen on iOS 27), so the
-            // hand-over waits for the next turn of the run loop.
+            pinchEpoch &+= 1
+            let epoch = pinchEpoch
+            let scroll = webView.scrollView
+            if pinchOrigin == nil { pinchOrigin = scroll.contentOffset }
+            isPinching = true
+            pinchScale = gesture.scale
+            // Never disable recognizers during UIKit touch dispatch (iOS 27).
+            // The scroll delegate holds the origin until this turn runs.
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if self.pageZoomPaused {
-                    self.pageZoomPaused = false
-                    self.webView.scrollView.pinchGestureRecognizer?.isEnabled = true
+                guard let self, self.pinchEpoch == epoch, self.isPinching else { return }
+                let scroll = self.webView.scrollView
+                if scroll.isScrollEnabled {
+                    self.restoreScrolling = true
+                    scroll.isScrollEnabled = false
                 }
-                if wantsOverview { self.host?.webTabWantsTabOverview(self) }
-                self.isPinching = false
-                self.pinchScale = 1
+                if let origin = self.pinchOrigin { scroll.setContentOffset(origin, animated: false) }
+                self.captureSnapshot(force: true)
             }
+        case .changed:
+            if isPinching { pinchScale = gesture.scale }
+        case .ended, .cancelled, .failed:
+            guard isPinching else { return }
+            let commit = OverviewPinch.commit(scale: gesture.scale, cancelled: gesture.state != .ended)
+            let epoch = pinchEpoch
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pinchEpoch == epoch else { return }
+                self.endOverviewPinch()
+                if commit { self.host?.webTabWantsTabOverview(self) }
+            }
+        default: break
         }
+    }
+
+    func endOverviewPinch() {
+        guard isPinching else { return }
+        pinchEpoch &+= 1
+        let scroll = webView.scrollView
+        let origin = pinchOrigin
+        pinchOrigin = nil
+        if restoreScrolling { scroll.isScrollEnabled = true }
+        restoreScrolling = false
+        if let origin, scroll.contentOffset != origin { scroll.setContentOffset(origin, animated: false) }
+        isPinching = false
+        pinchScale = 1
     }
 
     // MARK: - Pull to refresh
@@ -566,6 +564,7 @@ final class WebTab: NSObject, Identifiable {
 
     /// Releases the page. Called when its tab closes.
     func tearDown() {
+        endOverviewPinch()
         iconTask?.cancel()
         if mode == .private { icons.clear() }
         pageTranslation.documentReplaced(on: self)
@@ -1309,6 +1308,10 @@ extension WebTab: WKUIDelegate {
 
 extension WebTab: UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if let origin = pinchOrigin {
+            if scrollView.contentOffset != origin { scrollView.setContentOffset(origin, animated: false) }
+            return
+        }
         let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         defer { lastScrollOffset = offset }
         guard scrollView.isTracking, !scrollView.isZooming else { return }
@@ -1320,6 +1323,7 @@ extension WebTab: UIScrollViewDelegate {
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard !isPinching else { return }
         toolbarProgress = isScrollingDown ? 1 : 0
         if !decelerate { scheduleSnapshot(after: 0.2) }
     }
@@ -1344,10 +1348,24 @@ extension WebTab: UIScrollViewDelegate {
 }
 
 extension WebTab: UIGestureRecognizerDelegate {
-    /// The pinch watches alongside the page's own zooming.
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === pagePinch else { return true }
+        let scroll = webView.scrollView
+        return !isHidingItems && !refreshControl.isRefreshing &&
+            OverviewPinch.accepts(scale: pagePinch.scale, velocity: pagePinch.velocity,
+                                  zoom: scroll.zoomScale, minimum: scroll.minimumZoomScale)
+    }
+
+    // Only native zoom waits for the direction decision. Ordinary pans can
+    // start immediately, including a one-finger drag that becomes a pinch.
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        recognizer === pagePinch && other === webView.scrollView.pinchGestureRecognizer
+    }
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        recognizer === pagePinch && other === webView.scrollView.panGestureRecognizer
     }
 }
 

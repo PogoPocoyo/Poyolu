@@ -1,12 +1,10 @@
 import Foundation
 import PoyoluCore
 import SwiftUI
-import WebKit
 
 enum BrowserTool: String, Identifiable {
     case paste = "Smart paste"
     case sessions = "Session snapshots"
-    case disposable = "Disposable window"
     var id: String { rawValue }
 }
 
@@ -20,14 +18,13 @@ struct BrowserToolSheet: View {
                 switch tool {
                 case .paste: PasteInspector()
                 case .sessions: SessionList()
-                case .disposable: DisposableWindow(model: model)
                 }
             }
             .navigationTitle(tool.rawValue)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(tool == .disposable ? "Erase" : "Done") { model.browserTool = nil }
+                    Button("Done") { model.browserTool = nil }
                 }
             }
         }
@@ -221,135 +218,5 @@ private final class ShortLinkRequest: NSObject, URLSessionTaskDelegate {
               let target = URL(string: raw, relativeTo: url)?.absoluteURL,
               LinkPreview.valid(target) else { return nil }
         return target
-    }
-}
-
-/// This view never enters BrowserModel's tab list, history, previews or sign-in stores.
-private struct DisposableWindow: View {
-    let model: BrowserModel
-    @StateObject private var page = TemporaryPage()
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Button { page.web.goBack() } label: { Image(systemName: "chevron.left") }
-                    .disabled(!page.back).accessibilityLabel("Back")
-                TextField("Search or enter website", text: $text)
-                    .keyboardType(.webSearch).textInputAutocapitalization(.never)
-                    .autocorrectionDisabled().focused($focused).submitLabel(.go)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        guard let target = AddressResolver.resolve(text, engine: model.settings.searchEngine,
-                            customTemplate: model.settings.customSearchTemplate)?.url,
-                              LinkPreview.valid(target) else { return }
-                        page.web.load(URLRequest(url: model.shareable(target)))
-                    }
-                Button { page.web.reload() } label: { Image(systemName: "arrow.clockwise") }
-                    .accessibilityLabel("Reload")
-            }
-            .padding(.horizontal)
-            if let message = page.message {
-                Text(message).font(.caption).padding(.horizontal)
-            }
-            if page.address.isEmpty {
-                Text("Separate cookies and no saved history. Closing this window or leaving Poyolu erases its session.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
-            }
-            TemporaryWebView(web: page.web)
-        }
-        .onAppear { page.configure(model); focused = true }
-
-        .onChange(of: page.address) { _, value in if !focused { text = value } }
-        .onDisappear { page.erase() }
-    }
-}
-
-private struct TemporaryWebView: UIViewRepresentable {
-    let web: WKWebView
-    func makeUIView(context: Context) -> WKWebView { web }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-}
-
-@MainActor
-private final class TemporaryPage: NSObject, ObservableObject, WKNavigationDelegate {
-    @Published var address = ""
-    @Published var back = false
-    @Published var message: String?
-    private var secureOnly = false
-    private var lastUpgrade: URL?
-    private var location: NSKeyValueObservation?
-    let web: WKWebView = {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.allowsPictureInPictureMediaPlayback = false
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.allowsBackForwardNavigationGestures = true
-        view.allowsLinkPreview = false
-        return view
-    }()
-
-    func configure(_ model: BrowserModel) {
-        secureOnly = model.httpsOnly
-        web.navigationDelegate = self
-        let controller = web.configuration.userContentController
-        if model.settings.contentBlocking {
-            for rule in model.blocker.ruleLists { controller.add(rule) }
-        }
-        location = web.observe(\.url, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.address = self.web.url?.absoluteString ?? ""
-                self.back = self.web.canGoBack
-            }
-        }
-    }
-
-    func erase() {
-        location?.invalidate()
-        web.stopLoading()
-        web.navigationDelegate = nil
-        web.configuration.websiteDataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-            modifiedSince: .distantPast, completionHandler: {})
-    }
-
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url, LinkPreview.valid(url), !action.shouldPerformDownload
-        else { decisionHandler(.cancel); return }
-        if secureOnly && url.scheme?.lowercased() == "http" {
-            decisionHandler(.cancel)
-            if action.targetFrame?.isMainFrame != false, action.request.httpMethod == "GET",
-               var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                parts.scheme = "https"
-                if parts.port == 80 { parts.port = nil }
-                if let secure = parts.url, secure != lastUpgrade {
-                    lastUpgrade = secure
-                    webView.load(URLRequest(url: secure))
-                } else {
-                    message = "This site redirected back to HTTP. HTTPS-only is enabled."
-                }
-            }
-            return
-        }
-        if action.targetFrame == nil {
-            decisionHandler(.cancel)
-            if action.navigationType == .linkActivated { webView.load(action.request) }
-            return
-        }
-        message = nil
-        decisionHandler(.allow)
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        lastUpgrade = nil
-        back = webView.canGoBack
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                 withError error: Error) {
-        if (error as NSError).code != NSURLErrorCancelled { message = error.localizedDescription }
     }
 }

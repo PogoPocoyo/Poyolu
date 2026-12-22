@@ -171,8 +171,13 @@ enum QuickAction: String, Codable, CaseIterable {
     case reload = "Reload or stop"
     case copy = "Copy link"
     case paste = "Smart paste"
-    case disposable = "Disposable window"
     case newTab = "New tab"
+
+    // Retired shortcuts become inert without resetting other toolbar choices.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = QuickAction(rawValue: raw) ?? .disabled
+    }
 }
 
 /// Saved as JSON in user defaults.

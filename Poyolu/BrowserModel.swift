@@ -947,23 +947,24 @@ final class BrowserModel {
         spaces.group(ids.intersection(selectableTabs(in: space)), in: space, name: name, addingTo: target)
     }
 
-    func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID, following anchor: UUID? = nil) {
-        guard spaces.space(target) != nil, target != source else { return }
+    @discardableResult
+    func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID, following anchor: UUID? = nil) -> Bool {
+        guard !ids.isEmpty, spaces.space(target) != nil, target != source else { return false }
         let picked = ids.intersection(Set(tabsInSpace(source).filter { $0.url != nil }.map(\.id)))
         guard picked == ids, anchor.map({ picked.contains($0) }) ?? true,
-              let receipt = spaces.transfer(picked, from: source, to: target) else { return }
+              let receipt = spaces.transfer(picked, from: source, to: target) else { return false }
         lastMove = (receipt, tabs.selectedID, Set(pinnedTabIDs).intersection(picked))
         if let anchor {
             // A held drop follows its cards. Avoid creating a start page in
             // the source or loading its neighbour on the way to the target.
             tabs.select(anchor)
             materializeSelectedTab()
-            scheduleSave()
         } else if let selected = tabs.selectedID, picked.contains(selected) {
             // The overview stays in the source Space after a bulk move.
             enterSpace(source)
         }
         scheduleSave()
+        return true
     }
 
     /// The history list stays capped at 20. A separate, in-memory batch can
@@ -2215,8 +2216,10 @@ extension BrowserModel: WebTabHost {
     var passkeysAvailable: Bool { PasskeySupport.isAvailable }
 
     func webTabWantsTabOverview(_ webTab: WebTab) {
-        guard webTab === selectedWebTab, !isShowingTabSwitcher else { return }
-        showTabOverview()
+        guard webTab === selectedWebTab, !isShowingTabSwitcher, !isShowingSearch,
+              !isShowingSettings, !isShowingLibrary, !(isPrivateLocked && webTab.mode == .private) else { return }
+        // The pinch already requested a fresh thumbnail at the frozen offset.
+        isShowingTabSwitcher = true
     }
 
     /// Opens the tab overview, refreshing the current page's picture first.

@@ -70,6 +70,12 @@ struct SpotBrowser: View {
     @State private var flight = UUID()
     @State private var opening: CardCover?
     @State private var landingProgress: CGFloat = 0
+    @Environment(\.scenePhase) private var browserPhase
+    private var pinching: Bool { mode == .page && model.selectedWebTab?.isPinching == true }
+    private var pinchProgress: CGFloat {
+        guard pinching else { return 0 }
+        return OverviewPinch.progress(scale: model.selectedWebTab?.pinchScale ?? 1)
+    }
     @GestureState private var homeDrag: CGFloat = 0
     /// True once an opaque screen (the page, Settings, the Library) has
     /// finished covering the background: its GPU drift and grain pause.
@@ -124,8 +130,10 @@ struct SpotBrowser: View {
                              open: openFromCard, done: closeOverview, newTab: newTabFromOverview,
                              startPage: startPageFromOverview)
                     .equatable()
-                    .opacity(mode == .tabs ? 1 : 0)
-                    .allowsHitTesting(mode == .tabs)
+                    .opacity(mode == .tabs ? 1 : Double(pinchProgress))
+                    .animation(pinching ? nil : PoyoluMotion.fade, value: pinching)
+                    .scrollDisabled(pinching)
+                    .allowsHitTesting(mode == .tabs && !pinching)
                     .accessibilityHidden(mode != .tabs)
                 swipeNeighbor
                 pageLayer
@@ -212,10 +220,19 @@ struct SpotBrowser: View {
             }
         }
         .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
+        .onChange(of: browserPhase) { _, phase in
+            if phase != .active { model.selectedWebTab?.endOverviewPinch() }
+        }
+        .onChange(of: pinchProgress) { _, progress in
+            if pinching { landingProgress = progress }
+            else if mode != .tabs { landingProgress = 0 }
+        }
         .onChange(of: model.isPrivateLocked) { _, locked in
+            if locked { model.selectedWebTab?.endOverviewPinch() }
             if locked { opening = nil; flight = UUID(); pageLanded = mode == .tabs }
         }
-        .onChange(of: model.tabs.selectedID) { _, _ in
+        .onChange(of: model.tabs.selectedID) { old, _ in
+            if let old { model.webTab(for: old)?.endOverviewPinch() }
             if opening?.id != model.tabs.selectedID { opening = nil }
             model.selectedWebTab?.resetToolbar()
             compact = false
@@ -233,7 +250,7 @@ struct SpotBrowser: View {
                     landingProgress = 1
                 } completion: {
                     guard flight == token, mode == .tabs else { return }
-                    if id == model.tabs.selectedID { model.selectedWebTab?.captureSnapshot(force: true) }
+                    if id == model.tabs.selectedID, model.selectedWebTab?.snapshot == nil { model.selectedWebTab?.captureSnapshot(force: true) }
                     var instant = Transaction()
                     instant.disablesAnimations = true
                     withTransaction(instant) { pageLanded = true }
@@ -892,14 +909,13 @@ struct SpotBrowser: View {
         let zoom = visible && !simpleMotion
         let card = zoom ? (measured ?? .zero) : CGRect(origin: .zero, size: size)
         let k = max(card.width / max(W, 1), 0.01)
-        let pinch = mode == .page && !simpleMotion ? (model.selectedWebTab?.pinchScale ?? 1) : 1
         let inTabs = mode == .tabs
-        let scale = inTabs ? 1 + (k - 1) * landingProgress : pinch
-        let offset = inTabs
-            ? CGSize(width: card.minX, height: card.minY)
-            : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)
-        let radius: CGFloat = inTabs ? (zoom ? min(22, card.width / 5) / k : 0)
-            : (pinch < 1 ? 40 / max(pinch, 0.1) : (swipeDX != 0 ? 40 : 0))
+        let progress = inTabs ? landingProgress : pinchProgress
+        let travel = zoom ? progress : 0
+        let scale = 1 + (k - 1) * travel
+        let offset = CGSize(width: card.minX * travel + (mode == .page && !pinching ? swipeDX : 0),
+                            height: card.minY * travel)
+        let radius = swipeDX != 0 && !pinching ? 40 : min(22, card.width / 5) / k * travel
         return ZStack {
             if let webTab = model.selectedWebTab, W > 0, H > 0 {
                 WebViewHost(webView: webTab.webView, clearance: pageInsets,
@@ -916,16 +932,15 @@ struct SpotBrowser: View {
             }
         }
         .frame(width: W, height: H, alignment: .topLeading)
-        .frame(width: W, height: inTabs ? card.height / k : H, alignment: .top)
+        .frame(width: W, height: H + (card.height / k - H) * travel, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .shadow(color: .black.opacity(pinch < 1 ? 0.45 : 0), radius: 30, y: 16)
+        .shadow(color: .black.opacity(simpleMotion ? 0 : 0.28 * travel), radius: 30, y: 16)
         .scaleEffect(scale, anchor: .topLeading)
         .offset(offset)
         .frame(width: W, height: H, alignment: .topLeading)
-        .opacity(pageLanded || (inTabs && !zoom) ? 0 : 1)
-        .animation(simpleMotion ? nil :
-                   (model.selectedWebTab?.isPinching == true ? .interactiveSpring(response: 0.18) : Spot.motion),
-                   value: pinch)
+        .opacity(pageLanded ? 0 : (zoom ? 1 : 1 - Double(progress)))
+        .animation(pinching || inTabs ? nil : (simpleMotion ? PoyoluMotion.fade : PoyoluMotion.card),
+                   value: pinching)
         .allowsHitTesting(mode == .page)
         .accessibilityHidden(mode == .tabs || mode == .home)
     }
@@ -1041,7 +1056,6 @@ struct SpotBrowser: View {
                                           symbol: symbol, color: .indigo, run: action))
         }
         add("Smart paste & redirect preview", "doc.on.clipboard") { model.browserTool = .paste }
-        add("Disposable window", "eraser") { model.browserTool = .disposable }
         if model.selectedMode == .normal {
             add("Session snapshots", "square.stack") { model.browserTool = .sessions }
             add("History", "clock") { model.showLibrary(.history) }
@@ -1393,7 +1407,6 @@ struct SpotBrowser: View {
         case .copy: model.copySelectedLink()
         case .reload: model.reloadOrStop()
         case .paste: model.browserTool = .paste
-        case .disposable: model.browserTool = .disposable
         case .newTab: model.newTab(mode: model.selectedMode)
         }
     }

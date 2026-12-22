@@ -36,8 +36,32 @@ struct SpotOverview: View, Equatable {
     @AppStorage(TabOverviewArrangement.sortKey) private var sort: OpenTabSort = .manual
     @AppStorage(TabOverviewArrangement.groupKey) private var groupByHost = false
     @AppStorage(TabOverviewArrangement.islandsKey) private var showIslands = true
-    @State private var selecting = false
-    @State private var picked = Set<UUID>()
+    /// The grid and Island headers share one selection. A drag cannot
+    /// coexist with a stale bulk selection, even after a Space change.
+    private enum Interaction {
+        case browsing
+        case picking(Set<UUID>)
+        case holding(CardLift)
+    }
+    @State private var interaction = Interaction.browsing
+    private var selecting: Bool {
+        if case .picking = interaction { return true }
+        return false
+    }
+    private var picked: Set<UUID> {
+        switch interaction {
+        case .browsing: return []
+        case .picking(let ids): return ids
+        case .holding(let lift): return lift.selection?.ids ?? [lift.id]
+        }
+    }
+    private var cardLift: CardLift? {
+        get {
+            if case .holding(let lift) = interaction { return lift }
+            return nil
+        }
+        nonmutating set { interaction = newValue.map(Interaction.holding) ?? .browsing }
+    }
     @State private var namingIsland = false
     @State private var editingIsland: UUID?
     @State private var islandName = ""
@@ -87,7 +111,7 @@ struct SpotOverview: View, Equatable {
         let anchor: CGRect
         var target: Int
         let pointer: LiftPointer
-        var previewIDs: [UUID] = []
+        var pickupPoint: CGPoint?
         var hasMoved = false
         var hover: TabSection?
         var selection: TabLiftSelection?
@@ -100,7 +124,6 @@ struct SpotOverview: View, Equatable {
     private var highlightedSection: TabSection {
         previewSpace.map(TabSection.space) ?? shown
     }
-    @State private var cardLift: CardLift?
     private var dragID: UUID? { cardLift?.id }
     private var dragHover: TabSection? { cardLift?.hover }
     private var reorderMotion: Animation? {
@@ -312,6 +335,18 @@ struct SpotOverview: View, Equatable {
             pillOffset = 0
         }
         .onAppear { shown = currentSection }
+        .onChange(of: currentSection) { _, section in
+            if !model.isShowingTabSwitcher { shown = section }
+        }
+        .onChange(of: model.selectedWebTab?.isPinching) { _, active in
+            if active == true {
+                cancelInteractions()
+                shown = currentSection
+                query = ""
+                gearShown = false
+                groupsMenu = false
+            }
+        }
         .onDisappear { cancelInteractions() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelInteractions() } }
         .onChange(of: showIslands) { _, _ in cancelLift() }
@@ -367,21 +402,19 @@ struct SpotOverview: View, Equatable {
         menuTab = nil
         groupsMenu = false
         undoNotice = nil
-        picked = initial.intersection(availableIDs)
-        selecting = true
+        interaction = .picking(initial.intersection(availableIDs))
     }
 
     private func resetSelection() {
-        selecting = false
-        picked.removeAll()
+        interaction = .browsing
         namingIsland = false
         editingIsland = nil
         pendingClose = []
     }
 
     private func togglePicked(_ ids: Set<UUID>) {
-        if ids.isSubset(of: picked) { picked.subtract(ids) }
-        else { picked.formUnion(ids) }
+        let valid = ids.intersection(availableIDs)
+        interaction = .picking(valid.isSubset(of: picked) ? picked.subtracting(valid) : picked.union(valid))
     }
 
     private func requestName(_ island: TabIsland? = nil) {
@@ -403,7 +436,7 @@ struct SpotOverview: View, Equatable {
 
     private func movePicked(_ ids: Set<UUID>, to destination: UUID) {
         guard case .space(let source) = shown else { return }
-        model.moveTabs(ids, from: source, to: destination)
+        guard model.moveTabs(ids, from: source, to: destination) else { return }
         moveNotice = UUID()
         resetSelection()
     }
@@ -474,7 +507,7 @@ struct SpotOverview: View, Equatable {
 
     private func islandHeader(_ island: TabIsland) -> some View {
         let count = island.members.count
-        let chosen = selecting ? picked.intersection(island.members).count : 0
+        let chosen = picked.intersection(island.members).count
         return HStack(spacing: 4) {
             Button {
                 withAnimation(simpleMotion ? nil : PoyoluMotion.rearrange) {
@@ -487,7 +520,7 @@ struct SpotOverview: View, Equatable {
                         .rotationEffect(.degrees(island.collapsed ? 0 : 90))
                     Image(systemName: "square.stack.3d.up.fill").font(.subheadline)
                     Text(island.name).font(.headline).lineLimit(1)
-                    Text(selecting ? "\(chosen)/\(count)" : "\(count)")
+                    Text(selecting || cardLift != nil ? "\(chosen)/\(count)" : "\(count)")
                         .font(.caption.bold().monospacedDigit())
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(.white.opacity(0.16), in: Capsule())
@@ -573,7 +606,7 @@ struct SpotOverview: View, Equatable {
         let count = picked.intersection(ids).count
         let all = count == ids.count && count > 0
         return HStack(spacing: 0) {
-            Button { picked = all ? [] : ids } label: {
+            Button { interaction = .picking(all ? [] : ids) } label: {
                 Image(systemName: all ? "checkmark.circle.fill" : "circle.dashed")
                     .frame(width: 44, height: 48)
             }
@@ -671,7 +704,7 @@ struct SpotOverview: View, Equatable {
         .contentMargins(.top, insets.top + (searchShown ? 68 : 17), for: .scrollContent)
         .scrollDismissesKeyboard(.immediately)
         .contentMargins(.bottom, 130, for: .scrollContent)
-        .scrollDisabled(dragID != nil)
+        .scrollDisabled(dragID != nil || model.selectedWebTab?.isPinching == true)
         .contentMargins(.horizontal, 16, for: .scrollContent)
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.always)
@@ -732,8 +765,9 @@ struct SpotOverview: View, Equatable {
                 hitFrames.cards[tab.id] = frame
             }
             .offset(previewShift(for: tab.id))
-            // Keep the original recognizer in place for the whole lift.
-            .opacity(dragID == tab.id ? 0 : 1)
+            // Only the hit slot stays mounted. The overlay owns the pixels
+            // immediately, without a second cross-fading copy.
+            .modifier(LiftSlot(held: cardLift != nil && picked.contains(tab.id)))
             .onDisappear {
                 hitFrames.cards[tab.id] = nil
                 if swipes.active == tab.id { swipes.end(tab.id) }
@@ -758,8 +792,8 @@ struct SpotOverview: View, Equatable {
         let selected: Bool
         if selecting {
             selected = picked.contains(tab.id)
-        } else if let selection = cardLift?.selection, selection.usedSecondFinger {
-            selected = selection.ids.contains(tab.id)
+        } else if cardLift != nil {
+            selected = lifted
         } else {
             selected = tab.id == model.tabs.selectedID
         }
@@ -1448,12 +1482,17 @@ struct SpotOverview: View, Equatable {
         }
         lift.target = lift.source
         lift.selection = selection
-        let anchorID = lift.id
-        let pickedIDs = selection.ids
-        lift.previewIDs = Array(sectionTabs.lazy.filter {
-            $0.id != anchorID && pickedIDs.contains($0.id)
-        }.prefix(2).map(\.id))
+        lift.pickupPoint = lift.pointer.point
         withAnimation(simpleMotion ? nil : PoyoluMotion.lift) { cardLift = lift }
+    }
+
+    private struct LiftSlot: ViewModifier {
+        let held: Bool
+        func body(content: Content) -> some View {
+            content.opacity(held ? 0 : 1)
+                .animation(nil, value: held)
+                .accessibilityHidden(held)
+        }
     }
 
     @ViewBuilder private var liftedCard: some View {
@@ -1461,19 +1500,9 @@ struct SpotOverview: View, Equatable {
             cardContent(tab, width: lift.anchor.width, lifted: true)
                 .background {
                     if let selection = lift.selection, selection.ids.count > 1 {
-                        let ids = lift.previewIDs
-                        ForEach(Array(ids.enumerated()), id: \.element) { index, id in
+                        ForEach(Array(selection.pickups.prefix(2).enumerated()), id: \.element) { index, id in
                             if let page = model.tabs.tab(id) {
-                                let depth = CGFloat(index + 1)
-                                PagePicture(url: nil, snapshot: model.webTab(for: id)?.snapshot, profileID: page.profileID, isPrivate: false)
-                                    .frame(width: lift.anchor.width, height: max(1, lift.anchor.height - 12))
-                                    .background(Spot.pageBackground)
-                                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(.white.opacity(0.35)))
-                                    .rotationEffect(.degrees(simpleMotion ? 0 : Double(depth) * 2.5))
-                                    .offset(x: depth * 6, y: -depth * 7)
-                                    .zIndex(-Double(index))
-                                    .transition(.opacity)
+                                stackCard(page, lift: lift, index: index)
                             }
                         }
                     }
@@ -1487,11 +1516,26 @@ struct SpotOverview: View, Equatable {
                 }
                 .scaleEffect(simpleMotion ? 1 : 1.035)
                 .shadow(color: .black.opacity(simpleMotion ? 0 : 0.32), radius: 12, y: 9)
+                .transition(.identity)
                 .modifier(FollowLift(pointer: lift.pointer, start: lift.start, anchor: lift.anchor))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .animation(simpleMotion ? nil : PoyoluMotion.lift, value: lift.selection?.ids.count)
         }
+    }
+
+    private func stackCard(_ page: TabRecord, lift: CardLift, index: Int) -> some View {
+        let depth = CGFloat(index + 1)
+        let origin = hitFrames.cards[page.id] ?? lift.anchor
+        let pickup = lift.pickupPoint ?? lift.start
+        let dx = origin.midX - lift.anchor.midX - (pickup.x - lift.start.x)
+        let dy = origin.midY - lift.anchor.midY - (pickup.y - lift.start.y)
+        return cardContent(page, width: lift.anchor.width, lifted: true)
+            .rotationEffect(.degrees(simpleMotion ? 0 : Double(depth) * 2.5))
+            .offset(x: depth * 6, y: -depth * 7)
+            .zIndex(-Double(index))
+            .transition(simpleMotion ? .identity : .asymmetric(
+                insertion: .offset(x: dx - depth * 6, y: dy + depth * 7), removal: .identity))
     }
 
     private func previewShift(for id: UUID) -> CGSize {
@@ -1539,13 +1583,13 @@ struct SpotOverview: View, Equatable {
 
     private func cancelLift() {
         guard cardLift != nil else { return }
-        withAnimation(reorderMotion) { cardLift = nil }
+        cardLift = nil
     }
 
     private func transfer(_ id: UUID, to target: UUID) {
         let source = model.spaces.spaceID(for: id)
         guard source != target else { return }
-        model.moveTabs([id], from: source, to: target, following: id)
+        guard model.moveTabs([id], from: source, to: target, following: id) else { return }
         shown = .space(target)
         moveNotice = UUID()
     }
@@ -1559,14 +1603,19 @@ struct SpotOverview: View, Equatable {
         if let selection = lift.selection, selection.usedSecondFinger {
             let hover: UUID?
             if case .space(let id) = lift.hover { hover = id } else { hover = nil }
-            guard let target = selection.dropTarget(hover: hover, insideGrid: dragViewport.contains(lift.pointer.point),
-                                                    spaces: Set(model.spaces.spaces.map(\.id)), eligible: availableIDs),
-                  selection.ids.allSatisfy({ !swipes.exiting($0) }) else {
+            let inside = dragViewport.contains(lift.pointer.point)
+            let eligible = availableIDs.filter { !swipes.exiting($0) }
+            if hover == nil, let ids = selection.localSelection(insideGrid: inside, eligible: eligible) {
+                beginSelection(ids)
+                return
+            }
+            guard let target = selection.dropTarget(hover: hover, insideGrid: inside,
+                                                    spaces: Set(model.spaces.spaces.map(\.id)), eligible: eligible) else {
                 cancelLift()
                 return
             }
             cardLift = nil
-            model.moveTabs(selection.ids, from: selection.source, to: target, following: selection.anchor)
+            guard model.moveTabs(selection.ids, from: selection.source, to: target, following: selection.anchor) else { return }
             shown = .space(target)
             moveNotice = UUID()
             return
