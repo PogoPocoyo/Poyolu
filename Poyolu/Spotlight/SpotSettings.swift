@@ -472,7 +472,13 @@ private struct SettingsRootPane: View {
             SpotGroup {
                 Button { open(.profiles) } label: {
                     HStack(spacing: 12) {
-                        BackgroundPreview(spotlight: true, cornerRadius: 32)
+                        ZStack {
+                            Color(red: 0.22, green: 0.30, blue: 0.46)
+                            Image(systemName: "mountain.2.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, Color(red: 0.62, green: 0.74, blue: 0.92))
+                                .font(.system(size: 31))
+                        }
                             .frame(width: 60, height: 60).clipShape(Circle())
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {

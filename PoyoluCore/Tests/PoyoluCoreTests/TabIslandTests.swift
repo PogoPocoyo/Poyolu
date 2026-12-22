@@ -16,7 +16,17 @@ final class BulkCloseTests: XCTestCase {
             let ids = Set(pages.map(\.id))
             store.select(pages[9].id)
             spaces.reconcile(store, profiles: profiles)
+            // A legacy collapsed group must never hide pages after upgrading.
+            let key = "poyolu.spaces.v1"
+            let data = try XCTUnwrap(defaults.data(forKey: key))
+            var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let group: [String: Any] = ["id": UUID().uuidString, "name": "Research",
+                "spaceID": space.uuidString, "members": ids.map { $0.uuidString }, "collapsed": true]
+            legacy["islands"] = [group]
+            defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: key)
             let saved = ProfileSpaces(defaults: defaults)
+            XCTAssertEqual(saved.assignment, spaces.assignment)
+            XCTAssertEqual(saved.currentID, space)
             saved.reconcile(store, profiles: profiles)
             let batch = try XCTUnwrap(TabCloseBatch(closing: ids, in: store, profileID: nil, spaceID: space,
                 assignment: saved.assignment, pinned: []))

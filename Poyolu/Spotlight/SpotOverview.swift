@@ -42,6 +42,8 @@ struct SpotOverview: View, Equatable {
         case holding(CardLift)
     }
     @State private var interaction = Interaction.browsing
+    // Keep opacity across the swap between interactive cards and selection buttons.
+    @State private var captionsHidden = false
     private var selecting: Bool {
         if case .picking = interaction { return true }
         return false
@@ -263,6 +265,9 @@ struct SpotOverview: View, Equatable {
         } message: { source in
             Text("Choose a destination for all \(model.tabsInSpace(source).count) tabs, archived pages, bookmarks and folders. No pages will be closed.")
         }
+        .onChange(of: selecting || cardLift != nil, initial: true) { _, hidden in
+            captionsHidden = hidden
+        }
         .onChange(of: moveNotice) { _, token in movingUndo = token != nil }
         .onChange(of: model.isShowingTabSwitcher) { _, _ in spaceMenu = nil; movingUndo = false }
 
@@ -477,7 +482,7 @@ struct SpotOverview: View, Equatable {
                     }
                 }
             } label: {
-                Label("Move to Group", systemImage: "folder")
+                Label("Move to Space", systemImage: "folder")
             }
         }
     }
@@ -523,8 +528,7 @@ struct SpotOverview: View, Equatable {
 
     private func grid(list: [TabRecord]) -> some View {
         let cardWidth = tabCardWidth
-        let sorted = TabArrangement.arrange(list, sort: sort, groupByHost: false).first?.tabs ?? []
-        let groups = TabArrangement.arrange(sorted, sort: .manual, groupByHost: groupByHost)
+        let groups = TabArrangement.arrange(list, sort: sort, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {
             if showsPinned { pinnedRow }
@@ -552,6 +556,8 @@ struct SpotOverview: View, Equatable {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.75))
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .opacity(captionsHidden ? 0 : 1)
+                                    .animation(PoyoluMotion.fade, value: captionsHidden)
                                     .accessibilityAddTraits(.isHeader)
                             }
                         }
@@ -658,7 +664,7 @@ struct SpotOverview: View, Equatable {
         } else {
             selected = tab.id == model.tabs.selectedID
         }
-        let hideTitle = selecting || lifted || cardLift?.selection?.usedSecondFinger == true
+        let hideTitle = captionsHidden
         let rowHeight = overviewSize.listRowHeight
         return Group {
             if layout == .list {
@@ -1183,6 +1189,8 @@ struct SpotOverview: View, Equatable {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 6)
+                    .opacity(captionsHidden ? 0 : 1)
+                    .animation(PoyoluMotion.fade, value: captionsHidden)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .spotGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))

@@ -36,7 +36,7 @@ Privacy & Protection uses the same navigation, group margins and wrapping rules 
 | Suggestions | Animate arrivals, departures, moves and panel height. Cancel obsolete history queries and reuse normalised Settings text. | [Motion](Motion.md) |
 | Shields | Share one status model across the address bar, page menu and site sheet. Keep idle symbols still. | [Shield controls](../Poyolu/Privacy/ShieldControl.swift) |
 | Settings | Give forms and custom pages the same navigation and safe-area spacing. Retain the flat background and animation preferences. | [Settings](../Poyolu/Spotlight/SpotSettings.swift) |
-| Other surfaces | Apply the same motion and spacing to Library, menus, tabs and Tab Islands. Use a dark tab placeholder, unmount hidden menu content and suspend decorative Metal work when covered. | [Browser](../Poyolu/Spotlight/SpotBrowser.swift), [Library](../Poyolu/Spotlight/SpotLibrary.swift), [tabs](../Poyolu/Spotlight/SpotOverview.swift), [menus](../Poyolu/Spotlight/SpotMenus.swift) |
+| Other surfaces | Apply the same motion and spacing to Library, menus, tabs. Use a dark tab placeholder, unmount hidden menu content and suspend decorative Metal work when covered. | [Browser](../Poyolu/Spotlight/SpotBrowser.swift), [Library](../Poyolu/Spotlight/SpotLibrary.swift), [tabs](../Poyolu/Spotlight/SpotOverview.swift), [menus](../Poyolu/Spotlight/SpotMenus.swift) |
 | Prevention | Keep a contributor guide, source checks, browser fixtures, reference screens and motion recordings. | [Contributor instructions](../AGENTS.md), [validation](UIValidation.md) |
 | Release | Build an unsigned iPhone app with its share extension. Identify the exact source revision and build in the package and record test scope. | [Build instructions](../README.md) |
 
@@ -71,7 +71,7 @@ For each intentional departure, record the affected screen, the concrete problem
 
 The selected card used to acquire its whole white border during the instantaneous handoff from the live page to its snapshot. A switch to another tab could also show that tab as selected for one run-loop turn before opening it. Hand off the page and selection together and fade only the ring. A closing card owns its exit offset until the animation completes, so another card can respond immediately.
 
-A second finger can add or remove cards and preview a destination Space. Keep the original grid mounted and make no assignment changes until the holding finger releases. The existing Space move preserves order and whole islands. A partial move detaches only the selected members. The existing Select menu remains available.
+A second finger can add or remove cards and preview a destination Space. Keep the original grid mounted and make no assignment changes until the holding finger releases. The existing Space move preserves order and moves only selected tabs. The existing Select menu remains available.
 
 Grid and list titles omit the site tile and profile name. Site icons elsewhere come from visited pages. A neutral globe covers missing or blocked images, including pages that have yet to load in this launch. The browser holds icons in memory and gives every Private web view its own cache.
 
@@ -79,6 +79,6 @@ Shared Incognito website data must expire, even for sites with saved exceptions.
 
 ## December 2026 · Live overview and recovery
 
-A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A same-Space release feeds the same selection used by Island headers.
+A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A same-Space release feeds the same selection used by bulk actions.
 
 A native popover can host individual context menus and an accessible management button on each profile row. The Downloads screen lives in Library, where people actually open it. Use a single list so pause, file sharing and removal semantics cannot diverge between two implementations. See [architecture](Architecture.md) for the state boundaries.
