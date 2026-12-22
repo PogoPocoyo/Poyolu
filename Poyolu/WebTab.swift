@@ -176,6 +176,7 @@ final class WebTab: NSObject, Identifiable {
 
         messageProxy.target = self
         configuration.userContentController.add(messageProxy, contentWorld: Self.observationWorld, name: PageScripts.resourceMessage)
+        configuration.userContentController.add(messageProxy, contentWorld: Self.observationWorld, name: PageScripts.nativeCanvasMessage)
         configuration.userContentController.add(messageProxy, name: PageScripts.passkeyMessage)
         configuration.userContentController.add(messageProxy, contentWorld: Self.hideWorld, name: PageTools.hideMessage)
         webView.allowsBackForwardNavigationGestures = true
@@ -352,14 +353,51 @@ final class WebTab: NSObject, Identifiable {
     @ObservationIgnored private var restoringHistory = false
     @ObservationIgnored private var appearance = PoyoluPageAppearance()
 
-    // The canvas belongs to the requested appearance, independently of whether
-    // the document needs inversion. There is no asynchronous style callback
-    // that can switch a later navigation back to a white surface.
+    // The selected shade is the provisional canvas. An already-dark document
+    // may report its own opaque dark colour only after its revision is bound.
     private func prepareAppearance(for destination: URL?) {
         let next = PoyoluPageAppearance(shade: wantsDark(for: destination) ? DarkShade.current : nil)
-        guard next != appearance else { return }
+        guard next.shade != appearance.shade else { return }
         appearance = next
         next.apply(to: webView)
+        updateSiteColor()
+    }
+
+    private func resetNativeCanvas() {
+        guard appearance.nativeCanvas != nil else { return }
+        appearance.nativeCanvas = nil
+        appearance.apply(to: webView)
+        updateSiteColor()
+    }
+
+    private func bindNativeCanvas() {
+        guard appearance.shade != nil, committedPage != nil, provisionalAppearance == nil else { return }
+        // String token avoids JavaScript precision loss and rejects stale callbacks
+        // even for consecutive navigations to the same URL.
+        let token = String(readerNavigationRevision)
+        webView.evaluateJavaScript("globalThis.__poyoluAppearance?.bindCanvas('\(token)')",
+                                   in: nil, in: Self.observationWorld, completionHandler: nil)
+    }
+
+    fileprivate func receiveNativeCanvas(_ body: Any) {
+        guard appearance.shade != nil, committedPage != nil, provisionalAppearance == nil,
+              let payload = body as? [String: Any],
+              let token = payload["token"] as? String,
+              token == String(readerNavigationRevision) else { return }
+        let color: UIColor?
+        if payload["rgb"] is NSNull {
+            color = nil
+        } else if let rgb = payload["rgb"] as? [Double], rgb.count == 3,
+                  rgb.allSatisfy({ $0.isFinite && (0...255).contains($0) }),
+                  0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] < 115 {
+            color = UIColor(red: CGFloat(rgb[0] / 255), green: CGFloat(rgb[1] / 255),
+                            blue: CGFloat(rgb[2] / 255), alpha: 1)
+        } else {
+            return
+        }
+        guard appearance.nativeCanvas != color else { return }
+        appearance.nativeCanvas = color
+        appearance.apply(to: webView)
         updateSiteColor()
     }
 
@@ -485,6 +523,7 @@ final class WebTab: NSObject, Identifiable {
         if previous != next {
             webView.evaluateJavaScript(next ?? PageScripts.setDarkMode(false),
                                        in: nil, in: Self.observationWorld, completionHandler: nil)
+            bindNativeCanvas()
         }
         runHideScript(PageTools.siteStyle(css: prefs.customCSS, hidden: host?.hiddenItems(for: url, mode: mode) ?? []))
         if reloadForDesktopChange {
@@ -538,6 +577,7 @@ final class WebTab: NSObject, Identifiable {
         hideNonce = nil
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.resourceMessage, contentWorld: Self.observationWorld)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.nativeCanvasMessage, contentWorld: Self.observationWorld)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageScripts.passkeyMessage)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: PageTools.hideMessage,
                                                                                  contentWorld: Self.hideWorld)
@@ -1046,6 +1086,7 @@ extension WebTab: WKNavigationDelegate {
         hideEffect?.removeFromSuperview()
         pageTranslation.navigationStarted(on: self)
         provisionalAppearance = navigation
+        resetNativeCanvas()
         if wantsDark(for: webView.url) { prepareAppearance(for: webView.url) }
         navigationStart = CACurrentMediaTime()
     }
@@ -1073,6 +1114,7 @@ extension WebTab: WKNavigationDelegate {
             let source = PageScripts.setDarkMode(appearance.shade != nil)
             webView.evaluateJavaScript(source, in: nil, in: Self.observationWorld, completionHandler: nil)
         }
+        bindNativeCanvas()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1085,6 +1127,8 @@ extension WebTab: WKNavigationDelegate {
         navigationStart = nil
         endRefreshing()
         updateSiteColor()
+        // If document-start scripts were not yet installed at commit, bind now.
+        bindNativeCanvas()
         host?.webTabDidFinishLoad(self)
         iconTask?.cancel()
         iconTask = Task { [icons, profileID, weak webView] in
@@ -1101,6 +1145,7 @@ extension WebTab: WKNavigationDelegate {
             provisionalAppearance = nil
             restoringHistory = false
             prepareAppearance(for: committedPage ?? webView.url ?? url)
+            bindNativeCanvas()
         }
         pageFinishedLoading = webView.url != nil
         endRefreshing()
@@ -1319,6 +1364,8 @@ final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
         guard message.frameInfo.isMainFrame else { return }
         if message.name == PageScripts.passkeyMessage {
             if let target { target.host?.webTabPasskeyFailed(target) }
+        } else if message.name == PageScripts.nativeCanvasMessage {
+            target?.receiveNativeCanvas(message.body)
         } else if message.name == PageTools.hideMessage {
             target?.hideItem(message.body, origin: message.frameInfo.securityOrigin)
         } else {
