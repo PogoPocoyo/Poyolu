@@ -1,115 +1,121 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UIKit
 
-/// The main screen: page content plus the address bar and controls. On iPhone
-/// the bar sits at the bottom (one row in landscape) and tucks away while
-/// scrolling down; on iPad (regular width) it moves to the top.
+/// The main screen: the Spotlight browser, with Settings and the Library
+/// as full pages pushed in over it, and the app's alerts and sheets.
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
-    @Environment(ZenPasswordsModel.self) private var passwords
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @State private var barCollapsed = false
-
-    private var barOnTop: Bool { horizontalSizeClass == .regular && verticalSizeClass == .regular }
-    private var isLandscapePhone: Bool { verticalSizeClass == .compact }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SettingsAppearance.motionKey) private var settingsAnimations = true
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage(SettingsAppearance.flatKey) private var settingsFlat = false
+    @Environment(\.poyoluLowPower) private var saving
+    @State private var settingsMounted = false
+    @State private var settingsRisen = false
+    @State private var settingsDismissal: UUID?
+    @State private var settingsTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var model = model
-        @Bindable var sync = sync
-        VStack(spacing: 0) {
-            if barOnTop {
-                BrowserBar(compact: false)
-                Divider()
+        ZStack {
+            Color.black.ignoresSafeArea()
+            // One screen: start page, page, tab grid, search and menus.
+            SpotBrowser()
+                .allowsHitTesting(!settingsMounted)
+                .accessibilityHidden(settingsMounted)
+            if model.isShowingLibrary {
+                LibraryView()
+                    .allowsHitTesting(!settingsMounted)
+                    .accessibilityHidden(settingsMounted)
+                    .transition(reduceMotion || saving ? .opacity : .move(edge: .trailing))
+                    .zIndex(5)
             }
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !barOnTop {
-                if barCollapsed {
-                    CollapsedBar { withAnimation(.snappy) { barCollapsed = false } }
-                } else {
-                    Divider()
-                    BrowserBar(compact: !isLandscapePhone)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+            // Keep the actual browser mounted underneath the Settings material.
+            if settingsMounted {
+                SettingsView()
+                    .environment(\.settingsRisen, settingsRisen)
+                    .background {
+                        ZStack {
+                            if settingsFlat || reduceTransparency {
+                                Color(white: 0.18)
+                            } else {
+                                Rectangle().fill(.regularMaterial)
+                                Color.black.opacity(0.43)
+                            }
+                        }
+                        .environment(\.colorScheme, .dark)
+                        .ignoresSafeArea()
+                        .opacity(settingsRisen ? 1 : 0)
+                        .animation(settingsAnimations && !reduceMotion && !saving ? PoyoluMotion.rearrange : nil,
+                                   value: settingsRisen)
+                    }
+                    // Fade the entire Settings layer together, including its
+                    // material, headings, and search results.
+                    .opacity(settingsDismissal == nil ? 1 : 0)
+                    .allowsHitTesting(settingsDismissal == nil)
+                    .accessibilityHidden(settingsDismissal != nil)
+                    .accessibilityElement(children: .contain)
+                    .transition(.identity)
+                    .zIndex(6)
+            }
+        }
+        .onChange(of: model.isShowingSettings, initial: true) { _, showing in
+            settingsTask?.cancel()
+            guard settingsAnimations && !reduceMotion && !saving else {
+                settingsMounted = showing
+                settingsRisen = showing
+                settingsDismissal = nil
+                return
+            }
+            if showing {
+                settingsDismissal = nil
+                settingsMounted = true
+                // One frame on screen hidden, then rise.
+                settingsTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(16))
+                    guard !Task.isCancelled, model.isShowingSettings else { return }
+                    settingsRisen = true
+                }
+            } else if settingsMounted {
+                // Do not run the entry cascade in reverse: its delayed
+                // labels would remain after the glass had disappeared.
+                let dismissal = UUID()
+                withAnimation(PoyoluMotion.rearrange, completionCriteria: .removed) {
+                    settingsDismissal = dismissal
+                } completion: {
+                    guard settingsDismissal == dismissal, !model.isShowingSettings else { return }
+                    settingsMounted = false
+                    settingsRisen = false
+                    settingsDismissal = nil
                 }
             }
         }
-        .background {
-            if let webTab = model.selectedWebTab {
-                ScrollWatcher(webTab: webTab) { down in
-                    guard !barOnTop, model.settings.hideToolbarOnScroll || isLandscapePhone else { return }
-                    if down != barCollapsed { withAnimation(.snappy) { barCollapsed = down } }
-                }
-            }
+        .animation(reduceMotion || saving ? PoyoluMotion.fade : Spot.motion, value: model.isShowingLibrary)
+        .sensoryFeedback(trigger: model.essentials.pins.count) { old, new in
+            new > old ? .success : .impact(weight: .light)
         }
-        .onChange(of: model.tabs.selectedID) { _, _ in barCollapsed = false }
-        .statusBarHidden(isLandscapePhone && barCollapsed)
-        .tint(model.selectedMode == .private ? Color.purple : Color.accentColor)
-        .overlay(alignment: .bottom) {
-            if let toast = model.toast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 110)
-                    .transition(.opacity)
-                    .allowsHitTesting(false)
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: model.toast)
-        .alert("Passkey Sign-in Isn't Available Here",
-               isPresented: Binding(get: { model.passkeyFallbackURL != nil },
-                                    set: { if !$0 { model.passkeyFallbackURL = nil } }),
-               presenting: model.passkeyFallbackURL) { url in
-            Button("Open in Safari") {
-                model.openInSafari(url)
-                model.passkeyFallbackURL = nil
-            }
-            Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
-        } message: { _ in
-            Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
-        }
+        .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
+        .modifier(BrowserAlerts())
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {
                 PrivateLockView()
             }
         }
+        .sheet(item: $model.browserTool) { tool in
+            BrowserToolSheet(tool: tool).environment(model)
+        }
         .sheet(item: $model.peek, onDismiss: { model.peekDidDismiss() }) { peek in
             PeekView(webTab: peek)
                 .environment(model)
         }
-        .sheet(isPresented: $model.isShowingTabSwitcher) {
-            TabSwitcherView(initialMode: model.selectedMode)
+        .sheet(isPresented: $model.isEditingSiteStyle) {
+            SiteStyleEditor()
                 .environment(model)
         }
-        .sheet(isPresented: $model.isShowingSettings) {
-            SettingsView()
-                .environment(model)
-                .environment(sync)
-                .environment(passwords)
-        }
-        .sheet(isPresented: $model.isShowingSyncedTabs) {
-            SyncedTabsView { url in model.openSyncedURL(url) }
-                .environment(sync)
-        }
-        .sheet(item: $sync.signInAttempt) { attempt in
-            SignInView(attempt: attempt)
-                .environment(sync)
-        }
-        .sheet(isPresented: $model.isShowingHistory) {
-            HistoryView()
-                .environment(model)
-        }
-        .sheet(isPresented: $model.isShowingDownloads) {
-            DownloadsView()
-                .environment(model)
-        }
-        .sheet(item: $model.readerArticle) { article in
+        .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
+                .environment(model)
         }
         .confirmationDialog(
             "Open in Another App?",
@@ -119,8 +125,8 @@ struct BrowserView: View {
             presenting: model.pendingExternalURL
         ) { url in
             Button("Open") {
-                UIApplication.shared.open(url)
                 model.pendingExternalURL = nil
+                if model.selectedMode != .private { UIApplication.shared.open(url) }
             }
             Button("Cancel", role: .cancel) { model.pendingExternalURL = nil }
         } message: { url in
@@ -130,19 +136,16 @@ struct BrowserView: View {
             "Download in Private Tab?",
             isPresented: Binding(get: { model.pendingPrivateDownload != nil },
                                  set: { if !$0, let pending = model.pendingPrivateDownload {
-                                     pending.decide(false)
-                                     model.pendingPrivateDownload = nil
+                                     model.resolvePrivateDownload(pending.id, allowed: false)
                                  } }),
             titleVisibility: .visible,
             presenting: model.pendingPrivateDownload
         ) { pending in
             Button("Download and Choose Where to Save") {
-                pending.decide(true)
-                model.pendingPrivateDownload = nil
+                model.resolvePrivateDownload(pending.id, allowed: true)
             }
             Button("Cancel", role: .cancel) {
-                pending.decide(false)
-                model.pendingPrivateDownload = nil
+                model.resolvePrivateDownload(pending.id, allowed: false)
             }
         } message: { pending in
             Text("\(pending.filename) will only be saved where you choose in Files. Poyolu won't list it in Downloads.")
@@ -154,193 +157,55 @@ struct BrowserView: View {
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if let webTab = model.selectedWebTab {
-            WebViewHost(webView: webTab.webView)
-                .ignoresSafeArea(.container, edges: barOnTop ? .bottom : [])
-        } else {
-            EssentialsView()
-        }
-    }
 }
 
-/// Reports the selected page's scroll direction.
-private struct ScrollWatcher: View {
-    @ObservedObject var webTab: WebTab
-    let onChange: (Bool) -> Void
-
-    var body: some View {
-        Color.clear
-            .onChange(of: webTab.isScrollingDown) { _, down in onChange(down) }
-    }
-}
-
-/// The slim bar shown while the toolbar is tucked away; tap to bring it back.
-private struct CollapsedBar: View {
+/// The app-wide alerts, kept apart from BrowserView's body so the compiler
+/// can type-check it in reasonable time.
+private struct BrowserAlerts: ViewModifier {
     @Environment(BrowserModel.self) private var model
-    let expand: () -> Void
 
-    var body: some View {
-        Button(action: expand) {
-            HStack(spacing: 4) {
-                if model.selectedMode == .private {
-                    Image(systemName: "eyeglasses")
+    func body(content: Content) -> some View {
+        content
+            .alert("Passkey Sign-in Isn't Available Here",
+                   isPresented: Binding(get: { model.passkeyFallbackURL != nil },
+                                        set: { if !$0 { model.passkeyFallbackURL = nil } }),
+                   presenting: model.passkeyFallbackURL) { url in
+                Button("Open in Safari") {
+                    model.openInSafari(url)
+                    model.passkeyFallbackURL = nil
                 }
-                Text(AddressResolver.displayHost(for: model.selectedTab?.url))
+                Button("Not Now", role: .cancel) { model.passkeyFallbackURL = nil }
+            } message: { _ in
+                Text("This build of Poyolu can't use passkeys, because iOS only allows that for browsers Apple has approved. If you didn't cancel the request yourself, open this page in Safari to sign in with your passkey.")
             }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(.bar)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Show toolbar")
+            // HTTPS-only: the site has no working secure version.
+            .alert("Not Secure",
+                   isPresented: Binding(get: { model.insecurePrompt != nil },
+                                        set: { if !$0 { model.insecurePrompt = nil } }),
+                   presenting: model.insecurePrompt) { prompt in
+                Button("Continue to Site", role: .destructive) { model.continueInsecure(prompt) }
+                Button("Go Back", role: .cancel) { model.insecurePrompt = nil }
+            } message: { prompt in
+                Text("\(prompt.url.host ?? "This site") doesn't offer a secure connection. Others on the network could see or change what you send or see there.")
+            }
     }
 }
 
-/// Address/search field and browser controls.
-struct BrowserBar: View {
-    @Environment(BrowserModel.self) private var model
-    let compact: Bool
-
-    var body: some View {
-        VStack(spacing: 8) {
-            if compact {
-                AddressField()
-                HStack {
-                    navigationButtons
-                    Spacer()
-                    BrowserMenu()
-                    Spacer()
-                    TabsButton()
-                }
-                .padding(.horizontal, 8)
-            } else {
-                HStack(spacing: 16) {
-                    navigationButtons
-                    AddressField()
-                    BrowserMenu()
-                    TabsButton()
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, compact ? 4 : 8)
-        .background(.bar)
-        .overlay(alignment: compact ? .top : .bottom) { ProgressLine() }
-    }
-
-    @ViewBuilder private var navigationButtons: some View {
-        PageNavigationButtons(webTab: model.selectedWebTab, compact: compact)
-    }
-}
-
-private struct PageNavigationButtons: View {
-    @Environment(BrowserModel.self) private var model
-    /// Observed so the buttons enable and disable as the page navigates.
-    var webTab: WebTab?
-    let compact: Bool
-
-    var body: some View {
-        if let webTab {
-            Buttons(webTab: webTab, compact: compact)
-        } else {
-            HStack(spacing: compact ? 0 : 16) {
-                barButton("chevron.backward", "Back") {}.disabled(true)
-                if compact { Spacer().frame(width: 28) }
-                barButton("chevron.forward", "Forward") {}.disabled(true)
-            }
-        }
-    }
-
-    private struct Buttons: View {
-        @ObservedObject var webTab: WebTab
-        let compact: Bool
-
-        var body: some View {
-            HStack(spacing: compact ? 0 : 16) {
-                barButton("chevron.backward", "Back") { webTab.goBack() }
-                    .disabled(!webTab.canGoBack)
-                if compact { Spacer().frame(width: 28) }
-                barButton("chevron.forward", "Forward") { webTab.goForward() }
-                    .disabled(!webTab.canGoForward)
-            }
-        }
-    }
-}
-
+/// A round glass button with an SF Symbol.
 @MainActor
-private func barButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
-    Button(action: action) {
+func glassIconButton(_ symbol: String, _ label: String, size: CGFloat = 48,
+                     action: @escaping () -> Void) -> some View {
+    let slack = max(0, (44 - size) / 2)
+    return Button(action: action) {
         Image(systemName: symbol)
-            .font(.system(size: 19, weight: .medium))
-            .frame(width: 44, height: 40)
+            .scaledFont(17, weight: .medium, relativeTo: .body)
+            .glassCircle(size)
+            // At least 44 points to tap, as Apple recommends, without
+            // changing the button's drawn size or the layout.
+            .padding(slack)
+            .contentShape(Rectangle())
+            .padding(-slack)
     }
-    .hoverEffect(.highlight)
+    .buttonStyle(SinkButtonStyle())
     .accessibilityLabel(label)
-}
-
-private struct ProgressLine: View {
-    @Environment(BrowserModel.self) private var model
-
-    var body: some View {
-        if let webTab = model.selectedWebTab {
-            Line(webTab: webTab)
-        }
-    }
-
-    private struct Line: View {
-        @ObservedObject var webTab: WebTab
-        var body: some View {
-            GeometryReader { proxy in
-                Rectangle()
-                    .fill(.tint)
-                    .frame(width: proxy.size.width * webTab.progress, height: 2)
-                    .opacity(webTab.isLoading ? 1 : 0)
-                    .animation(.easeOut(duration: 0.2), value: webTab.progress)
-            }
-            .frame(height: 2)
-        }
-    }
-}
-
-/// The ⋯ menu: page tools, site controls, tabs and settings.
-private struct BrowserMenu: View {
-    @Environment(BrowserModel.self) private var model
-
-    var body: some View {
-        Menu {
-            PageMenuContent()
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 19, weight: .medium))
-                .frame(width: 44, height: 40)
-        }
-        .hoverEffect(.highlight)
-        .accessibilityLabel("Menu")
-    }
-}
-
-private struct TabsButton: View {
-    @Environment(BrowserModel.self) private var model
-
-    var body: some View {
-        let count = model.tabs.tabs(in: model.selectedMode).count
-        Button {
-            model.isShowingTabSwitcher = true
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(lineWidth: 1.8)
-                    .frame(width: 24, height: 24)
-                Text(count > 99 ? "∞" : "\(count)")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-            }
-            .frame(width: 44, height: 40)
-        }
-        .hoverEffect(.highlight)
-        .accessibilityLabel("Tabs, \(count) open")
-    }
 }

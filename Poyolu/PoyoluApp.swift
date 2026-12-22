@@ -1,18 +1,25 @@
+import AVFoundation
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
+
+extension EnvironmentValues {
+    @Entry var poyoluLowPower = false
+}
 
 @main
 struct PoyoluApp: App {
     @State private var model: BrowserModel
-    @State private var sync: SyncModel
-    @State private var passwords: ZenPasswordsModel
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        let sync = SyncModel()
-        _sync = State(initialValue: sync)
-        _passwords = State(initialValue: ZenPasswordsModel(sync: sync))
+        PerformanceLog.shared.mark(.appInit)
+        CrashReporter.shared.start()
+        // Compile the drifting background's shaders while the rest starts up.
+        DriftGPU.prewarm()
+        // Page video and audio play like a media app: through the silent
+        // switch, on in the background and in Picture in Picture.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         _model = State(initialValue: BrowserModel())
     }
 
@@ -20,31 +27,38 @@ struct PoyoluApp: App {
         WindowGroup {
             BrowserView()
                 .environment(model)
-                .environment(sync)
-                .environment(passwords)
+                .environment(\.poyoluLowPower, lowPower)
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                    lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                }
                 .overlay {
                     // Keep Private pages out of the app switcher snapshot.
                     if scenePhase != .active && model.selectedMode == .private {
                         Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
                     }
                 }
-                .onOpenURL { url in model.openExternally(url) }
-                .task {
-                    sync.onReceivedTabs = { [model] entries in
-                        model.openReceivedTabs(entries.compactMap { URL(string: $0.url) })
-                    }
-                    sync.onSignOut = { [passwords] in passwords.signedOut() }
-                    await sync.receiveTabs()
+                .onAppear {
+                    // The window exists now: only now may web views be made
+                    // (one made earlier crashes on the first touch).
+                    model.windowDidAppear()
+                    // Runs after the first frame has been handed to the screen.
+                    DispatchQueue.main.async { PerformanceLog.shared.mark(.firstFrame) }
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onOpenURL { url in model.openExternally(url) }
+                .task { await LegacyAccountCleanup.run() }
+                .onChange(of: scenePhase) { old, phase in
+                    let previousPhase = old
                     switch phase {
                     case .background:
                         model.appDidEnterBackground()
-                        passwords.lock()
-                    case .inactive: model.saveNow()
+                    case .inactive:
+                        model.saveNow()
+                        if previousPhase == .active { model.appWillResignActive() }
                     case .active:
+                        lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                        model.appDidBecomeActive()
                         model.openPendingSharedURLs()
-                        Task { await sync.receiveTabs() }
+                        model.archiveStaleTabs()
                     @unknown default: break
                     }
                 }
@@ -95,7 +109,7 @@ struct BrowserCommands: Commands {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
         }
         CommandMenu("Tabs") {
-            Button("Show All Tabs") { model.isShowingTabSwitcher = true }
+            Button("Show All Tabs") { model.showTabOverview() }
                 .keyboardShortcut("\\", modifiers: [.command, .shift])
             Button("Next Tab") { model.cycleTabs(by: 1) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])

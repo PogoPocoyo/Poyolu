@@ -1,0 +1,128 @@
+import Foundation
+import XCTest
+@testable import PoyoluCore
+
+final class DownloadPlacementTests: XCTestCase {
+    func testLongUnicodeNamesAndExtensionsFitARealDestination() throws {
+        let sourceNames = [String(repeating: "📄", count: 64) + ".pdf",
+                           "report." + String(repeating: "x", count: 270)]
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for input in sourceNames {
+            let safe = DownloadNaming.sanitize(input, fallbackURL: nil)
+            XCTAssertLessThanOrEqual(safe.utf8.count, 220)
+            let duplicate = DownloadNaming.unique(safe, existing: [safe])
+            XCTAssertNotEqual(safe, duplicate)
+            XCTAssertLessThanOrEqual(duplicate.utf8.count, 255)
+            for name in [safe, duplicate] {
+                let url = folder.appendingPathComponent(name)
+                try Data([0]).write(to: url)
+                XCTAssertEqual(try Data(contentsOf: url), Data([0]))
+            }
+        }
+        XCTAssertTrue(DownloadNaming.sanitize(sourceNames[0], fallbackURL: nil).hasSuffix(".pdf"))
+    }
+
+
+    func testPreferredFolderDoesNotOverwriteAndLookupUsesFinalName() throws {
+        try withFolders { staging, local, preferred in
+            let conflict = preferred.appendingPathComponent("clip.mp4")
+            try Data("previous file".utf8).write(to: conflict)
+            let source = staging.appendingPathComponent("clip.mp4")
+            try Data("new file".utf8).write(to: source)
+            let result = try DownloadPlacement.move(source, named: "clip.mp4", localFolder: local, preferredFolder: preferred)
+            XCTAssertTrue(result.usedPreferredFolder)
+            XCTAssertEqual(result.url.lastPathComponent, "clip (2).mp4")
+            XCTAssertEqual(try Data(contentsOf: result.url), Data("new file".utf8))
+            XCTAssertEqual(try Data(contentsOf: conflict), Data("previous file".utf8))
+        }
+    }
+
+    func testMissingPreferredFolderFallsBackToLocalWithoutDroppingFile() throws {
+        try withFolders { staging, local, _ in
+            let source = staging.appendingPathComponent("file.pdf")
+            let data = Data("content".utf8)
+            try data.write(to: source)
+            let result = try DownloadPlacement.move(source, named: "file.pdf", localFolder: local,
+                                                    preferredFolder: staging.appendingPathComponent("missing"))
+            XCTAssertFalse(result.usedPreferredFolder)
+            XCTAssertEqual(result.url.path, local.appendingPathComponent("file.pdf").path)
+            XCTAssertEqual(try Data(contentsOf: result.url), data)
+        }
+    }
+
+    func testOldRecordDecodesWithoutExternalBookmarkAndRemoveOnlyChangesList() throws {
+        let record = DownloadRecord(filename: "video.mp4", sourceURL: nil, relativePath: "video.mp4",
+                                    startedAt: .now, state: .finished)
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        json["savedToFolder"] = "Old folder"
+        let restored = try JSONDecoder().decode(DownloadRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertNil(restored.externalFolderBookmark)
+        try withFolders { _, local, _ in
+            let file = local.appendingPathComponent("video.mp4")
+            try Data([1]).write(to: file)
+            var list = DownloadList(records: [restored])
+            list.remove(restored.id)
+            XCTAssertTrue(list.records.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: file), Data([1]))
+        }
+    }
+
+    private func withFolders(_ run: (URL, URL, URL) throws -> Void) throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let dirs = ["staging", "local", "preferred"].map { base.appendingPathComponent($0, isDirectory: true) }
+        for directory in dirs { try fm.createDirectory(at: directory, withIntermediateDirectories: true) }
+        try run(dirs[0], dirs[1], dirs[2])
+    }
+}
+
+extension DownloadPlacementTests {
+    func testValidatedRangeResponses() {
+        let tag = "\"version-2\""
+        func check(_ status: Int, _ range: String?, _ value: String?) -> DownloadPolicy.Response {
+            DownloadPolicy.response(status: status, offset: 100, previous: tag, current: value,
+                                    range: range, length: 50, total: 150)
+        }
+        XCTAssertEqual(check(206, "bytes 100-149/150", tag), .append(150))
+        XCTAssertEqual(check(206, "bytes 100-149/150", "\"version-3\""), .reject)
+        XCTAssertEqual(check(206, "bytes 100-149/150", "W/" + tag), .reject)
+        XCTAssertEqual(check(206, "bytes 99-149/150", tag), .reject)
+        XCTAssertEqual(check(206, "bytes 100-149/160", tag), .reject)
+        XCTAssertEqual(check(206, nil, tag), .reject)
+        XCTAssertEqual(check(200, nil, nil), .replace)
+        XCTAssertEqual(check(416, nil, nil), .restart)
+        XCTAssertEqual(check(403, nil, nil), .reject)
+    }
+
+    func testQueueRetryAndSecrecy() throws {
+        let publicURL = try XCTUnwrap(URL(string: "https://example.org/file.zip"))
+        for raw in ["https://example.org/file?signature=secret", "https://a:b@example.org/file", "blob:test", "http://example.org/file"] {
+            XCTAssertNil(DownloadPolicy.durableURL(URL(string: raw)))
+        }
+        XCTAssertEqual(DownloadPolicy.durableURL(publicURL), publicURL)
+        XCTAssertNil(DownloadPolicy.delay(attempt: 3, status: 503, networkCode: nil))
+        XCTAssertNil(DownloadPolicy.delay(attempt: 0, status: 403, networkCode: -1005))
+        XCTAssertEqual(DownloadPolicy.delay(attempt: 0, status: 429, networkCode: nil, retryAfter: "90"), 90)
+        XCTAssertEqual(DownloadPolicy.delay(attempt: 2, status: nil, networkCode: -1005), 15)
+        var record = DownloadRecord(filename: "file.zip", sourceURL: publicURL, startedAt: Date())
+        var list = DownloadList()
+        list.add(record, mode: .private)
+        XCTAssertTrue(list.records.isEmpty)
+        let legacy = try JSONDecoder().decode(DownloadRecord.self, from: JSONEncoder().encode(record))
+        XCTAssertNil(legacy.transfer)
+        record.engine = .direct
+        record.transfer = .queued
+        let active = [UUID(): "example.org", UUID(): "example.org"]
+        XCTAssertNil(DownloadPolicy.next([record], active: active, limit: 3) { _ in "example.org" })
+        XCTAssertNil(DownloadPolicy.next([record], active: active, limit: 2) { _ in "other.org" })
+        XCTAssertEqual(DownloadPolicy.next([record], active: active, limit: 3) { _ in "other.org" }, record.id)
+        record.transfer = .running
+        list.add(record, mode: .normal)
+        list.markInterrupted()
+        list.clearFinished()
+        XCTAssertEqual(list.records.first?.transfer, .paused)
+    }
+}

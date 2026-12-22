@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CADisableMinimumFrameDurationOnPhone</key>
+    <true/>
 	<!-- Lets web pages load over plain HTTP inside WKWebView, as any browser must. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
@@ -19,8 +21,14 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Allow sites you approve to use the camera for video calls or taking photos.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Allow sites you approve to use the microphone for voice calls or recording.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Allow sites you approve to use your location for directions or nearby results.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Poyolu uses Face ID to unlock your Private tabs and saved passwords.</string>
+	<string>Poyolu uses Face ID to unlock your Private tabs.</string>
 	<!-- poyolu://open?url=... opens a link in Poyolu (used by Shortcuts and other apps). -->
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -32,6 +40,12 @@
 				<string>poyolu</string>
 			</array>
 		</dict>
+	</array>
+	<!-- Videos keep playing in Picture in Picture (and audio in the
+	     background) after leaving Poyolu, as in Safari. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
 	</array>
 	<!-- Browsers offered in Open in Another Browser. -->
 	<key>LSApplicationQueriesSchemes</key>

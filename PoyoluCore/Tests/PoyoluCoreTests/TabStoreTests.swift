@@ -18,6 +18,19 @@ final class TabStoreTests: XCTestCase {
         XCTAssertEqual(store.tab(first.id)?.displayTitle, "C")
     }
 
+    func testMoveBeforeAnotherTabAndToEnd() {
+        var store = TabStore()
+        let first = store.open(url: a, mode: .normal)
+        let second = store.open(url: b, mode: .normal)
+        let third = store.open(url: c, mode: .normal)
+        store.move(third.id, before: first.id)
+        XCTAssertEqual(store.tabs.map(\.id), [third.id, first.id, second.id])
+        store.move(third.id, before: nil)
+        XCTAssertEqual(store.tabs.map(\.id), [first.id, second.id, third.id])
+        store.move(first.id, before: first.id)
+        XCTAssertEqual(store.tabs.map(\.id), [first.id, second.id, third.id])
+    }
+
     func testLinksInheritModeAndOpenNextToSource() {
         var store = TabStore()
         let normal = store.open(url: a, mode: .normal)
@@ -70,6 +83,44 @@ final class TabStoreTests: XCTestCase {
         store.closeAll(in: .private)
         XCTAssertEqual(store.tabs.map(\.id), [n.id])
         XCTAssertEqual(store.selectedID, n.id)
+    }
+
+    func testPrivateGridLastWebsiteCloseReturnsToIncognitoEvenWithNormalSelection() {
+        var store = TabStore()
+        let normal = store.open(url: a, mode: .normal)
+        let privatePage = store.open(url: b, mode: .private, select: false)
+        store.close(privatePage.id)
+        store.showPrivateStartPage()
+        XCTAssertEqual(store.selected?.mode, .private)
+        XCTAssertNil(store.selected?.url)
+        XCTAssertEqual(store.lastNormalSelectedID, normal.id)
+        XCTAssertEqual(store.tabs(in: .normal), [normal])
+    }
+
+    func testPrivateGridCloseAllCreatesOneBlankWithoutTouchingNormalTabs() {
+        var store = TabStore()
+        let normal = store.open(url: a, mode: .normal)
+        store.open(url: b, mode: .private)
+        store.open(url: c, mode: .private)
+        store.closeAll(in: .private)
+        store.showPrivateStartPage()
+        let blank = store.selected
+        store.showPrivateStartPage()
+        XCTAssertEqual(store.selected, blank)
+        XCTAssertEqual(store.tabs(in: .private).count, 1)
+        XCTAssertEqual(blank?.mode, .private)
+        XCTAssertNil(blank?.url)
+        XCTAssertEqual(store.tabs(in: .normal), [normal])
+    }
+
+    func testPrivateStartReusesAnExistingBlank() {
+        var store = TabStore()
+        let blank = store.open(mode: .private)
+        store.open(url: a, mode: .normal)
+        let page = store.open(url: b, mode: .private, select: false)
+        store.showPrivateStartPage()
+        XCTAssertEqual(store.selectedID, blank.id)
+        XCTAssertEqual(store.tabs(in: .private), [blank, page])
     }
 
     func testLastNormalSelectionIsTrackedWhilePrivateIsSelected() {

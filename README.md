@@ -1,162 +1,83 @@
 # Poyolu
 
-A personal, English-only iPhone browser inspired by how Zen organizes browsing.
-Zen and Z Browser are behaviour references only; no code or assets come from them.
+Poyolu is a personal English-language browser for iOS 18 and later, built with SwiftUI and WKWebView for iPhone with an adaptive iPad layout. Zen and Z Browser inspired elements of its behaviour. See the [third-party notices](THIRD_PARTY_NOTICES.md) for component credits and licences.
 
-> **Personal use only.** This repository is public so its builds can run on
-> GitHub Actions, but Poyolu is a personal project for its owner. It is not a
-> product: there are no releases, no support, and no permission to redistribute
-> or publish builds. It signs in to Mozilla using Firefox's public client ID,
-> which is only acceptable for one person's own use, and Mozilla may block it.
+> **Personal use only.** This repository is available for the owner's builds. The project owner grants no permission to redistribute or publish builds. Third-party components retain their own licences. This project has no public support commitment.
 
-- **App:** SwiftUI + WKWebView, iPhone first, with an adaptive iPad layout (iOS 18+).
-- **PoyoluCore** (`PoyoluCore/Sources/PoyoluCore`): Foundation-only pure logic
-  (address/search parsing, tabs, Essentials, launch settings, session restore,
-  backups, history, site settings, downloads, link rules, filter lists).
-- **PoyoluSync** (`PoyoluCore/Sources/PoyoluSync`): Mozilla account sign-in,
-  Sync storage, Zen spaces, Send Tab and the Zen Passwords edit rules, written
-  for Poyolu on top of Apple's swift-crypto. Builds and tests on Linux.
-- **Mozilla's logins component** (Zen Passwords only): fetched at build time from
-  Mozilla's `firefox-ios` repository (MPL-2.0) by `scripts/fetch-mozilla-components.sh`.
+## Tabs, Spaces and downloads
 
-The whole app is built, but **none of the iOS app code has been compiled yet**:
-there's no Mac in the loop until the IPA workflow runs. The Linux tests below
-are the only things that have actually run.
+- Tap a tab to expand its preview. Hold a card, tap other cards and tap a destination Space with a second finger. Release over the destination grid to move the stack. Undo returns it to its original Space. The pinned row also has an explicit Move to Space command.
+- Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
+- Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.
+- Use Download Public File on a direct HTTPS link for a queued, cookie-free download. Direct files use protected staging and validated byte ranges when available. The Downloads panel lets you pause eligible transfers, prioritise a file, retry, restart, or choose one to six concurrent transfers. Up to two queued transfers per host can run at once.
+- Website attachments continue through WebKit, which may have already started them. WebKit resume tokens live in memory. Some links require returning to the website after interruption. Private downloads require confirmation and export through Files without a history or recovery record.
+
+## Interface and performance
+
+Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [design decisions](Docs/DesignDecisions.md) explain what changed and why. Follow the [motion guide](Docs/Motion.md) for suggestions, menus and transitions, and the [web rendering guide](Docs/WebRendering.md) for Dark Page and WebKit. Run the relevant [validation checks](Docs/UIValidation.md) before shipping a change.
+
+- Type in the address bar for live results. Type `>` to search commands and Settings. The panel adapts to the keyboard and toolbar position.
+- Tap the shield to review site protection, estimated activity, exceptions and permissions. Advanced is the default on a new installation. Existing choices are retained.
+- Settings supports frosted and flat gray backgrounds, optional motion and larger text. The system accessibility and energy preferences also control motion and transparency.
+- Dark Page respects per-site overrides and preserves native dark websites. Choose a shade under Settings → Websites.
 
 ## Features
 
-### Phase 1: foundation
-- Essentials page with a bottom address/search bar and a pin grid: pin, rename, reorder, remove.
-- Tab card switcher with Normal and Private sections; back, forward, reload. Live tabs keep their web views, so switching doesn't reload.
-- Relaunch restores normal tabs' URLs and the selected tab. Private tabs are never written anywhere.
-- Quick Peek on link long-press with Open in Tab; the peek inherits the source tab's mode.
-- Settings → On Launch: Resume Last Normal Tab (default) or Open Essentials.
-- Backups: versioned JSON export/import through Files with a preview and confirmation. Invalid files change nothing. Backups never contain credentials, cookies, history, passwords or Private data.
+### Browsing and organisation
 
-### Phase 2: tools, privacy, blocking
-- ⋯ menu: Find in Page (`UIFindInteraction`), Reader (in-app extraction), translation from Reader (Apple's Translation framework, iOS 18), per-site website dark mode (injected CSS, so results vary by site), Request Desktop Site, per-site zoom (`pageZoom`), Copy Link, Share, Open in Another Browser.
-- Downloads panel (`WKDownload`), export to Files, optional default folder. In a Private tab a download is saved only where you choose, and never listed in Downloads.
-- History for normal tabs only, with search and Forget This Site (includes subdomains and deletes the site's website data).
-- Landscape/fullscreen on iPhone (bar tucks away while scrolling); iPad top bar, keyboard shortcuts and pointer support.
-- Content blocking: EasyList, EasyPrivacy, cookie-banner and uBO lists compiled to WebKit content rules, plus cosmetic filters and a set of Poyolu's own scriptlets; list updates, per-site off switch and approximate per-page counts. Unsolicited popups and redirects are blocked; links to other apps ask first (setting for links you tapped). This is not uBlock Origin parity: WebKit rules can't do everything uBO does.
-- Private: normal tabs share one persistent store; each Private tab has its own in-memory store. Optional Face ID/passcode lock. Per-site Stay Signed In, and Forget Private Sign-ins.
+- Open Essentials, pin and reorder sites, and organise tabs into Spaces and collapsible Tab Islands. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
+- Choose the startup view, change the navigation bar and search engine, and use Quick Peek on links. Open the Library for bookmarks, history and downloads.
+- Use Find in Page, Reader, translation, Dark Page, desktop layouts, page zoom and Hide Distracting Items. Copy a link, share it or open it in another browser.
+- Export and import versioned JSON backups through Files. Review the preview before confirming. Credentials, cookies, browsing history and Private data are excluded.
 
-### Phase 3: Zen sync and Send Tab
-- Settings → Mozilla Account: sign in on Mozilla's own page (WebChannel, OAuth with PKCE, Sync key delivered encrypted to the app).
-- Synced Tabs (⋯ menu): your computer appears as a device. Open it to see Zen spaces; open a space to see that computer's tabs in it. Tapping a tab opens a local tab.
-- Zen Essentials appear in their own section and never mix with Poyolu's Essentials.
-- Sync status and last-updated time.
-- Read-only: Poyolu never writes to the tabs, clients or spaces collections, so it can't close, move or overwrite desktop tabs.
-- Space membership comes only from Zen's own Spaces records. Zen syncs pinned/Essential tabs per space (and open tabs only if `zen.spaces-sync.normal-tabs` is on). Firefox's open-tabs data has no space information, so an open tab is placed in a space only when its URL matches exactly one space's synced tabs. Everything else is listed under the device, not guessed.
-- Send Tab both ways: ⋯ → Send to Device, the share sheet's Poyolu extension (Send to <device>), and tabs sent to Poyolu open when you return to the app. Private tabs are never sent or synced.
+### Privacy and site controls
 
-Poyolu signs in with Firefox desktop's public OAuth client ID (one constant,
-`FxAConfig.defaultClientID` in `PoyoluSync/FxAClient.swift`), because Mozilla
-only issues sync-capable IDs to approved apps. Mozilla sees these sign-ins as
-Firefox and **could block them at any time**. Personal use only.
-
-### Phase 4: passwords and passkeys
-- **Apple Passwords:** native iOS AutoFill in web forms. Poyolu never reads or copies credentials from Apple Passwords.
-- **Passkeys:** iOS allows passkeys in a WKWebView browser only with Apple's `com.apple.developer.web-browser.public-key-credential` entitlement, which Apple grants to approved browsers. A sideloaded build can't have it. Poyolu reads its provisioning profile and shows whether passkeys are available (Settings → Passwords & Passkeys). When they aren't and a site's passkey request fails, Poyolu offers **Open in Safari**. There's no substitute passkey provider.
-- **Zen Passwords** (opt-in, Settings → Passwords & Passkeys): the logins Zen syncs, through Mozilla's own logins and sync-manager component (the one Firefox for iOS uses).
-  - Face ID/passcode before any password is shown; locks again when Poyolu goes to the background.
-  - Copy only when you tap Copy, to this device's clipboard only, expiring after one minute. Nothing is logged or backed up; pending edits are kept in the Keychain.
-  - **Read-only until a two-way check passes:** Poyolu adds a test login for `poyolu-sync-check.invalid`, you change its password in Zen to a code Poyolu shows, Poyolu sees it and changes it to a second code, and you confirm Zen shows that. Only then do Edit/Add/Delete appear, and the test login is deleted.
-  - Edits wait as "pending" until synced. Before applying one, Poyolu pulls the latest logins; if the login changed on another device since you started editing, nothing is overwritten and you choose which version to keep.
-  - Edit screens say plainly that changing a saved password doesn't change the password on the website.
-
-Deferred: the browser-only WireGuard VPN (not implemented).
+- Poyolu Shields combines WebKit content rules, cosmetic filters, site scripts, clean links, popup controls, cookie banner controls and site permissions. Filter coverage depends on WebKit and the chosen lists. Match counts are estimates.
+- Private tabs use isolated stores by default. Under Settings → Privacy & Protection → Incognito, enable “Share website data between Private tabs” for a temporary shared session. Closing the last Private page clears it. Saved sign-in exceptions pause while sharing is enabled. Optional controls include a Face ID or passcode lock and Stay Signed In for selected sites. Private downloads only go to the destination you choose. Forget This Site removes matching history and website data.
+- Apple Passwords supplies native AutoFill in web forms. Poyolu does not read Apple's credential store. Passkey support depends on the signed app's entitlements. Check Settings → Passwords. Poyolu can offer Safari when a passkey sign-in fails.
 
 ## Repository layout
 
-```
-PoyoluCore/                 Swift package: PoyoluCore + PoyoluSync, with XCTest tests
-Poyolu/                     SwiftUI app (synchronized folder: new files need no project edits)
-  Sync/                     Mozilla account, Synced Tabs, sign-in
-  Passwords/                Passkey detection, Zen Passwords (Mozilla's logins component)
-ShareExtension/             Share-sheet extension: open in Poyolu or send to a device
-Support/                    Info.plists and entitlements
-scripts/                    fetch-mozilla-components.sh
-Vendor/                     (git-ignored) Mozilla's Swift package, fetched by the script
-Poyolu.xcodeproj            Xcode 16+ project
-.github/workflows/          Manually triggered workflows only
-```
+| Folder | Responsibility |
+| --- | --- |
+| [Poyolu](Poyolu/) | iOS app, synchronized with the Xcode project |
+| [Poyolu/Design](Poyolu/Design/) | Shared material, spacing, typography, motion and page surfaces |
+| [Poyolu/Spotlight](Poyolu/Spotlight/) | Browser, suggestions, Settings, Library and tabs |
+| [PoyoluCore](PoyoluCore/) | Foundation-only Swift package with logic and tests |
+| [ShareExtension](ShareExtension/) | Share links to Poyolu from another app |
+| [Support](Support/) | Property lists, entitlements and script tests |
+| [Scripts](Scripts/) and [Benchmarks](Benchmarks/) | Regression checks, simulator fixtures and release-mode measurements |
+| [.github/workflows](.github/workflows/) | Build, simulator checks and browser fixtures |
 
-## Run the core tests (Arch Linux)
+## Tests and iPhone builds
 
-With a Swift toolchain (for example `swift-bin` from the AUR):
+Run these commands from the repository root with Python 3 and a Swift toolchain. The design rules also run on their own without Swift by omitting `--benchmark`.
 
 ```sh
+python3 Scripts/check-design.py --benchmark
 swift test --package-path PoyoluCore
 ```
 
-Or with Docker/Podman. PoyoluSync depends on swift-crypto, so the container
-needs network access the first time to fetch it:
+On Arch Linux a local Swift installation or a Swift container can run the core tests.
 
-```sh
+~~~sh
 docker run --rm -v "$PWD/PoyoluCore:/core" -w /core swift:6.0-noble swift test
-```
+~~~
 
-79 tests (1 skipped unless `POYOLU_FILTER_FIXTURES` points at downloaded
-filter lists). They cover parsing, tabs, persistence, launch settings,
-backups and Private exclusion, history and Forget This Site, filter parsing
-and rule compilation, Hawk/JWE/Web Push/Sync record crypto against published
-test vectors, the sign-in flow, Send Tab round trips, Sync storage against a
-fake server, Zen spaces grouping, conditional writes, and the Zen Passwords
-conflict and two-way-check rules.
+For the current app, select `build/poyolu-efficiency`. Changes to the app on this branch run the [release workflow](.github/workflows/validate-efficiency.yml) on macOS. It builds the Poyolu scheme for a physical iPhone with signing disabled and packages the app and share extension together. The Actions run retains the unsigned IPA for 14 days. The build number and commit are recorded in the app's property list.
 
-You can also run them on GitHub: **Actions → Core tests (Linux) → Run workflow**.
+The separate [Build unsigned IPA workflow](.github/workflows/build-ipa.yml) supports manual runs with the branch, runner and Xcode version selected at launch. Leave public pre-release publishing disabled when only a build artifact is needed. Check the test jobs and the [simulator and browser results](Docs/UIValidation.md) alongside the build. Each check has its own trigger.
 
-## Build the iOS app (unsigned IPA)
+## Sign and install
 
-1. The workflow must be on the default branch for GitHub to offer "Run workflow".
-2. **Actions → Build unsigned IPA → Run workflow.** It uses GitHub's `xcode-27`
-   macOS runner (Apple Silicon), runs the core tests, fetches Mozilla's
-   components, builds the `Poyolu` scheme for `generic/platform=iOS` with signing
-   disabled, zips `Payload/Poyolu.app` (with the share extension inside) and
-   uploads `Poyolu-unsigned-<run>.ipa` as an artifact. It's stored unzipped, so
-   the run page's download gives you the `.ipa` itself. Because the repository is
-   public, anyone signed in to GitHub can download it.
-3. It never signs, publishes a release or pushes anything. macOS minutes count
-   against your GitHub plan; if Actions is blocked by billing, it won't start.
+Import the unsigned IPA into Feather or another iOS signing tool. Sign the main app and its share extension with compatible profiles. Use the same identity and bundle identifiers when upgrading to keep local data available. The original identifiers are `com.pogopocoyo.Poyolu` and `com.pogopocoyo.Poyolu.Share`. The extension uses `group.com.pogopocoyo.Poyolu` to share links. Keep certificates, profiles and credentials out of the repository.
 
-The first run is the first time the app code meets a compiler, so expect to
-fix some compile errors. `Poyolu/Passwords/LoginsEngine.swift` is written
-against the Mozilla package at the pinned `firefox-ios` commit; if Mozilla's
-prebuilt XCFramework download for that commit has expired, bump
-`FIREFOX_IOS_COMMIT` in the script and rebuild.
+From Linux, a compatible sideloading tool can sign and install the IPA. With an existing development certificate and profiles, configure a signer such as zsign for both targets. For a development signature, enable Developer Mode on the iPhone when prompted. Test the share sheet and passkey fallback after installation.
 
-With a Mac you could run `./scripts/fetch-mozilla-components.sh`, open
-`Poyolu.xcodeproj`, set your team and run on a device.
+### Upgrading from a build with Mozilla sign-in
 
-## Sign and install from Linux
-
-An unsigned IPA needs signing for your device:
-
-- **Free Apple ID:** Sideloader, AltServer-Linux, or SideStore on the phone.
-  Signatures last 7 days.
-- **Paid developer account:** create App IDs for `com.pogopocoyo.Poyolu` and
-  `com.pogopocoyo.Poyolu.Share`, enable the App Group
-  `group.com.pogopocoyo.Poyolu` and Keychain Sharing, make development profiles,
-  and sign both the app and the `.appex` with a tool such as `zsign`.
-
-The share extension and the app talk through the App Group (shared links) and
-a shared Keychain group (`<TEAMID>.com.pogopocoyo.Poyolu.shared`, so the
-extension can send tabs). Sideloading tools that rename bundle IDs or groups
-break that link: the extension then says it can't reach Poyolu, and Send to
-Device from the share sheet is hidden. Everything else still works.
-
-Turn on **Settings → Privacy & Security → Developer Mode** on the iPhone.
-Never commit certificates, profiles or Apple ID credentials.
-
-## What needs testing on a device
-
-Nothing below has been verified yet.
-
-- The workflow builds (fix compile errors first).
-- Phase 1 and 2 behaviours listed above, especially Quick Peek, no reload on tab switch, Private isolation, downloads in Private tabs, blocking on real sites.
-- **Mozilla sign-in** completes (Mozilla may reject the Firefox client ID from Poyolu).
-- **Zen test profile:** with a throwaway Zen profile signed into the same account, check the PC appears as a device, its spaces and Essentials show, tabs land in the right space or under the device, tapping opens a local tab, and nothing changes on the PC.
-- **Send Tab** from Poyolu to Zen and from Zen to Poyolu, plus from the share sheet.
-- **Zen Passwords:** turn it on, run the two-way check with the test login, then edit a dummy login (not a real one) both ways before trusting it. Try a conflict: edit the same dummy login in Zen while a Poyolu edit is pending.
-- **Passkeys:** the settings screen should say "Not available in this build" when sideloaded, and a passkey sign-in should offer Open in Safari.
+Poyolu no longer signs in to or syncs with Mozilla. The upgrade removes its
+local account tokens, sync cache and Zen Passwords cache, including queued Zen
+password edits. It makes no account requests and does not change anything in
+Zen. Local tabs, Spaces, bookmarks, Essentials, website data, and shared links
+remain on this device.

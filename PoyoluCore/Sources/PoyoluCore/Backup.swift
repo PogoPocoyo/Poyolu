@@ -78,13 +78,13 @@ public struct BackupPreview: Equatable, Sendable {
 
 public enum BackupCodec {
     /// Builds a backup of local Essentials and open normal tabs.
-    /// Private tabs and Essentials-page tabs (no URL) are left out.
-    public static func makeDocument(essentials: Essentials, tabs store: TabStore, now: Date = Date()) -> BackupDocument {
+    /// Only the active profile. Private tabs and Essentials-page tabs (no URL) are left out.
+    public static func makeDocument(essentials: Essentials, tabs store: TabStore, now: Date = Date(), profileID: UUID? = nil) -> BackupDocument {
         let pins = essentials.pins.map { BackupDocument.Item(title: $0.title, url: $0.url) }
         var items: [BackupDocument.Item] = []
         var selectedIndex: Int?
         let selectedNormal = store.selected?.mode == .normal ? store.selectedID : store.lastNormalSelectedID
-        for tab in store.tabs(in: .normal) {
+        for tab in store.tabs(in: .normal) where tab.profileID == profileID {
             guard let url = tab.url, AddressResolver.isStorableWebURL(url) else { continue }
             if tab.id == selectedNormal { selectedIndex = items.count }
             items.append(.init(title: tab.title, url: url))
@@ -144,24 +144,28 @@ public enum BackupCodec {
         }
     }
 
-    public static func preview(_ document: BackupDocument, current essentials: Essentials, tabs store: TabStore) -> BackupPreview {
+    public static func preview(_ document: BackupDocument, current essentials: Essentials, tabs store: TabStore, profileID: UUID? = nil) -> BackupPreview {
         BackupPreview(createdAt: document.createdAt,
                       essentials: document.essentials,
                       tabs: document.tabs,
                       currentEssentialsCount: essentials.pins.count,
-                      currentNormalTabCount: store.tabs(in: .normal).count)
+                      currentNormalTabCount: store.tabs(in: .normal).filter { $0.profileID == profileID }.count)
     }
 
     /// Applies a validated backup: replaces Essentials and normal tabs.
-    /// Private tabs are left alone.
-    public static func apply(_ document: BackupDocument, to essentials: inout Essentials, tabs store: inout TabStore) {
+    /// Private tabs and inactive profiles are left alone.
+    public static func apply(_ document: BackupDocument, to essentials: inout Essentials, tabs store: inout TabStore, profileID: UUID? = nil) {
         var restoredPins = Essentials()
         for item in document.essentials {
             _ = try? restoredPins.add(url: item.url, title: item.title)
         }
-        let records = document.tabs.map { TabRecord(url: $0.url, title: $0.title, mode: .normal) }
+        let records = document.tabs.map { TabRecord(url: $0.url, title: $0.title, mode: .normal, profileID: profileID) }
         let selected = document.selectedTabIndex.map { records[$0].id }
         essentials = restoredPins
-        store.replaceNormalTabs(with: records, selecting: selected)
+        let others = store.tabs(in: .normal).filter { $0.profileID != profileID }
+        store.replaceNormalTabs(with: records + others, selecting: selected)
+        if records.isEmpty && !others.isEmpty {
+            store.open(mode: .normal, select: store.selected?.isPrivate != true, profileID: profileID)
+        }
     }
 }

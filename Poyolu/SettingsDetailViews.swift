@@ -1,32 +1,23 @@
 import PoyoluCore
 import SwiftUI
 
-/// Content blocking: master switch, filter lists, updates and sites where
-/// blocking is off.
+/// Filter sources and updates. Protection choices live in Poyolu Shields.
 struct BlockingSettingsView: View {
     @Environment(BrowserModel.self) private var model
+
+    @State private var subscriptionURL = ""
+    @State private var invalidSubscription = false
 
     var body: some View {
         let blocker = model.blocker
         Form {
-            Section {
-                Toggle("Block Ads, Trackers and Cookie Banners", isOn: Binding(
-                    get: { model.settings.contentBlocking },
-                    set: { value in model.updateSettings { $0.contentBlocking = value } }))
-            } footer: {
-                Text("Uses WebKit content blockers for network and element-hiding rules, plus scripts for the scriptlet rules Poyolu supports. Some filter syntax can't run on iOS and is skipped; counts are estimates.")
-            }
-
             if model.settings.contentBlocking {
                 Section {
-                    ForEach(FilterListCatalog.all) { list in
+                    ForEach(blocker.catalog) { list in
                         Toggle(isOn: Binding(
                             get: { model.settings.enabledFilterLists.contains(list.id) },
                             set: { on in
-                                model.updateSettings { settings in
-                                    settings.enabledFilterLists.removeAll { $0 == list.id }
-                                    if on { settings.enabledFilterLists.append(list.id) }
-                                }
+                                model.updateSettings { $0.setFilter(list.id, enabled: on) }
                             })) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(list.name)
@@ -37,10 +28,16 @@ struct BlockingSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("Filter Lists")
+                    Text("Filter lists")
+                } footer: {
+                    Text("Changing a source switches to Custom. Selecting one cookie list replaces the other. Some publishers use syntax WebKit cannot apply.")
                 }
 
+                subscriptionSection
                 Section {
+                    Toggle("Automatic updates", isOn: Binding(
+                        get: { model.settings.automaticFilterUpdates },
+                        set: { value in model.updateSettings { $0.automaticFilterUpdates = value } }))
                     Button {
                         Task { await model.recompileBlocking(download: true) }
                     } label: {
@@ -50,8 +47,8 @@ struct BlockingSettingsView: View {
                             if blocker.isUpdating || blocker.isCompiling { ProgressView() }
                         }
                     }
-                    .disabled(blocker.isUpdating)
-                    if let date = blocker.lastUpdated {
+                    .disabled(blocker.isUpdating || blocker.isCompiling)
+                    if let date = blocker.lastUpdated(enabled: model.settings.enabledFilterLists) {
                         LabeledContent("Last Updated", value: date.formatted(.relative(presentation: .named)))
                     }
                     LabeledContent("Rules in Use", value: blocker.compiledRuleCount.formatted())
@@ -59,31 +56,61 @@ struct BlockingSettingsView: View {
                         Text(error).font(.footnote).foregroundStyle(.secondary)
                     }
                 } footer: {
-                    Text("Lists update automatically every few days when Poyolu opens.")
+                    Text("Automatic checks run at launch when lists are due. Low Power Mode defers routine refreshes. Reload open pages to apply script changes.")
                 }
 
-                let disabled = model.sitePreferences.blockingDisabledSites
-                if !disabled.isEmpty {
-                    Section("Blocking Off For") {
-                        ForEach(disabled, id: \.self) { site in
-                            Text(site)
-                        }
-                        .onDelete { offsets in
-                            for index in offsets { model.enableBlocking(on: disabled[index]) }
-                        }
-                    }
-                }
+            } else {
+                Text("Turn on Poyolu Shields in Privacy & Protection to manage filters.")
             }
         }
-        .navigationTitle("Content Blocking")
+        .navigationTitle("Filter lists")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var subscriptionSection: some View {
+        Section {
+            TextField("https://example.org/filters.txt", text: $subscriptionURL)
+                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Add subscription") {
+                guard let id = model.blocker.addSubscription(subscriptionURL) else {
+                    invalidSubscription = true
+                    return
+                }
+                model.updateSettings {
+                    $0.selectProtection(.custom)
+                    $0.enabledFilterLists.append(id)
+                }
+                subscriptionURL = ""
+                invalidSubscription = false
+            }
+            .disabled(subscriptionURL.isEmpty || model.blocker.isUpdating)
+            if invalidSubscription {
+                Text("Use a unique HTTPS address without credentials or a fragment. Maximum 12 subscriptions.")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            ForEach(model.blocker.subscriptions) { entry in
+                HStack {
+                    Text(entry.url.host ?? "List").lineLimit(1)
+                    Text(entry.url.lastPathComponent).lineLimit(1).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        model.updateSettings { $0.enabledFilterLists.removeAll { $0 == entry.id } }
+                        model.blocker.removeSubscription(entry.id)
+                    }.buttonStyle(.borderless)
+                }
+            }
+        } header: {
+            Text("Custom subscriptions")
+        } footer: {
+            Text("Only add lists you trust. Publishers receive update requests. Supported ad filter rules can change site behaviour. Subscription addresses stay on this device.")
+        }
     }
 
     private func detail(for id: String, summary: String) -> String {
         guard let status = model.blocker.statuses[id] else { return "\(summary) · not downloaded yet" }
         if let error = status.lastError { return error }
         let rules = status.networkRules + status.cosmeticRules + status.scriptlets
-        return "\(summary) · \(rules.formatted()) rules, \(status.unsupported.formatted()) skipped"
+        return "\(summary) · \(rules.formatted()) rules, \(status.unsupported.formatted()) skipped" + (status.patched == true ? " · incremental" : "")
     }
 }
 

@@ -1,0 +1,36 @@
+name: Dark Page regression checks
+on:
+  push:
+    branches: [build/poyolu-efficiency]
+    paths:
+      - 'Poyolu/PageScripts.swift'
+      - 'Poyolu/WebTab.swift'
+      - 'Poyolu/Design/PoyoluPageAppearance.swift'
+      - 'Scripts/test-appearance.py'
+      - '.github/workflows/dark-page.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  appearance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate page appearance on offline fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          source "$RUNNER_TEMP/browser/bin/activate"
+          pip install -q playwright==1.55.0 pillow==11.3.0
+          if [[ "${{ matrix.engine }}" == webkit ]]; then
+            python3 -m playwright install --with-deps webkit
+            ENGINE=webkit python3 Scripts/test-appearance.py
+          else
+            CHROME_BIN="$(command -v google-chrome)" python3 Scripts/test-appearance.py
+          fi
