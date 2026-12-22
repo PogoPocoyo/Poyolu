@@ -12,6 +12,14 @@ public struct DownloadRecord: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var filename: String
     public var sourceURL: URL?
+    // Optional additions keep pre-queue records readable.
+    public var transfer: TransferPhase?
+    public var engine: TransferEngine?
+    public var attempts: Int?
+    public var retryAt: Date?
+    public var reason: String?
+    public var priority: Int?
+    public var bitrate: Int?
     /// Exact filename in the local or bookmarked external folder, once finished.
     public var relativePath: String?
     public var bytes: Int64
@@ -61,10 +69,17 @@ public struct DownloadList: Codable, Equatable, Sendable {
         records.removeAll { $0.state != .inProgress }
     }
 
-    /// Downloads interrupted by the app quitting can't resume.
+    /// Legacy records lack recovery metadata. Never guess a request for them.
     public mutating func markInterrupted() {
         for index in records.indices where records[index].state == .inProgress {
-            records[index].state = .failed
+            if records[index].engine != nil, records[index].sourceURL != nil {
+                if records[index].transfer != .queued && records[index].transfer != .waiting {
+                    records[index].transfer = .paused
+                }
+            } else {
+                records[index].state = .failed
+                records[index].transfer = nil
+            }
         }
     }
 }
@@ -138,5 +153,80 @@ public enum DownloadPlacement {
             return Result(url: url, usedPreferredFolder: true)
         }
         return Result(url: try place(in: localFolder), usedPreferredFolder: false)
+    }
+}
+
+public enum TransferPhase: String, Codable, Sendable {
+    case queued, running, paused, waiting, pausing
+}
+public enum TransferEngine: String, Codable, Sendable {
+    case direct, web, stream
+}
+
+public enum DownloadPolicy {
+    /// Never replay a signed query, credential-bearing URL or a non-HTTPS request.
+    public static func durableURL(_ url: URL?) -> URL? {
+        guard let url, url.scheme?.lowercased() == "https", url.host != nil,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              !url.pathComponents.contains(where: { $0.count > 96 }) else { return nil }
+        return url
+    }
+
+    public static func delay(attempt: Int, status: Int?, networkCode: Int?,
+                             retryAfter: String? = nil, now: Date = Date()) -> TimeInterval? {
+        let times: [Double] = [2, 5, 15]
+        guard times.indices.contains(attempt) else { return nil }
+        if let status {
+            guard [408, 429, 500, 502, 503, 504].contains(status) else { return nil }
+        } else {
+            guard let code = networkCode, [-1001, -1003, -1004, -1005, -1006, -1009].contains(code) else { return nil }
+        }
+        var wait = times[attempt]
+        if let value = retryAfter {
+            if let seconds = Double(value), seconds.isFinite, seconds >= 0 {
+                wait = max(wait, seconds)
+            } else {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE',' dd MMM yyyy HH':'mm':'ss z"
+                guard let date = formatter.date(from: value) else { return nil }
+                wait = max(wait, date.timeIntervalSince(now))
+            }
+        }
+        return wait <= 86400 ? wait : nil
+    }
+
+    public static func strong(_ tag: String?) -> String? {
+        guard let tag, tag.count >= 2, tag.first == "\"", tag.last == "\"",
+              !tag.dropFirst().dropLast().contains("\"") else { return nil }
+        return tag
+    }
+
+    public enum Response: Equatable, Sendable {
+        case replace, append(Int64), restart, reject
+    }
+
+    public static func response(status: Int, offset: Int64, previous: String?, current: String?,
+                                range: String?, length: Int64, total: Int64) -> Response {
+        if status == 200 { return .replace }
+        if status == 416 && offset > 0 { return .restart }
+        guard status == 206, offset > 0, let tag = strong(previous), tag == strong(current),
+              let value = range, value.lowercased().hasPrefix("bytes ") else { return .reject }
+        let fields = value.dropFirst(6).split(whereSeparator: { $0 == "-" || $0 == "/" })
+        guard fields.count == 3, Int64(fields[0]) == offset, let end = Int64(fields[1]),
+              let size = Int64(fields[2]), size > offset, end == size - 1,
+              String(value.dropFirst(6)) == "\(offset)-\(end)/\(size)",
+              total <= 0 || size == total, length < 0 || length == size - offset else { return .reject }
+        return .append(size)
+    }
+
+    public static func next(_ records: [DownloadRecord], active: [UUID: String], limit: Int,
+                            host: (DownloadRecord) -> String) -> UUID? {
+        guard active.count < min(6, max(1, limit)) else { return nil }
+        return records.reversed().filter { item in
+            item.state == .inProgress && item.transfer == .queued && active[item.id] == nil &&
+                active.values.filter { $0 == host(item) }.count < 2
+        }.min { ($0.priority ?? 0) < ($1.priority ?? 0) }?.id
     }
 }

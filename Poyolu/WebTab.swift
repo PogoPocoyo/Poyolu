@@ -1191,6 +1191,12 @@ extension WebTab: WKUIDelegate {
                 self.host?.webTab(self, linkAction: .background, url: link)
             }
             var actions = [open, newTab, background]
+            if self.mode == .normal, DownloadPolicy.durableURL(link) != nil {
+                actions.append(UIAction(title: "Download Public File", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
+                    guard let self else { return }
+                    self.host?.webTab(self, linkAction: .publicFile, url: link)
+                })
+            }
             if self.host?.existingTab(for: link, from: self) != nil {
                 actions.insert(UIAction(title: "Switch to Existing Tab", image: UIImage(systemName: "square.on.square")) { [weak self] _ in
                     guard let self else { return }
@@ -1342,7 +1348,7 @@ func onMain(_ work: @escaping @MainActor () -> Void) {
 
 /// What the link menu's actions ask for.
 enum LinkAction {
-    case open, openInNewTab, background, existing, copy
+    case open, openInNewTab, background, existing, publicFile, copy
 }
 
 /// Quick Peek inside the system link menu: the linked page, live.

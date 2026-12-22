@@ -487,6 +487,7 @@ struct SpotBrowser: View {
         instant.disablesAnimations = true
         withTransaction(instant) {
             if !rect.isEmpty { cardFrames[id] = rect }
+            landingProgress = 1
             opening = CardCover(id: id, token: token, image: image)
             pageLanded = false
             transition = .fade
@@ -891,7 +892,7 @@ struct SpotBrowser: View {
         let k = max(card.width / max(W, 1), 0.01)
         let pinch = mode == .page && !simpleMotion ? (model.selectedWebTab?.pinchScale ?? 1) : 1
         let inTabs = mode == .tabs
-        let scale = inTabs ? k : pinch
+        let scale = inTabs ? 1 + (k - 1) * landingProgress : pinch
         let offset = inTabs
             ? CGSize(width: card.minX, height: card.minY)
             : CGSize(width: (1 - pinch) * W / 2 + (mode == .page ? swipeDX : 0), height: (1 - pinch) * H / 2)

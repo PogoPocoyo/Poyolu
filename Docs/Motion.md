@@ -13,11 +13,11 @@ Use the definitions in [PoyoluMotion](../Poyolu/Design/DesignSystem.swift) for n
 | Remove a result | `remove` | 140 | Fade |
 | Move a result | `rearrange` | 220 | No spring |
 | Resize results | `resize` | 280 | Direct layout |
-| Open a floating panel | `present` | 320 | Fade |
-| Close a floating panel | `dismiss` | 240 | Fade |
+| Open a floating panel | `present` | 250 | Fade |
+| Close a floating panel | `dismiss` | 190 | Fade |
 | Replace content in place | `fade` | 140 | Keep the transition short |
-| Settings page | `page` | 440 | No cascade |
-| Address bar position | `pill` | 440 response | Use the simplified path |
+| Settings page | `page` | 330 | No cascade |
+| Address bar position | `pill` | 320 response | Use the simplified path |
 
 ## Results and input
 
@@ -36,3 +36,9 @@ The shield can indicate an active filter update. It stays still while idle. Free
 ## Review
 
 Test both address bar positions. Type slowly, paste a URL, delete quickly, type `>set`, enter `2+2` and tap a row while results change. Verify the action still matches its label and no dismissed menu is reachable with VoiceOver. Repeat with large text, Reduce Motion and Low Power Mode. See [UI validation](UIValidation.md) for the recording checks.
+
+## Card and Space interactions
+
+Use the measured card frame and the selected tab's live image before any saved page preview. The page host retains ownership of the document. A single temporary cover follows the page until an after-screen-updates snapshot completes. Ignore callbacks from older flights. Reduce Motion and Low Power Mode bypass the zoom. Stack previews are capped at two behind the held card. No app-generated feedback on tab or Space changes.
+
+Use a real iPhone to test two-finger drops, repeated reversals, content-process loss, Low Power Mode and the adaptive refresh rate. Compare sustained CPU, GPU, memory, energy and hitch traces against Glass 50862994419. Simulator recordings do not establish those numbers.

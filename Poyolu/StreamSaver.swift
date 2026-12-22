@@ -29,15 +29,26 @@ final class StreamSaver: NSObject, AVAssetDownloadDelegate {
         return AVAssetDownloadURLSession(configuration: configuration, assetDownloadDelegate: self, delegateQueue: .main)
     }()
 
-    func start(url: URL, bitrate: Int, title: String, id: UUID) {
-        let asset = AVURLAsset(url: url)
+    private var live = [UUID: AVAssetDownloadTask]()
+    func canSuspend(_ id: UUID) -> Bool { lock.withLock { live[id] != nil } }
+    func suspend(_ id: UUID, _ pause: Bool) {
+        guard let task = lock.withLock({ live[id] }) else { return }
+        if pause { task.suspend() } else { task.resume() }
+    }
+
+    func start(url: URL, bitrate: Int, title: String, id: UUID, privateMode: Bool = false) {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: [HTTPCookie]()])
         let taskOptions: [String: Any]? = bitrate > 0 ? [AVAssetDownloadTaskMinimumRequiredMediaBitrateKey: bitrate] : nil
         guard let task = session.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil,
                                                        options: taskOptions) else {
             finish(id, nil)
             return
         }
-        lock.withLock { jobs[task.taskIdentifier] = Job(id: id, title: title) }
+        task.taskDescription = privateMode ? "private" : id.uuidString
+        lock.withLock {
+            jobs[task.taskIdentifier] = Job(id: id, title: title)
+            live[id] = task
+        }
         task.resume()
     }
 
@@ -66,6 +77,7 @@ final class StreamSaver: NSObject, AVAssetDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let job = lock.withLock({ jobs.removeValue(forKey: task.taskIdentifier) }) else { return }
+        lock.withLock { live[job.id] = nil }
         guard error == nil, let location = job.location else {
             if let location = job.location { try? FileManager.default.removeItem(at: location) }
             finish(job.id, nil)

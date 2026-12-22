@@ -78,3 +78,51 @@ final class DownloadPlacementTests: XCTestCase {
         try run(dirs[0], dirs[1], dirs[2])
     }
 }
+
+extension DownloadPlacementTests {
+    func testValidatedRangeResponses() {
+        let tag = "\"version-2\""
+        func check(_ status: Int, _ range: String?, _ value: String?) -> DownloadPolicy.Response {
+            DownloadPolicy.response(status: status, offset: 100, previous: tag, current: value,
+                                    range: range, length: 50, total: 150)
+        }
+        XCTAssertEqual(check(206, "bytes 100-149/150", tag), .append(150))
+        XCTAssertEqual(check(206, "bytes 100-149/150", "\"version-3\""), .reject)
+        XCTAssertEqual(check(206, "bytes 100-149/150", "W/" + tag), .reject)
+        XCTAssertEqual(check(206, "bytes 99-149/150", tag), .reject)
+        XCTAssertEqual(check(206, "bytes 100-149/160", tag), .reject)
+        XCTAssertEqual(check(206, nil, tag), .reject)
+        XCTAssertEqual(check(200, nil, nil), .replace)
+        XCTAssertEqual(check(416, nil, nil), .restart)
+        XCTAssertEqual(check(403, nil, nil), .reject)
+    }
+
+    func testQueueRetryAndSecrecy() throws {
+        let publicURL = try XCTUnwrap(URL(string: "https://example.org/file.zip"))
+        for raw in ["https://example.org/file?signature=secret", "https://a:b@example.org/file", "blob:test", "http://example.org/file"] {
+            XCTAssertNil(DownloadPolicy.durableURL(URL(string: raw)))
+        }
+        XCTAssertEqual(DownloadPolicy.durableURL(publicURL), publicURL)
+        XCTAssertNil(DownloadPolicy.delay(attempt: 3, status: 503, networkCode: nil))
+        XCTAssertNil(DownloadPolicy.delay(attempt: 0, status: 403, networkCode: -1005))
+        XCTAssertEqual(DownloadPolicy.delay(attempt: 0, status: 429, networkCode: nil, retryAfter: "90"), 90)
+        XCTAssertEqual(DownloadPolicy.delay(attempt: 2, status: nil, networkCode: -1005), 15)
+        var record = DownloadRecord(filename: "file.zip", sourceURL: publicURL, startedAt: Date())
+        var list = DownloadList()
+        list.add(record, mode: .private)
+        XCTAssertTrue(list.records.isEmpty)
+        let legacy = try JSONDecoder().decode(DownloadRecord.self, from: JSONEncoder().encode(record))
+        XCTAssertNil(legacy.transfer)
+        record.engine = .direct
+        record.transfer = .queued
+        let active = [UUID(): "example.org", UUID(): "example.org"]
+        XCTAssertNil(DownloadPolicy.next([record], active: active, limit: 3) { _ in "example.org" })
+        XCTAssertNil(DownloadPolicy.next([record], active: active, limit: 2) { _ in "other.org" })
+        XCTAssertEqual(DownloadPolicy.next([record], active: active, limit: 3) { _ in "other.org" }, record.id)
+        record.transfer = .running
+        list.add(record, mode: .normal)
+        list.markInterrupted()
+        list.clearFinished()
+        XCTAssertEqual(list.records.first?.transfer, .paused)
+    }
+}

@@ -17,6 +17,20 @@ struct DownloadsView: View {
         let downloads = model.downloads
         NavigationStack {
             List {
+                if !downloads.list.records.isEmpty {
+                    Section {
+                        Stepper("Simultaneous downloads · \(downloads.limit)", value: Binding(
+                            get: { downloads.limit }, set: { downloads.setLimit($0) }), in: 1...6)
+                        HStack {
+                            Button("Pause All") { downloads.pauseAll() }.disabled(downloads.held)
+                            Spacer()
+                            Button("Resume All") { downloads.resumeAll() }
+                        }.buttonStyle(.borderless).frame(minHeight: 44)
+                    } footer: {
+                        Text(downloads.held ? "Queue paused. Transfers that cannot pause may finish." :
+                            "Up to two queued files per host. Websites can start their own transfers.")
+                    }
+                }
                 ForEach(downloads.list.records) { record in
                     row(record)
                         .swipeActions(allowsFullSwipe: false) {
@@ -89,7 +103,18 @@ struct DownloadsView: View {
                 Group {
                     switch record.state {
                     case .inProgress:
-                        ProgressView(value: downloads.activeProgress[record.id] ?? 0)
+                        switch record.transfer {
+                        case .paused: Text(record.reason ?? "Paused")
+                        case .pausing: Text("Pausing…")
+                        case .queued: Text((record.priority ?? 0) < 0 ? "Queued · Priority" : "Queued")
+                        case .waiting:
+                            if let date = record.retryAt {
+                                Text("Retry \(record.attempts ?? 1) of 3 at \(date.formatted(date: .omitted, time: .standard))")
+                            }
+                        default:
+                            if let progress = downloads.activeProgress[record.id] { ProgressView(value: progress) }
+                            Text(downloads.details[record.id] ?? "Downloading…").monospacedDigit()
+                        }
                     case .finished:
                         if let folder = record.savedToFolder {
                             Text("Saved to \(folder)")
@@ -97,7 +122,7 @@ struct DownloadsView: View {
                             Text(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))
                         }
                     case .failed:
-                        Text("Failed")
+                        Text(record.reason ?? "Failed")
                     case .cancelled:
                         Text("Cancelled")
                     }
@@ -106,12 +131,32 @@ struct DownloadsView: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            if record.state == .inProgress {
-                Button { downloads.cancel(record.id) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Cancel download")
+            if record.state == .inProgress || (record.state == .failed && downloads.canRetry(record)) {
+                Menu {
+                    if downloads.canPause(record) {
+                        Button("Pause", systemImage: "pause") { downloads.pause(record.id) }
+                    }
+                    if record.transfer == .queued {
+                        Button("Download Next", systemImage: "arrow.up") { downloads.prioritize(record.id) }
+                    }
+                    if record.transfer == .paused || record.state == .failed {
+                        if downloads.canRetry(record) {
+                            Button(record.state == .failed ? "Retry" : "Resume", systemImage: "play") {
+                                downloads.retry(record)
+                            }
+                            if record.engine == .direct || (record.engine == .web && record.sourceURL != nil) {
+                                Button("Restart from Beginning", systemImage: "arrow.clockwise") {
+                                    downloads.retry(record, reset: true)
+                                }
+                            }
+                        }
+                    }
+                    if record.state == .inProgress {
+                        Button("Cancel Download", systemImage: "xmark", role: .destructive) { downloads.cancel(record.id) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+                }.accessibilityLabel("Manage \(record.filename)")
             } else if let localURL {
                 ShareLink(item: localURL) { Image(systemName: "square.and.arrow.up") }
                     .buttonStyle(.borderless)

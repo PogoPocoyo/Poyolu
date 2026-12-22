@@ -4,6 +4,14 @@ Poyolu is a personal English-language browser for iOS 18 and later, built with S
 
 > **Personal use only.** This repository is available for the owner's builds. The project owner grants no permission to redistribute or publish builds. Third-party components retain their own licences. This project has no public support commitment.
 
+## Tabs, Spaces and downloads
+
+- Tap a tab to expand its preview. Hold a card, tap other cards and tap a destination Space with a second finger. Release over the destination grid to move the stack. Undo returns it to its original Space. The pinned row also has an explicit Move to Space command.
+- Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
+- Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.
+- Use Download Public File on a direct HTTPS link for a queued, cookie-free download. Direct files use protected staging and validated byte ranges when available. The Downloads panel lets you pause eligible transfers, prioritise a file, retry, restart, or choose one to six concurrent transfers. Up to two queued transfers per host can run at once.
+- Website attachments continue through WebKit, which may have already started them. WebKit resume tokens live in memory. Some links require returning to the website after interruption. Private downloads require confirmation and export through Files without a history or recovery record.
+
 ## Interface and performance
 
 Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [design decisions](Docs/DesignDecisions.md) explain what changed and why. Follow the [motion guide](Docs/Motion.md) for suggestions, menus and transitions, and the [web rendering guide](Docs/WebRendering.md) for Dark Page and WebKit. Run the relevant [validation checks](Docs/UIValidation.md) before shipping a change.

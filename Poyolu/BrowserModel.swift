@@ -791,6 +791,7 @@ final class BrowserModel {
     }
 
     private func endPrivateSession() {
+        downloads.endPrivateSession()
         if activePeek?.mode == .private {
             closePeek()
             activePeek?.tearDown()
@@ -1488,7 +1489,7 @@ final class BrowserModel {
             }
             webTab.webView.startDownload(using: URLRequest(url: file.url)) { [weak self] download in
                 guard let self else { return }
-                self.downloads.start(download, mode: webTab.mode)
+                self.downloads.start(download, mode: webTab.mode, view: webTab.webView)
                 self.showToast("Downloading video…")
             }
         }
@@ -2025,6 +2026,10 @@ extension BrowserModel: WebTabHost {
         switch action {
         case .open:
             if webTab === selectedWebTab { load(url) } else { webTab.load(url) }
+        case .publicFile:
+            guard webTab === selectedWebTab, webTab.mode == .normal else { return }
+            downloads.publicFile(url)
+            showToast("Added to Downloads")
         case .existing:
             if let id = existingTab(for: url, from: webTab) { select(id) }
         case .openInNewTab, .background:
@@ -2101,7 +2106,7 @@ extension BrowserModel: WebTabHost {
     }
 
     func webTab(_ webTab: WebTab, startedDownload download: WKDownload) {
-        downloads.start(download, mode: webTab.mode)
+        downloads.start(download, mode: webTab.mode, view: webTab.webView)
         if webTab.mode == .normal { showToast("Downloading…") }
     }
 
