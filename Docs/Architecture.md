@@ -8,7 +8,7 @@ The grid stays mounted, ignores input and disables scrolling during the pinch. T
 
 ## Overview ownership
 
-`SpotOverview.Interaction` has three mutually exclusive states. Browsing has no batch. Picking owns the IDs shared by cards, Island headers and bulk commands. Holding owns a proposal with the same tab identities, source section, slots, pointer and optional destination. A held ID has an invisible hit slot in the grid so UIKit can keep the original touch. The newest two extra cards provide the visible depth. The counter covers the entire batch. Never insert a new tab or clone a web view for an animation.
+`SpotOverview.Interaction` has three mutually exclusive states. Browsing has no batch. Picking owns the IDs shared by cards and bulk commands. Holding owns a proposal with the same tab identities, source section, slots, pointer and optional destination. A held ID has an invisible hit slot in the grid so UIKit can keep the original touch. The newest two extra cards provide the visible depth. The counter covers the entire batch. Never insert a new tab or clone a web view for an animation.
 
 A release in the original grid converts a multi-card hold into a bulk selection. A release over a Space or its preview validates the entire set before a single transfer. Returning to the source pill, leaving the target or losing the gesture cancels. Private holds have no source Space and cannot acquire a destination. A move receipt records affected memberships for Undo. Bulk close has separate normal-only recovery. Swipe exits are tracked per ID, independently of the next interactive swipe.
 

@@ -937,11 +937,11 @@ struct SpotBrowser: View {
         _ = flyingCardMoves
         let measured = selectedID.flatMap { cardFrames[$0] }
         let visible = measured?.intersects(CGRect(origin: .zero, size: size)) == true
+        let inTabs = mode == .tabs
         let pose = inTabs ? landingPose : trackingPose
         let zoom = visible && !simpleMotion
         let card = zoom ? (measured ?? .zero) : CGRect(origin: .zero, size: size)
         let k = max(card.width / max(W, 1), 0.01)
-        let inTabs = mode == .tabs
         let progress = inTabs ? landingProgress : pinchProgress
         let travel = zoom ? progress : 0
         let scale = pose?.scale ?? (1 + (k - 1) * travel)

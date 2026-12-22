@@ -160,7 +160,16 @@ struct PoyoluNavigation: View {
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Done", action: root ? back : done)
+            if root {
+                Button(action: back) {
+                    Image(systemName: "xmark").font(.body.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .modifier(SettingsControlSurface(shape: Circle()))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close Settings")
+            } else {
+                Button("Done", action: done)
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
                 .frame(minWidth: 44, minHeight: 44)
@@ -168,6 +177,7 @@ struct PoyoluNavigation: View {
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
                 .fixedSize(horizontal: true, vertical: false)
+            }
         }
         .padding(.top, 6)
         .foregroundStyle(.white)
@@ -393,8 +403,7 @@ private struct SettingsSearchResults: View {
 
 private struct SettingsRootPane: View {
     @Environment(BrowserModel.self) private var model
-    @AppStorage(StartLook.backgroundKey) private var background = StartBackground.haze.rawValue
-    @AppStorage(StartLook.followTabKey) private var followTab = true
+    @AppStorage(TabOverviewLayout.key) private var layout: TabOverviewLayout = .grid
     let open: (SettingsPane) -> Void
     let close: () -> Void
     @State private var query = ""
@@ -433,7 +442,7 @@ private struct SettingsRootPane: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").accessibilityHidden(true)
-            TextField("Find a setting", text: $query)
+            TextField("Search settings", text: $query)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -454,59 +463,75 @@ private struct SettingsRootPane: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 2)
         .frame(minHeight: PoyoluSpacing.rowHeight)
-        .background(RoundedRectangle(cornerRadius: PoyoluSpacing.controlRadius, style: .continuous)
-            .fill(.white.opacity(0.10)))
+        .modifier(SettingsControlSurface(shape: Capsule()))
         .accessibilityIdentifier("settings.search")
     }
 
     private var categories: some View {
         VStack(spacing: 0) {
-            category("Customize", step: 1) {
-                Button { open(.custom) } label: {
-                    HStack(spacing: 14) {
-                        BackgroundPreview(spotlight: background == StartBackground.spotlight.rawValue, cornerRadius: 14)
-                            .frame(width: 46, height: 60)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Customize").font(.body.bold())
-                            Text(customSubtitle).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+            SpotGroup {
+                Button { open(.profiles) } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Color(red: 0.22, green: 0.30, blue: 0.46)
+                            Image(systemName: "mountain.2.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, Color(red: 0.62, green: 0.74, blue: 0.92))
+                                .font(.system(size: 31))
                         }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.4))
+                            .frame(width: 60, height: 60).clipShape(Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.profiles.label(for: model.profiles.preferredID)).font(.title3.bold())
+                            Text(model.profiles.preferredID == nil ? "Default profile" : "Active profile")
+                                .font(.subheadline).foregroundStyle(Spot.secondary)
+                        }
+                        Spacer()
+                        chevron
                     }
-                    .padding(.horizontal, PoyoluSpacing.row)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: PoyoluSpacing.preview)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                SpotLinkRow(title: "Settings appearance", subtitle: "Frosted Glass, Flat Gray and motion") { open(.appearance) }
+                    .padding(14).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
-            category("Browse & protect", step: 2) {
-                SpotLinkRow(title: "Search engine", value: model.settings.searchEngine.displayName) { open(.engine) }
-                SpotLinkRow(title: "Privacy & Protection",
-                            value: model.settings.contentBlocking ? model.settings.protectionMode.rawValue.capitalized : "Off") { open(.privacy) }
-                SpotLinkRow(title: "Sign-in profiles", value: model.profiles.label(for: model.profiles.preferredID)) { open(.profiles) }
-                SpotLinkRow(title: "Passwords") { open(.passwords) }
+            .padding(.top, 18).skyRise(1)
+            category("Personalisation", step: 2) {
+                setting("Appearance", "paintbrush", .appearance)
+                setting("Start page", "house", .custom)
+                setting("Navigation bar", "rectangle.bottomthird.inset.filled", .toolbar, model.toolbar.barPosition.title)
+                setting("Tabs & Spaces", "square.grid.2x2", .tabs, layout.rawValue)
             }
-            category("Tabs and websites", step: 3) {
-                SpotLinkRow(title: "Tabs & Spaces", value: model.archiveAfter == .never ? "Keep open"
-                            : "Archive " + model.archiveAfter.title.lowercased()) { open(.tabs) }
-                SpotLinkRow(title: "Websites", value: websitesSummary) { open(.websites) }
+            category("Browsing", step: 3) {
+                setting("Search engine", "magnifyingglass", .engine, model.settings.searchEngine.displayName)
+                setting("Shields", "shield", .privacy, model.settings.contentBlocking ? model.settings.protectionMode.rawValue.capitalized : "Off")
+                setting("Passwords", "key", .passwords)
+                setting("Downloads", "arrow.down.circle", .downloads)
             }
-            category("On this device", step: 4) {
-                SpotLinkRow(title: "Downloads", subtitle: "Choose where files are saved") { open(.downloads) }
-                SpotLinkRow(title: "Advanced", subtitle: "Launch, backups and performance") { open(.advanced) }
-                SpotLinkRow(title: "About") { open(.about) }
+            category("More", step: 4) {
+                setting("Websites", "globe", .websites, websitesSummary)
+                setting("Performance", "speedometer", .performance)
+                setting("Advanced", "slider.horizontal.3", .advanced)
+                setting("About", "info.circle", .about)
             }
-            Text("Poyolu for iPhone")
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.4))
-                .padding(.top, PoyoluSpacing.section)
-                .skyRise(5)
+            Text("Poyolu for iPhone").font(.footnote).foregroundStyle(Spot.secondary)
+                .padding(.top, PoyoluSpacing.section).skyRise(5)
         }
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(Spot.secondary)
+    }
+
+    private func setting(_ name: String, _ icon: String, _ pane: SettingsPane, _ value: String? = nil) -> some View {
+        Button { open(pane) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.title3).frame(width: 26).accessibilityHidden(true)
+                Text(name).multilineTextAlignment(.leading).layoutPriority(1)
+                Spacer(minLength: 0)
+                if let value { Text(value).foregroundStyle(Spot.secondary).multilineTextAlignment(.trailing) }
+                if case .appearance = pane { Circle().fill(Color.accentColor).frame(width: 20, height: 20) }
+                chevron
+            }
+            .padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     private func category<Content: View>(_ title: String, step: Int,
@@ -521,13 +546,7 @@ private struct SettingsRootPane: View {
 
     private var websitesSummary: String { model.darkPagesEverywhere ? "Dark pages" : "Default" }
 
-    private var customSubtitle: String {
-        let spotlight = background == StartBackground.spotlight.rawValue
-        var text = spotlight ? "Spotlight" : "Haze"
-        if !spotlight && followTab { text += ", follows your tab" }
-        let preset = model.toolbar.matchingPreset?.title.lowercased() ?? "custom"
-        return text + ", \(preset) bar"
-    }
+
 }
 
 /// A small picture of a start-page background.

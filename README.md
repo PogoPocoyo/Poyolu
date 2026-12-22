@@ -31,7 +31,7 @@ Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [des
 
 ### Browsing and organisation
 
-- Open Essentials, pin and reorder sites, and organise tabs into Spaces and collapsible Tab Islands. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
+- Open Essentials, pin and reorder sites, and organise tabs into Spaces. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
 - Choose the startup view, change the navigation bar and search engine, and use Quick Peek on links. Open the Library for bookmarks, history and downloads.
 - Use Find in Page, Reader, translation, Dark Page, desktop layouts, page zoom and Hide Distracting Items. Copy a link, share it or open it in another browser.
 - Export and import versioned JSON backups through Files. Review the preview before confirming. Credentials, cookies, browsing history and Private data are excluded.
