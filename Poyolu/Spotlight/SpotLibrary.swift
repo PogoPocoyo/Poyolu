@@ -133,6 +133,9 @@ struct LibraryView: View {
             BookmarksSection(open: openPage)
         case .downloads:
             let records = model.downloads.list.records
+            if model.selectedMode == .private && !model.isPrivateLocked {
+                PrivateTransferControls()
+            }
             SpotGroup {
                 QueueControls().padding(.horizontal, PoyoluSpacing.screen).padding(.vertical, 8)
             }.padding(.bottom, 12)

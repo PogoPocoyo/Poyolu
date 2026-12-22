@@ -10,7 +10,7 @@ Poyolu is a personal English-language browser for iOS 18 and later, built with S
 - Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
 - Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.
 - Use Download Public File on a direct HTTPS link for a queued, cookie-free download. Direct files use protected staging and validated byte ranges when available. The Downloads panel lets you pause eligible transfers, prioritise a file, retry, restart, or choose one to six concurrent transfers. Up to two queued transfers per host can run at once.
-- Website attachments continue through WebKit, which may have already started them. WebKit resume tokens live in memory. Some links require returning to the website after interruption. Private downloads require confirmation and export through Files without a history or recovery record.
+- Website attachments continue through WebKit, which may have already started them. WebKit resume tokens live in memory. Some links require returning to the website after interruption. Private downloads require confirmation and export through Files without a history or recovery record. When supported, temporary pause and retry controls are available in Library during the unlocked private session.
 
 ## Interface and performance
 
@@ -64,7 +64,7 @@ On Arch Linux a local Swift installation or a Swift container can run the core t
 docker run --rm -v "$PWD/PoyoluCore:/core" -w /core swift:6.0-noble swift test
 ~~~
 
-For the current app, select `build/poyolu-efficiency`. Changes to the app on this branch run the [release workflow](.github/workflows/validate-efficiency.yml) on macOS. It builds the Poyolu scheme for a physical iPhone with signing disabled and packages the app and share extension together. The Actions run retains the unsigned IPA for 14 days. The build number and commit are recorded in the app's property list.
+The default branch includes the latest verified update. Development builds on `build/poyolu-efficiency` run the [release workflow](.github/workflows/validate-efficiency.yml) on macOS. It builds the Poyolu scheme for a physical iPhone with signing disabled and packages the app and share extension together. The Actions run retains the unsigned IPA for 14 days. The build number and commit are recorded in the app's property list.
 
 The separate [Build unsigned IPA workflow](.github/workflows/build-ipa.yml) supports manual runs with the branch, runner and Xcode version selected at launch. Leave public pre-release publishing disabled when only a build artifact is needed. Check the test jobs and the [simulator and browser results](Docs/UIValidation.md) alongside the build. Each check has its own trigger.
 

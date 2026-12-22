@@ -212,7 +212,9 @@ struct SpotBrowser: View {
             }
         }
         .onChange(of: backdropHidden, initial: true) { _, hidden in coverBackdrop(hidden) }
-        .onChange(of: model.isPrivateLocked) { _, locked in if locked { opening = nil; flight = UUID() } }
+        .onChange(of: model.isPrivateLocked) { _, locked in
+            if locked { opening = nil; flight = UUID(); pageLanded = mode == .tabs }
+        }
         .onChange(of: model.tabs.selectedID) { _, _ in
             if opening?.id != model.tabs.selectedID { opening = nil }
             model.selectedWebTab?.resetToolbar()
@@ -488,7 +490,7 @@ struct SpotBrowser: View {
         withTransaction(instant) {
             if !rect.isEmpty { cardFrames[id] = rect }
             landingProgress = 1
-            opening = CardCover(id: id, token: token, image: image)
+            opening = CardCover(id: id, token: token, image: image, host: AddressResolver.displayHost(for: record.url))
             pageLanded = false
             transition = .fade
             if id != model.tabs.selectedID { model.select(id) }
@@ -1819,6 +1821,7 @@ private struct CardCover {
     let id: UUID
     let token: UUID
     let image: UIImage?
+    let host: String
 }
 
 /// Keep one immutable card visible over the selected live host until WebKit
@@ -1839,9 +1842,17 @@ private struct CardHandoff: View {
                         .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
                         .clipped()
                 }
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "globe").font(.largeTitle)
+                    Text(cover.host).font(.headline).lineLimit(1)
+                }
+                .foregroundStyle(tab.pageSurface.prefersDarkInk ? Color.black : Color.white)
+                .padding(.horizontal, 24)
             }
             if stalled {
                 Button("Show live page", action: reveal).buttonStyle(.borderedProminent)
+                    .offset(y: 100)
             }
         }
         .task(id: visible) {

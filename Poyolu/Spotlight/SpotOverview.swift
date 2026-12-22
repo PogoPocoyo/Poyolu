@@ -1,3 +1,4 @@
+import Observation
 import PoyoluCore
 import SwiftUI
 
@@ -85,7 +86,8 @@ struct SpotOverview: View, Equatable {
         let start: CGPoint
         let anchor: CGRect
         var target: Int
-        var point: CGPoint
+        let pointer: LiftPointer
+        var previewIDs: [UUID] = []
         var hasMoved = false
         var hover: TabSection?
         var selection: TabLiftSelection?
@@ -1415,7 +1417,7 @@ struct SpotOverview: View, Equatable {
             var lift = CardLift(id: tab.id, section: shown, original: order,
                                 indices: Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) }),
                                 source: source, slots: slots, start: point, anchor: anchor,
-                                target: source, point: point)
+                                target: source, pointer: LiftPointer(point))
             if case .space(let space) = shown, query.isEmpty, availableIDs.contains(tab.id) {
                 lift.selection = TabLiftSelection(anchor: tab.id, source: space)
             }
@@ -1446,6 +1448,11 @@ struct SpotOverview: View, Equatable {
         }
         lift.target = lift.source
         lift.selection = selection
+        let anchorID = lift.id
+        let pickedIDs = selection.ids
+        lift.previewIDs = Array(sectionTabs.lazy.filter {
+            $0.id != anchorID && pickedIDs.contains($0.id)
+        }.prefix(2).map(\.id))
         withAnimation(simpleMotion ? nil : PoyoluMotion.lift) { cardLift = lift }
     }
 
@@ -1454,7 +1461,7 @@ struct SpotOverview: View, Equatable {
             cardContent(tab, width: lift.anchor.width, lifted: true)
                 .background {
                     if let selection = lift.selection, selection.ids.count > 1 {
-                        let ids = selection.ids.subtracting([lift.id]).sorted { $0.uuidString < $1.uuidString }.prefix(2)
+                        let ids = lift.previewIDs
                         ForEach(Array(ids.enumerated()), id: \.element) { index, id in
                             if let page = model.tabs.tab(id) {
                                 let depth = CGFloat(index + 1)
@@ -1480,8 +1487,7 @@ struct SpotOverview: View, Equatable {
                 }
                 .scaleEffect(simpleMotion ? 1 : 1.035)
                 .shadow(color: .black.opacity(simpleMotion ? 0 : 0.32), radius: 12, y: 9)
-                .position(x: lift.anchor.midX + lift.point.x - lift.start.x,
-                          y: lift.anchor.midY + lift.point.y - lift.start.y)
+                .modifier(FollowLift(pointer: lift.pointer, start: lift.start, anchor: lift.anchor))
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .animation(simpleMotion ? nil : PoyoluMotion.lift, value: lift.selection?.ids.count)
@@ -1503,7 +1509,9 @@ struct SpotOverview: View, Equatable {
 
     private func updateLift(_ id: UUID, at point: CGPoint) {
         guard var lift = cardLift, lift.id == id else { return }
-        lift.point = point
+        lift.pointer.point = point
+        let previousHover = lift.hover
+        let previouslyMoved = lift.hasMoved
         lift.hasMoved = lift.hasMoved || hypot(point.x - lift.start.x, point.y - lift.start.y) > 10
         let hover: TabSection? = groupPickerFrame.contains(point) && !isPrivate
             ? segmentFrames.exactSection(containing: point) : nil
@@ -1519,7 +1527,7 @@ struct SpotOverview: View, Equatable {
         }
         if lift.target != previousTarget {
             withAnimation(reorderMotion) { cardLift = lift }
-        } else {
+        } else if previousHover != lift.hover || previouslyMoved != lift.hasMoved {
             cardLift = lift
         }
     }
@@ -1551,7 +1559,7 @@ struct SpotOverview: View, Equatable {
         if let selection = lift.selection, selection.usedSecondFinger {
             let hover: UUID?
             if case .space(let id) = lift.hover { hover = id } else { hover = nil }
-            guard let target = selection.dropTarget(hover: hover, insideGrid: dragViewport.contains(lift.point),
+            guard let target = selection.dropTarget(hover: hover, insideGrid: dragViewport.contains(lift.pointer.point),
                                                     spaces: Set(model.spaces.spaces.map(\.id)), eligible: availableIDs),
                   selection.ids.allSatisfy({ !swipes.exiting($0) }) else {
                 cancelLift()
@@ -1566,7 +1574,7 @@ struct SpotOverview: View, Equatable {
         withAnimation(reorderMotion) {
             if lift.hasMoved, case .space(let spaceID) = lift.hover, tab.mode == .normal {
                 transfer(tab.id, to: spaceID)
-            } else if canReorder, lift.hasMoved, lift.target != lift.source, dragViewport.contains(lift.point) {
+            } else if canReorder, lift.hasMoved, lift.target != lift.source, dragViewport.contains(lift.pointer.point) {
                 let index = TabDragSlots.insertionAnchor(lifting: lift.source, targeting: lift.target,
                                                         count: lift.original.count)
                 model.moveTab(tab.id, before: index.map { lift.original[$0] })
@@ -1755,5 +1763,24 @@ private struct TabReviewSheet: View {
                 Button("Close", role: .destructive) { apply(selected, days, false); dismiss() }
             }
         }
+    }
+}
+
+@Observable
+private final class LiftPointer {
+    var point: CGPoint
+    init(_ point: CGPoint) { self.point = point }
+}
+
+/// A pointer sample invalidates only the lifted overlay. The source grid
+/// changes when the slot, hover target or selection changes.
+private struct FollowLift: ViewModifier {
+    let pointer: LiftPointer
+    let start: CGPoint
+    let anchor: CGRect
+    func body(content: Content) -> some View {
+        content.position(x: anchor.midX + pointer.point.x - start.x,
+                         y: anchor.midY + pointer.point.y - start.y)
+            .animation(nil, value: pointer.point)
     }
 }

@@ -172,6 +172,8 @@ final class DownloadManager: NSObject {
         guard canRetry(item), active[id] == nil, item.state == .failed || item.transfer == .paused else { return }
         if item.engine == .web, origins[id]?.view == nil, item.sourceURL != nil {
             list.update(id) { $0.engine = .direct }
+            origins[id] = nil
+            resumeTokens[id] = nil
         }
         if reset {
             resumeTokens[id] = nil
@@ -234,7 +236,7 @@ final class DownloadManager: NSObject {
                 }
             case .web:
                 guard let view = origins[id]?.view else { failed(id); return }
-                let adopt: (WKDownload) -> Void = { [weak self] download in
+                let adopt: @MainActor @Sendable (WKDownload) -> Void = { [weak self] download in
                     guard let self, self.record(id)?.transfer == .running else { download.cancel(nil); return }
                     self.attach(download, id: id, mode: .normal, source: url)
                 }
@@ -304,6 +306,51 @@ final class DownloadManager: NSObject {
         details[id] = parts.joined(separator: " · ")
     }
 
+    // Private transfers have no history. Expose only anonymous session controls
+    // when the provider offers actual suspension or a WebKit resume token.
+    private(set) var privateSuspended = false
+    private(set) var privateRetryCount = 0
+    private(set) var privatePausable = false
+    @ObservationIgnored private var privateViews: [ObjectIdentifier: Origin] = [:]
+    @ObservationIgnored private var privateRetries: [(Data, Origin, URL?)] = []
+    @ObservationIgnored private var privateEpoch = UUID()
+
+    private func updatePrivateControls() {
+        privateRetryCount = privateRetries.count
+        privatePausable = streamModes.contains(where: { $0.value == .private && streams.canSuspend($0.key) }) ||
+            downloads.values.contains { $0.2 == .private && $0.0.progress.isPausable }
+        if !privatePausable { privateSuspended = false }
+    }
+
+    func togglePrivateTransfers() {
+        let pause = !privateSuspended
+        for (id, mode) in streamModes where mode == .private && streams.canSuspend(id) {
+            streams.suspend(id, pause)
+        }
+        for entry in downloads.values where entry.2 == .private && entry.0.progress.isPausable {
+            if pause { entry.0.progress.pause() } else { entry.0.progress.resume() }
+        }
+        privateSuspended = pause
+    }
+
+    func retryPrivate() {
+        let epoch = privateEpoch
+        guard !privateRetries.isEmpty else { return }
+        let (data, origin, path) = privateRetries.removeFirst()
+        updatePrivateControls()
+        guard let view = origin.view else {
+            if let path { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+            return
+        }
+        view.resumeDownload(fromResumeData: data) { [weak self] download in
+            guard let self, self.privateEpoch == epoch else { download.cancel(nil); return }
+            let key = ObjectIdentifier(download)
+            self.privateDestinations[key] = path
+            self.privateViews[key] = origin
+            self.attach(download, id: nil, mode: .private, source: URL(string: "about:blank")!)
+        }
+    }
+
     private func exportPrivate(_ file: URL) {
         let export = PrivateExport(fileURL: file)
         if pendingPrivateExport == nil { pendingPrivateExport = export }
@@ -311,6 +358,13 @@ final class DownloadManager: NSObject {
     }
 
     func endPrivateSession() {
+        privateEpoch = UUID()
+        privateViews.removeAll()
+        for (_, _, path) in privateRetries {
+            if let path { try? FileManager.default.removeItem(at: path.deletingLastPathComponent()) }
+        }
+        privateRetries.removeAll()
+        defer { updatePrivateControls() }
         for (key, entry) in downloads where entry.2 == .private {
             downloads[key] = nil
             entry.0.cancel(nil)
@@ -388,6 +442,8 @@ final class DownloadManager: NSObject {
             let id = UUID()
             streamModes[id] = mode
             streams.start(url: url, bitrate: bitrate, title: "Video", id: id, privateMode: true)
+            if privateSuspended { streams.suspend(id, true) }
+            updatePrivateControls()
         }
     }
 
@@ -398,6 +454,7 @@ final class DownloadManager: NSObject {
         }
         activeProgress[id] = nil
         if mode == .private {
+            updatePrivateControls()
             if let file { exportPrivate(file) }
             return
         }
@@ -456,7 +513,8 @@ final class DownloadManager: NSObject {
             volatileURLs[item.id] = source
             save()
         }
-        attach(download, id: recordID, mode: mode, source: source)
+        if mode == .private { privateViews[ObjectIdentifier(download)] = Origin(view) }
+        attach(download, id: recordID, mode: mode, source: mode == .private ? URL(string: "about:blank")! : source)
     }
 
     private func attach(_ download: WKDownload, id: UUID?, mode: BrowsingMode, source: URL) {
@@ -470,6 +528,10 @@ final class DownloadManager: NSObject {
             }
         }
         download.delegate = self
+        if mode == .private {
+            if privateSuspended && download.progress.isPausable { download.progress.pause() }
+            updatePrivateControls()
+        }
     }
 
     func cancel(_ id: UUID) {
@@ -621,6 +683,13 @@ extension DownloadManager: WKDownloadDelegate {
             let key = ObjectIdentifier(download)
             downloads[key] = nil
             progressObservations[key] = nil
+            if entry.2 == .private {
+                privateViews[key] = nil
+                if let file = privateDestinations.removeValue(forKey: key) {
+                    try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+                }
+                updatePrivateControls()
+            }
             if let id = entry.1 {
                 retainedDestinations[id] = normalDestinations.removeValue(forKey: key)
                 failed(id, status: http.statusCode, after: http.value(forHTTPHeaderField: "Retry-After"))
@@ -642,13 +711,11 @@ extension DownloadManager: WKDownloadDelegate {
         catch { return nil }
         let destination = folder.appendingPathComponent(name)
         normalDestinations[key] = destination
-        if let id = entry.1 {
-            list.update(id) {
-                $0.filename = name
-                $0.bytes = max(0, response.expectedContentLength)
-            }
-            save()
+        list.update(id) {
+            $0.filename = name
+            $0.bytes = max(0, response.expectedContentLength)
         }
+        save()
         return destination
     }
 
@@ -657,7 +724,9 @@ extension DownloadManager: WKDownloadDelegate {
         guard let entry = downloads.removeValue(forKey: key) else { return }
         progressObservations[key] = nil
         if entry.2 == .private {
-            // Hand the file to the Files export sheet; it's deleted afterwards.
+            privateViews[key] = nil
+            updatePrivateControls()
+            // Export and clean up when the sheet closes.
             if let destination = privateDestinations.removeValue(forKey: key) {
                 exportPrivate(destination)
             }
@@ -677,9 +746,14 @@ extension DownloadManager: WKDownloadDelegate {
         guard let entry = downloads.removeValue(forKey: key) else { return }
         progressObservations[key] = nil
         if entry.2 == .private {
-            if let destination = privateDestinations.removeValue(forKey: key) {
+            let destination = privateDestinations.removeValue(forKey: key)
+            let origin = privateViews.removeValue(forKey: key)
+            if let resumeData, let origin, origin.view != nil, privateRetries.count < 3 {
+                privateRetries.append((resumeData, origin, destination))
+            } else if let destination {
                 try? FileManager.default.removeItem(at: destination.deletingLastPathComponent())
             }
+            updatePrivateControls()
             return
         }
         if let id = entry.1 {

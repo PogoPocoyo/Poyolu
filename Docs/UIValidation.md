@@ -12,6 +12,16 @@ Start in a clean checkout at the repository root. The release and simulator work
 
 App changes on `build/poyolu-efficiency` trigger simulator checks. The browser suite also watches the appearance code and its fixture. Markdown changes alone do not build an IPA. Keep these triggers in sync when moving code or changing the active branch.
 
+### Tab and download regression pass
+
+Use synthetic profiles with three Spaces, a complete Island, a partial Island, pins, duplicate URLs, and a private session. Check both toolbar positions, all card sizes, list layout, Reduce Motion, Reduce Transparency and Low Power Mode.
+
+- Reverse 50 card transitions on light and dark fixtures, including forms, zoomed content, slow pages and a terminated WebKit process. Check the exact tapped position and every recorded handoff. Verify live scroll and form fields survive when the content process stays alive.
+- Swipe 20 cards away rapidly. Lift a card, pick 1, 5 and 30 tabs in reverse order, preview another Space, cancel, repeat and drop. Undo and verify order, pins, names, collapsed state and profile boundaries. Test lock and background interruptions.
+- Check Review Tabs exclusions, explicit duplicate switching, both link opening modes, and relocation of folders, bookmarks, archived tabs and Islands into a non-default Space.
+- Verify fresh and legacy download records, throttling, multiple simultaneous queue starts, change of network, server ranges, changed validators, expired links, unavailable folders, low storage and relaunch. Compare completed fixture bytes. Check temporary private exports, lock and cancellation. Inspect history and recovery data for private URLs.
+- Use Instruments on iPhone 15 Pro Max to compare hitch times, peak and settled memory, energy and idle work to build 50862994419. Record the iOS version, thermal state, display settings and test counts.
+
 ### Local checks
 
 ```sh

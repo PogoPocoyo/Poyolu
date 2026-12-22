@@ -278,3 +278,24 @@ struct TransferActions: View {
 
     }
 }
+
+struct PrivateTransferControls: View {
+    @Environment(BrowserModel.self) private var model
+    var body: some View {
+        let downloads = model.downloads
+        if downloads.privatePausable || downloads.privateRetryCount > 0 {
+            VStack(alignment: .leading) {
+                if downloads.privatePausable {
+                    Button(downloads.privateSuspended ? "Resume Private Transfers" : "Pause Private Transfers") {
+                        downloads.togglePrivateTransfers()
+                    }.frame(minHeight: 44)
+                }
+                if downloads.privateRetryCount > 0 {
+                    Button("Retry Interrupted Private Download") {
+                        downloads.retryPrivate()
+                    }.frame(minHeight: 44)
+                }
+            }.buttonStyle(.borderless)
+        }
+    }
+}
