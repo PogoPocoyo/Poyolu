@@ -45,7 +45,12 @@ async def run(base):
             page = await browser.new_page(viewport={"width":430,"height":800},color_scheme="dark")
             errors = []
             page.on('pageerror',lambda e: errors.append(str(e)))
-            await page.add_init_script(script=js(tinted).replace('catch (_) { stop(); }','catch (error) { window.appearanceFailure=error.stack; stop(); }'))
+            await page.add_init_script(script="""window.canvasReports = [];
+                Object.defineProperty(window, 'webkit', { configurable: true, value: {
+                    messageHandlers: { poyoluNativeCanvas: {
+                        postMessage: value => window.canvasReports.push(value)
+                    }}
+                }});""" + js(tinted).replace('catch (_) { stop(); }','catch (error) { window.appearanceFailure=error.stack; stop(); }'))
             await page.add_init_script(script="""window.flashSamples=[];
                 function track(){if(document.body){
                     const s=getComputedStyle(document.body), f=getComputedStyle(document.documentElement).filter;
@@ -59,6 +64,15 @@ async def run(base):
                 assert count == 1, (name, page.url, count, errors, await page.evaluate("({state: document.readyState, controller:window.__poyoluAppearance?.mode,failure:window.appearanceFailure, samples:window.flashSamples?.length, styles:document.styleSheets.length, nav:performance.getEntriesByType('navigation')[0].type})"), (await page.content())[:250])
                 filtered = await page.evaluate("getComputedStyle(document.documentElement).filter.includes('invert')")
                 assert filtered!=dark,(name,'filter',filtered)
+                # Model the native host binding only after commit. Native
+                # dark pages should report their exact canvas, never a
+                # light/filtered colour or a guessed theme colour.
+                expected = [20,20,20] if dark else None
+                report = await page.evaluate("""token => {
+                    globalThis.__poyoluAppearance.bindCanvas(token);
+                    return canvasReports.at(-1)
+                }""", name)
+                assert report == {'token':name, 'rgb':expected},(name,report)
                 pixels=Image.open(io.BytesIO(await page.screenshot())).convert('RGB')
                 sample=pixels.getpixel((220,330))
                 assert max(sample)<80,(name,'light canvas',sample)
@@ -71,8 +85,12 @@ async def run(base):
                 await page.goto(base+name)
                 await check(name,name in ['night','root','redirect'])
             await page.evaluate("document.body.className='night'")
+            await page.wait_for_function("canvasReports.at(-1)?.rgb?.join(',') === '20,20,20'")
+            assert await page.evaluate("canvasReports.at(-1).token") == 'dynamic'
             await check('late theme',True)
             await page.evaluate("document.body.className=''")
+            await page.wait_for_function("canvasReports.at(-1)?.rgb === null")
+            assert await page.evaluate("canvasReports.at(-1).token") == 'late theme'
             await check('light again',False)
             await page.reload()
             await check('reload',False)
@@ -98,6 +116,7 @@ async def run(base):
             await check('reattach', False)
             await page.evaluate(js(not tinted))
             await check('shade',False)
+            before_reports=await page.evaluate("canvasReports.length")
             work=await page.evaluate("""async () => {
                 let reads=0, real=window.getComputedStyle;
                 window.getComputedStyle=(...args)=>{reads++;return real(...args)};
@@ -108,6 +127,7 @@ async def run(base):
                 await new Promise(r=>setTimeout(r,350)); window.getComputedStyle=real;
                 return [reads,elapsed] }""")
             assert work[0]==0,work
+            assert await page.evaluate("canvasReports.length") == before_reports
             await page.evaluate("globalThis.__poyoluAppearance.stop()")
             assert await page.locator("#poyolu-dark-mode").count()==0
             assert not errors,errors
