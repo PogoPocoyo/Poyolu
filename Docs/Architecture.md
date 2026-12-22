@@ -4,7 +4,7 @@
 
 Each normal or Private tab owns its WebKit view. The host changes clipping and scale around a fixed-size view. Do not resize the document, recreate it or reload it to enter the overview. The host recognizer checks direction at the minimum zoom level. WebKit keeps outward pinches and zoomed documents. An overview gesture records the content offset, holds it in the scroll delegate and suspends scrolling between UIKit touch deliveries. The gesture epoch invalidates deferred work on cancellation, interruption, a new gesture or teardown.
 
-The grid stays mounted, ignores input and disables scrolling during the pinch. The page travels toward the measured card bounds as progress changes. Missing bounds, reduced motion and power saving use a crossfade. Only an ended gesture past the threshold can commit. The thumbnail belongs to the original tab and document revision. Opening a card keeps its cover until the live view can take over. See [Web rendering](WebRendering.md) for the independent native canvas policy.
+The grid stays mounted, ignores input and disables scrolling during the pinch. The page follows the two-finger midpoint until release, then settles into the measured bounds. Reduce Motion uses a crossfade. Missing bounds and power saving skip the landing spring. Only an ended gesture past the threshold can commit. The thumbnail belongs to the original tab and document revision. Opening a card keeps its cover until the live view can take over. See [Web rendering](WebRendering.md) for the independent native canvas policy.
 
 ## Overview ownership
 

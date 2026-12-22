@@ -75,6 +75,8 @@ Run `swift test --package-path PoyoluCore` for swipe state, held selection, grou
 
 On an iPhone, use synthetic sites with different icons, editable forms and a test login.
 
+On hardware, pinch off-centre, move both fingers sideways at constant separation and reverse. Verify the same page point stays under the midpoint, then release to check landing and cancellation. Change accent and verify the Spaces capsule stays neutral.
+
 1. Record opening the grid by button and pinch, then opening a different card. Check the handoff frame by frame. The selection ring should fade in once and remain visible on the selected card. Repeat with a pinned card, list layout, Reduce Motion and Low Power Mode.
 2. Flick two neighbouring cards in quick succession before the first disappears. Cancel a third swipe. Check the remaining card, Recently Closed and bulk Undo.
 3. Hold a card, tap others out of order, tap a Space, then release over its grid. Verify the same forms, order, pin positions and whole and partial island membership. Repeat with a tap back to the source, an interrupted hold and a release outside the grid. Each cancellation must leave both Spaces unchanged.

@@ -8,7 +8,7 @@ See the [changelog](CHANGELOG.md) and [architecture](Docs/Architecture.md) for t
 
 ## Tabs, Spaces and downloads
 
-- At minimum page zoom, pinch inward to reveal the overview. Spread your fingers again to stay on the page. Tap a card to open it.
+- At minimum page zoom, pinch inward to reveal the overview. Move both fingers together to reposition the page before release. Spread your fingers again to stay on the page. Tap a card to open it.
 - Hold a card and tap more cards with a second finger. Release in the same grid for bulk selection, grouping and close actions. Select a destination Space and release over its grid to move the stack. Tap the original Space before release to cancel. Undo returns a move to its original Space. The pinned row has a Move to Space command. Private stacks stay Private.
 - Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
 - Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.

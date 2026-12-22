@@ -105,6 +105,8 @@ final class WebTab: NSObject, Identifiable {
     private(set) var pageSurface: UIColor = .white
     /// How far a pinch-in has shrunk the page (1 = not pinching), so the
     /// page follows the fingers toward the tab grid, as in Safari.
+    @ObservationIgnored private var pinchAnchor: CGPoint?
+    private(set) var pinchPose: OverviewPinch.Pose?
     private(set) var pinchScale: CGFloat = 1
     /// True while fingers are on the glass for that pinch.
     private(set) var isPinching = false
@@ -279,6 +281,15 @@ final class WebTab: NSObject, Identifiable {
     // MARK: - Pinch to see all tabs
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        // The host itself shrinks. Read subsequent movement in window coordinates.
+        if gesture.state == .began {
+            pinchAnchor = gesture.location(in: gesture.view)
+        }
+        if gesture.state == .began || (gesture.state == .changed && isPinching),
+           gesture.numberOfTouches == 2, let anchor = pinchAnchor, let window = gesture.view?.window {
+            pinchPose = OverviewPinch.Pose(scale: gesture.scale, anchor: anchor,
+                                           midpoint: gesture.location(in: window))
+        }
         updateOverviewPinch(state: gesture.state, scale: gesture.scale)
     }
 
@@ -328,6 +339,8 @@ final class WebTab: NSObject, Identifiable {
         restoreScrolling = false
         if let origin, scroll.contentOffset != origin { scroll.setContentOffset(origin, animated: false) }
         isPinching = false
+        pinchAnchor = nil
+        pinchPose = nil
         pinchScale = 1
     }
 

@@ -1162,7 +1162,7 @@ struct SpotOverview: View, Equatable {
                     if on {
                         Capsule()
                             .fill(Color.white.opacity(0.2))
-                            .overlay(TabFocusRing(visible: on, radius: 22))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
                             .matchedGeometryEffect(id: "groupHighlight", in: groupSpace)
                             .offset(x: pillOffset)
                             .allowsHitTesting(false)

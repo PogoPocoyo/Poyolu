@@ -2,6 +2,7 @@
 
 ## 23 December 2026 · Overview, profiles and downloads
 
+- The live page follows the pinch midpoint until release. The Spaces capsule uses its original neutral border.
 - Pinch inward at minimum zoom to preview the overview. Reverse the gesture to return to the page. WebKit and the grid stop scrolling during the gesture.
 - Hold a tab and tap more cards to collect them. Release in the same grid for Island and bulk actions, or select another Space and drop to move. Tap the original Space to cancel. Private stacks stay Private.
 - Grid, list, pinned and start-page tabs share an animated focus outline with an increased-contrast variant.
