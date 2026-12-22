@@ -5,7 +5,9 @@
 1. [WebTab](../Poyolu/WebTab.swift) resolves the per-site preference first. An explicit Off takes precedence over the global default. When Dark Page is on, [PoyoluPageAppearance](../Poyolu/Design/PoyoluPageAppearance.swift) gives the web view, overscroll and scroll view the chosen dark canvas together, without an implicit animation. Browser chrome follows that canvas.
 2. [PageScripts](../Poyolu/PageScripts.swift) inspects the document in Poyolu's isolated content world. A site that already paints a dark background keeps its own colours. A light document needs a filter. AMOLED black and Tinted black use separate cached script sources. A transparent page can use a white base behind the filter. The native canvas stays dark in either case.
 
-Keep these decisions separate. Updating the filter must never reset the backing colour, even briefly. Never remove a filter for one frame to sample the next.
+Keep these decisions separate. Updating the filter must never reset the backing colour to white, even briefly. Never remove a filter for one frame to sample the next.
+
+For a committed website that is already dark, use the actual opaque dark background reported by the existing isolated appearance controller for the WebKit and safe-area canvas. Keep the selected shade before commit, on converted light documents and on ambiguous/transparent backgrounds. Bind reports to the committed document revision, discard stale or bright reports, and keep the same toolbar and safe-area clearance. Reuse the existing style observer; no scrolling listener, capture, blur or additional recurring style reads. This prevents a differently tinted strip at the status bar and home indicator.
 
 ## Navigation and recovery
 
