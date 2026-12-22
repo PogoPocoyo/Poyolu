@@ -8,7 +8,7 @@ Start in a clean checkout at the repository root. The release and simulator work
 | --- | --- | --- |
 | [Release and core](../.github/workflows/validate-efficiency.yml) | Swift package, page scripts, filter fixtures, Settings benchmark, shared controls and physical iPhone build | Check both jobs. An IPA can exist even when a test has failed. |
 | [Dark Page](../.github/workflows/dark-page.yml) | WebKit and Chromium, both shades, served from loopback | Compare the actual filter state, canvas pixels and media colours. Check restoration, cleanup and zero extra colour reads during ordinary feed updates. |
-| [Interface](../.github/workflows/visual-checks.yml) | iPhone 15 Pro Max, dark appearance, default and accessibility text, seven screenshots and two recordings with final stills | Inspect the images as well as the numeric checks. Download the visuals within seven days. |
+| [Interface](../.github/workflows/visual-checks.yml) | iPhone 15 Pro Max, dark appearance, default and accessibility text, eleven screenshots and two recordings with final stills | Inspect the images as well as the numeric checks. Download the visuals within seven days. |
 
 App changes on `build/poyolu-efficiency` trigger simulator checks. The browser suite also watches the appearance code and its fixture. Markdown changes alone do not build an IPA. Keep these triggers in sync when moving code or changing the active branch.
 
@@ -80,3 +80,11 @@ On an iPhone, use synthetic sites with different icons, editable forms and a tes
 3. Hold a card, tap others out of order, tap a Space, then release over its grid. Verify the same forms, order, pin positions and whole and partial island membership. Repeat with a tap back to the source, an interrupted hold and a release outside the grid. Each cancellation must leave both Spaces unchanged.
 4. Check pinned cards, the page menu, share sheet, back history, Library and suggestions. Look for a globe when no valid icon exists. Verify grid and list titles omit the icon and profile. Visit a distinct icon in Private and check that it never enters the normal cache or restored session.
 5. On a site without a saved exception, set distinct cookie and local storage values in normal and Private tabs. With sharing off a second Private tab starts empty. With sharing on it sees only the Private values. Test link previews, closing one tab, closing the final page with a blank start page left, bulk close and Close All. Reopen immediately and check that only normal data survived. Check cancellation of the reload prompt and confirm saved exceptions pause while sharing is on.
+
+## Overview update checks
+
+Run the core tests with the filter fixture. The hold tests cover stable identity, same-grid selection, explicit cancellation, missing IDs and Private boundaries. The network fixture exercises actual files and a synthetic URL transport on Linux and macOS. Check both the reported outcome and file contents. The native WebKit cookie test runs only on Apple platforms.
+
+The simulator fixture now drives begin, change, reverse, cancel and commit through the production pinch handler on a long loopback page. It attempts to change WebKit's offset while locked, checks the retained form, scroll offset and view identity, and verifies the underlying colour against the document. It also decodes a legacy shortcut and checks other toolbar fields. Review the pinch, Appearance, profile popover and Downloads captures manually. No simulator hook or synthetic download is installed in the Release app.
+
+A scripted phase sequence does not reproduce UIKit's real two-finger recognizer negotiation. Check web page panning, grid momentum, rapid re-entry and the drag stack with physical touches. Measure power, retained WebKit memory and ProMotion frame pacing on the phone.

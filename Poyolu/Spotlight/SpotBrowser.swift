@@ -68,6 +68,7 @@ struct SpotBrowser: View {
     /// then the page itself is the card.
     @State private var pageLanded = false
     @State private var flight = UUID()
+    @State private var waitingForThumbnail: UUID?
     @State private var opening: CardCover?
     @State private var landingProgress: CGFloat = 0
     @Environment(\.scenePhase) private var browserPhase
@@ -228,8 +229,13 @@ struct SpotBrowser: View {
             else if mode != .tabs { landingProgress = 0 }
         }
         .onChange(of: model.isPrivateLocked) { _, locked in
-            if locked { model.selectedWebTab?.endOverviewPinch() }
-            if locked { opening = nil; flight = UUID(); pageLanded = mode == .tabs }
+            if locked {
+                model.selectedWebTab?.endOverviewPinch()
+                opening = nil
+                waitingForThumbnail = nil
+                flight = UUID()
+                pageLanded = mode == .tabs
+            }
         }
         .onChange(of: model.tabs.selectedID) { old, _ in
             if let old { model.webTab(for: old)?.endOverviewPinch() }
@@ -241,6 +247,7 @@ struct SpotBrowser: View {
         .onChange(of: mode) { old, new in
             if new == .home && old != .search { replayStrip() }
             if new != .home { revealed = false }
+            waitingForThumbnail = nil
             if new == .tabs {
                 opening = nil
                 let token = UUID()
@@ -250,16 +257,27 @@ struct SpotBrowser: View {
                     landingProgress = 1
                 } completion: {
                     guard flight == token, mode == .tabs else { return }
-                    if id == model.tabs.selectedID, model.selectedWebTab?.snapshot == nil { model.selectedWebTab?.captureSnapshot(force: true) }
-                    var instant = Transaction()
-                    instant.disablesAnimations = true
-                    withTransaction(instant) { pageLanded = true }
+                    if id == model.tabs.selectedID, let tab = model.selectedWebTab,
+                       tab.snapshot == nil, !simpleMotion, !tab.transitionFailed {
+                        waitingForThumbnail = token
+                    } else {
+                        landPage(token)
+                    }
                 }
             } else {
                 landingProgress = 0
                 if new != .page { opening = nil }
                 if pageLanded { unland() }
             }
+        }
+        .onChange(of: waitingForThumbnail != nil && model.selectedWebTab?.snapshot != nil) { _, available in
+            if available, let token = waitingForThumbnail { landPage(token) }
+        }
+        .task(id: waitingForThumbnail) {
+            // Bound the wait if WebKit fails to return the first image.
+            guard let token = waitingForThumbnail else { return }
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            landPage(token)
         }
         .background {
             if let webTab = model.selectedWebTab {
@@ -486,8 +504,17 @@ struct SpotBrowser: View {
 
     // MARK: Navigation
 
-    /// A tab card was tapped: the page grows out of it.
-    /// The page takes over from its card again, at once, before it grows.
+    /// Exchange the live view and the thumbnail in one transaction.
+    private func landPage(_ token: UUID) {
+        guard flight == token, mode == .tabs else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            waitingForThumbnail = nil
+            pageLanded = true
+        }
+    }
+
     private func unland() {
         var instant = Transaction()
         instant.disablesAnimations = true
@@ -499,6 +526,7 @@ struct SpotBrowser: View {
     private func openFromCard(_ id: UUID, _ rect: CGRect) {
         guard let record = model.tabs.tab(id), !record.isPrivate || !model.isPrivateLocked else { return }
         let token = UUID()
+        waitingForThumbnail = nil
         flight = token
         let image = model.webTab(for: id)?.snapshot ??
             (record.isPrivate ? nil : PageShots.shared.image(for: record.url, profileID: record.profileID))

@@ -62,7 +62,7 @@ inject("DownloadManager", "    func publicFile(_ url: URL) {", """
             if state == .failed { file.reason = "Transfer interrupted" }
             if phase == .running {
                 activeProgress[file.id] = 0.58
-                details[file.id] = "58 MB of 100 MB · 3 MB/s · ~14s left"
+                details[file.id] = Readout(size: "58 MB of 100 MB", status: "58 MB of 100 MB · 3 MB/s · ~14s left", sampledAt: ProcessInfo.processInfo.systemUptime)
             }
             list.add(file, mode: .normal)
         }

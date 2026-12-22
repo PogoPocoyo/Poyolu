@@ -46,3 +46,11 @@ Synthetic iPhone 15 Pro Max captures at default text size, reduced to one image 
 [Review the large-text layout](VisualReferences/large.jpg) and [compare with the previous design](DesignDecisions.md). The address example above shows the keyboard after setup. The [automation reference](VisualReferences/suggestions.jpg) includes the system’s first-run keyboard prompt.
 
 For intentional changes record the reason, inspect the old and new captures side by side and replace only the affected references. See [UI validation](UIValidation.md).
+
+## Accent, profiles and downloads
+
+Use the app tint for active controls, the shared `TabFocusRing` for tab focus and semantic colours for destructive actions. Keep checkmarks and accessible selection traits alongside colour. The ring is an overlay with a dark keyline. Increase Contrast thickens its stroke without changing layout. Preserve site branding, the Private indication and user-selected Space colours.
+
+Use `ProfileDropdown` for the start capsule, menu header and Settings row. The system popover owns its presentation material. The start button uses interactive glass and its normal fallback. Each profile has a context menu and a visible management button for people who cannot long-press.
+
+Downloads uses one inset grouped list under the Library segments. Keep queue configuration collapsed initially. Put the primary action beside each filename and additional commands in its actions menu. Resolve folder access only after the user chooses a file action.

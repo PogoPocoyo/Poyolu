@@ -18,6 +18,7 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     private var replacingPartial = false
     private var replacementTag: String?
     private var pendingReplacement = false
+    private var pendingAppend = false
     private let progress: @Sendable (Int64, Int64) -> Void
     private let done: @Sendable (Outcome) -> Void
     private var file: URL { folder.appendingPathComponent("partial") }
@@ -127,7 +128,7 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
                 return
             case .append(let size):
                 total = size
-                recovery(.resumed)
+                pendingAppend = true
             case .restart:
                 outcome = .restart
                 completionHandler(.cancel); return
@@ -168,8 +169,13 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         }
         do {
             if pendingReplacement { try installReplacement(data) }
-            else if let handle { try handle.write(contentsOf: data) }
-            else { dataTask.cancel(); return }
+            else if let handle {
+                try handle.write(contentsOf: data)
+                if pendingAppend {
+                    pendingAppend = false
+                    recovery(.resumed)
+                }
+            } else { dataTask.cancel(); return }
             received += Int64(data.count)
             let now = ProcessInfo.processInfo.systemUptime
             if now - last >= 0.25 { progress(received, total); last = now }
@@ -185,6 +191,10 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
             try handle?.close()
         } catch { outcome = .failed(nil, nil, nil) }
         if handle != nil { progress(received, total) }
+        if lock.withLock({ cancelled }), total < 0 || received != total {
+            done(.failed(nil, NSURLErrorCancelled, nil))
+            return
+        }
         if let outcome { done(outcome); return }
         if let error {
             let ns = error as NSError

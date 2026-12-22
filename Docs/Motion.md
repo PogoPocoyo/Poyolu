@@ -42,3 +42,7 @@ Test both address bar positions. Type slowly, paste a URL, delete quickly, type 
 Use the measured card frame and the selected tab's live image before any saved page preview. The page host retains ownership of the document. A single temporary cover follows the page until an after-screen-updates snapshot completes. Ignore callbacks from older flights. Reduce Motion and Low Power Mode bypass the zoom. Stack previews are capped at two behind the held card. No app-generated feedback on tab or Space changes.
 
 Use a real iPhone to test two-finger drops, repeated reversals, content-process loss, Low Power Mode and the adaptive refresh rate. Compare sustained CPU, GPU, memory, energy and hitch traces against Glass 50862994419. Simulator recordings do not establish those numbers.
+
+### Interactive overview
+
+Interpolate the page transform, clipping and grid reveal with the same pinch progress. Avoid a spring during direct manipulation. Use the shared card curve to settle and the existing fade for the simplified path. A pickup travels from its hit frame to the stack without fading a second instance out of the source. Keep at most two trailing previews. Under Reduce Motion or Low Power Mode, transfer ownership directly and fade only selection emphasis.

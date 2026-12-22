@@ -76,3 +76,9 @@ A second finger can add or remove cards and preview a destination Space. Keep th
 Grid and list titles omit the site tile and profile name. Site icons elsewhere come from visited pages. A neutral globe covers missing or blocked images, including pages that have yet to load in this launch. The browser holds icons in memory and gives every Private web view its own cache.
 
 Shared Incognito website data must expire, even for sites with saved exceptions. Pause those exceptions while sharing is enabled and keep their saved stores intact. Ask before changing modes with open Private pages because WebKit requires new web views.
+
+## December 2026 · Live overview and recovery
+
+A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A same-Space release feeds the same selection used by Island headers.
+
+A native popover can host individual context menus and an accessible management button on each profile row. The Downloads screen lives in Library, where people actually open it. Use a single list so pause, file sharing and removal semantics cannot diverge between two implementations. See [architecture](Architecture.md) for the state boundaries.
