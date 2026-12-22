@@ -5,7 +5,10 @@ import WebKit
 /// canvas from the first request until a different appearance is committed.
 struct PoyoluPageAppearance: Equatable {
     var shade: DarkShade? = nil
-    var background: UIColor? { shade?.color }
+    // Only a committed, already-dark document can supply a native colour.
+    // New navigations and converted light pages use the selected shade.
+    var nativeCanvas: UIColor? = nil
+    var background: UIColor? { shade == nil ? nil : (nativeCanvas ?? shade?.color) }
 
     @MainActor func apply(to webView: WKWebView) {
         let color = background
