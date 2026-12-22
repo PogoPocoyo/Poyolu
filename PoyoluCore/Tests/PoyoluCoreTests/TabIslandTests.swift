@@ -2,8 +2,8 @@ import XCTest
 @testable import PoyoluCore
 
 @available(macOS 14, *)
-final class TabIslandTests: XCTestCase {
-    func testLargeUndoKeepsOrderSelectionAndCollapsedMembership() async throws {
+final class BulkCloseTests: XCTestCase {
+    func testLargeUndoKeepsOrderSelection() async throws {
         try await MainActor.run {
             let suite = UUID().uuidString
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -16,18 +16,22 @@ final class TabIslandTests: XCTestCase {
             let ids = Set(pages.map(\.id))
             store.select(pages[9].id)
             spaces.reconcile(store, profiles: profiles)
-            spaces.group(ids, in: space, name: "  Research  ")
-            let island = try XCTUnwrap(spaces.islands(in: space).first)
-            XCTAssertEqual(island.name, "Research")
-            spaces.toggleIsland(island.id)
+            // A legacy collapsed group must never hide pages after upgrading.
+            let key = "poyolu.spaces.v1"
+            let data = try XCTUnwrap(defaults.data(forKey: key))
+            var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let group: [String: Any] = ["id": UUID().uuidString, "name": "Research",
+                "spaceID": space.uuidString, "members": ids.map { $0.uuidString }, "collapsed": true]
+            legacy["islands"] = [group]
+            defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: key)
             let saved = ProfileSpaces(defaults: defaults)
+            XCTAssertEqual(saved.assignment, spaces.assignment)
+            XCTAssertEqual(saved.currentID, space)
             saved.reconcile(store, profiles: profiles)
-            XCTAssertTrue(try XCTUnwrap(saved.islands(in: space).first).collapsed)
             let batch = try XCTUnwrap(TabCloseBatch(closing: ids, in: store, profileID: nil, spaceID: space,
-                assignment: saved.assignment, pinned: [], islands: saved.islands(in: space)))
+                assignment: saved.assignment, pinned: []))
             store.closeBatch(batch, assignment: saved.assignment)
             saved.reconcile(store, profiles: profiles)
-            XCTAssertTrue(saved.islands(in: space).isEmpty)
             XCTAssertEqual(store.tabs.count, 1)
             XCTAssertNil(store.selected?.url)
             XCTAssertFalse(store.undoBatch(batch, profileID: UUID(), assignment: saved.assignment))
@@ -36,11 +40,7 @@ final class TabIslandTests: XCTestCase {
             saved.reconcile(store, profiles: profiles)
             XCTAssertEqual(store.tabs, pages)
             XCTAssertEqual(store.selectedID, pages[9].id)
-            XCTAssertEqual(saved.islands(in: space), batch.islands)
             XCTAssertFalse(store.undoBatch(batch, profileID: nil, assignment: saved.assignment))
-            let layout = TabIslandLayout(tabs: Array(pages.reversed()), islands: batch.islands)
-            XCTAssertEqual(layout.sections.first?.tabs, Array(pages.reversed()))
-            XCTAssertEqual(TabIslandLayout(tabs: pages, islands: []).loose, pages)
         }
     }
 
@@ -58,7 +58,7 @@ final class TabIslandTests: XCTestCase {
         let old = store.tabs
         let locations = [pinned.id: space, a.id: space, b.id: space, other.id: space, elsewhere.id: UUID()]
         let batch = try XCTUnwrap(TabCloseBatch(closing: ids, in: store, profileID: nil, spaceID: space,
-            assignment: locations, pinned: [pinned.id], islands: []))
+            assignment: locations, pinned: [pinned.id]))
         XCTAssertEqual(batch.pages, [a, b])
         store.closeBatch(batch, assignment: locations)
         XCTAssertEqual(store.tabs, [pinned, other, secret, elsewhere])
@@ -69,53 +69,12 @@ final class TabIslandTests: XCTestCase {
         XCTAssertEqual(store.selectedID, b.id)
         store.select(secret.id)
         XCTAssertNil(TabCloseBatch(closing: ids, in: store, profileID: nil, spaceID: space,
-            assignment: locations, pinned: [], islands: []))
+            assignment: locations, pinned: []))
         store.closePrivateSelection(ids)
         XCTAssertTrue(store.selected?.isPrivate == true)
         XCTAssertNil(store.selected?.url)
         XCTAssertNil(store.tab(secret.id))
         XCTAssertEqual(store.tabs(in: .normal).count, 6)
-    }
-
-    func testMovesRegroupPinAndProfileBoundaries() async throws {
-        try await MainActor.run {
-            let suite = UUID().uuidString
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let spaces = ProfileSpaces(defaults: defaults)
-            var profiles = SignInProfiles()
-            let work = try XCTUnwrap(profiles.add("Office"))
-            let start = spaces.currentID
-            let dest = spaces.addSpace(named: "Media").id
-            var store = TabStore()
-            let url = URL(string: "https://example.org")
-            let a = store.open(url: url, mode: .normal).id
-            let b = store.open(url: url, mode: .normal).id
-            let c = store.open(url: url, mode: .normal).id
-            let privateID = store.open(url: url, mode: .private).id
-            let other = store.open(url: url, mode: .normal, profileID: work).id
-            spaces.reconcile(store, profiles: profiles)
-            spaces.group([a,b,privateID,other], in: start, name: "One")
-            let island = try XCTUnwrap(spaces.islands(in: start).first)
-            XCTAssertEqual(island.members, [a,b])
-            spaces.group([a,c], in: start, name: "Two")
-            spaces.group([c], in: start, name: "", addingTo: island.id)
-            XCTAssertEqual(spaces.islands(in: start).map(\.members), [[b,c], [a]])
-            spaces.moveSelection([b,c], from: start, to: dest)
-            XCTAssertEqual(spaces.islands(in: dest).first?.id, island.id)
-            spaces.moveSelection([b], from: dest, to: start)
-            XCTAssertEqual(spaces.islands(in: dest).first?.members, [c])
-            spaces.remove(dest)
-            XCTAssertEqual(spaces.islands(in: start).count, 2)
-            spaces.ungroup([c], in: start)
-            XCTAssertEqual(spaces.islands(in: start).count, 1)
-            profiles.prefer(work)
-            spaces.reconcile(store, profiles: profiles)
-            XCTAssertTrue(spaces.islands(in: start).isEmpty)
-            spaces.group([a,other], in: spaces.currentID, name: "Work")
-            XCTAssertEqual(spaces.islands(in: spaces.currentID).first?.members, [other])
-            XCTAssertEqual(store.tabs.count, 5)
-        }
     }
 
     func testUndoDoesNotDeleteNavigatedFallback() throws {
@@ -124,7 +83,7 @@ final class TabIslandTests: XCTestCase {
         let a = store.open(url: URL(string: "https://first.example"), mode: .normal)
         var locations = [a.id: space]
         let batch = try XCTUnwrap(TabCloseBatch(closing: [a.id], in: store, profileID: nil, spaceID: space,
-            assignment: locations, pinned: [], islands: []))
+            assignment: locations, pinned: []))
         store.closeBatch(batch, assignment: locations)
         let next = try XCTUnwrap(store.selectedID)
         locations[next] = space
