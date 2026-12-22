@@ -133,11 +133,39 @@ struct LibraryView: View {
             BookmarksSection(open: openPage)
         case .downloads:
             let records = model.downloads.list.records
+            SpotGroup {
+                QueueControls().padding(.horizontal, PoyoluSpacing.screen).padding(.vertical, 8)
+            }.padding(.bottom, 12)
             if records.isEmpty {
                 empty("No downloads", "Files you download in normal tabs show up here.")
             } else {
                 SpotGroup {
                     ForEach(records) { record in
+                        if record.state == .inProgress || record.state == .failed {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(record.filename).font(PoyoluTypography.result).lineLimit(2)
+                                    if record.state == .inProgress {
+                                        TransferStatus(record: record).font(.caption).foregroundStyle(Spot.secondary)
+                                    } else {
+                                        Text(record.reason ?? "Failed").font(.caption).foregroundStyle(Spot.secondary)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                                if record.state == .inProgress || model.downloads.canRetry(record) {
+                                    TransferActions(record: record)
+                                }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .frame(minHeight: 60)
+                            .contextMenu {
+                                if record.state == .failed {
+                                    Button("Remove from List", role: .destructive) { model.downloads.removeEntry(record.id) }
+                                } else {
+                                    Button("Cancel Download", role: .destructive) { model.downloads.cancel(record.id) }
+                                }
+                            }
+                        } else {
                         row(title: record.filename, subtitle: AddressResolver.displayHost(for: record.sourceURL),
                             meta: meta(record), symbol: record.filename.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc",
                             trailingSpace: record.state == .inProgress ? 38 : 0) {
@@ -152,11 +180,6 @@ struct LibraryView: View {
                             }
                         }
                         .contextMenu {
-                            if record.state == .inProgress {
-                                Button(role: .destructive) { model.downloads.cancel(record.id) } label: {
-                                    Label("Cancel Download", systemImage: "xmark.circle")
-                                }
-                            } else {
                                 Button { model.downloads.removeEntry(record.id) } label: {
                                     Label("Remove from List", systemImage: "minus.circle")
                                 }
@@ -166,19 +189,7 @@ struct LibraryView: View {
                                         Label("Delete File…", systemImage: "trash")
                                     }
                                 }
-                            }
                         }
-                        .overlay(alignment: .trailing) {
-                            if record.state == .inProgress {
-                                Button { model.downloads.cancel(record.id) } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(Spot.secondary)
-                                        .frame(width: 44, height: 44)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Cancel download")
-                                .padding(.trailing, 4)
-                            }
                         }
                     }
                 }

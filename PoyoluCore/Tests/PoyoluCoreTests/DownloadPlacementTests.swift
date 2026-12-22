@@ -126,3 +126,57 @@ extension DownloadPlacementTests {
         XCTAssertEqual(list.records.first?.transfer, .paused)
     }
 }
+
+#if canImport(Darwin)
+private final class FileFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "download.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        let range = request.value(forHTTPHeaderField: "Range")
+        let tag = request.value(forHTTPHeaderField: "If-Range")
+        XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(range, "bytes=3-")
+        XCTAssertEqual(tag, "\"v1\"")
+        let replace = url.path == "/replace"
+        let payload = Data((replace ? "fresh" : "def").utf8)
+        let headers = ["ETag": url.path == "/valid" ? "\"v1\"" : "\"v2\"",
+                       "Content-Range": "bytes 3-5/6", "Content-Type": "application/octet-stream",
+                       "Content-Length": String(payload.count)]
+        let response = HTTPURLResponse(url: url, statusCode: replace ? 200 : 206,
+                                       httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension DownloadPlacementTests {
+    func testRealPartialFileHandlingWithOfflineTransport() async throws {
+        for (name, expected) in [("valid", "abcdef"), ("replace", "fresh"), ("mismatch", "abc")] {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let path = folder.appendingPathComponent("partial")
+            try Data("abc".utf8).write(to: path)
+            let version = PublicTransfer.Version(tag: "\"v1\"", size: 6)
+            try JSONEncoder().encode(version).write(to: folder.appendingPathComponent("version.json"))
+            let completed = expectation(description: name)
+            let transfer = PublicTransfer(url: URL(string: "https://download.invalid/\(name)")!,
+                                          folder: folder, transport: FileFixture.self, progress: { _, _ in }) { result in
+                switch result {
+                case .complete: XCTAssertNotEqual(name, "mismatch")
+                case .failed: XCTAssertEqual(name, "mismatch")
+                case .restart: XCTFail("Unexpected restart")
+                }
+                completed.fulfill()
+            }
+            transfer.start(reset: false)
+            await fulfillment(of: [completed], timeout: 8)
+            XCTAssertEqual(try Data(contentsOf: path), Data(expected.utf8))
+        }
+    }
+}
+#endif

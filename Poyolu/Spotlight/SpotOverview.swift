@@ -148,6 +148,7 @@ struct SpotOverview: View, Equatable {
     /// every tab that matches the search.
     private var gridTabs: [TabRecord] {
         let needle = query.trimmingCharacters(in: .whitespaces)
+        if isPrivate && model.isPrivateLocked { return tabs }
         if !needle.isEmpty {
             let pool = isPrivate ? model.tabs.tabs(in: .private) : model.activeNormalTabs
             return pool.filter { $0.url != nil }.filter {
@@ -170,7 +171,7 @@ struct SpotOverview: View, Equatable {
         model.selectedMode == .private ? .privateTabs : .space(model.spaces.currentID)
     }
 
-    var body: some View {
+    private var switcherLayers: some View {
         ZStack(alignment: .topLeading) {
             Color.black.opacity(isPrivate ? 0.7 : 0.28)
                 .frame(width: W, height: H)
@@ -217,6 +218,10 @@ struct SpotOverview: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
+    }
+
+    private var spaceDialogs: some View {
+        switcherLayers
         .sheet(isPresented: $reviewing) {
             if case .space(let id) = shown {
                 TabReviewSheet(space: id) { ids, days, archive in
@@ -242,6 +247,10 @@ struct SpotOverview: View, Equatable {
         .onChange(of: moveNotice) { _, token in movingUndo = token != nil }
         .onChange(of: model.isShowingTabSwitcher) { _, _ in spaceMenu = nil; movingUndo = false }
 
+    }
+
+    private var editingDialogs: some View {
+        spaceDialogs
         .alert(renamingNew ? "New Tab Group" : "Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.words)
@@ -258,9 +267,13 @@ struct SpotOverview: View, Equatable {
                 .disabled(islandName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) { editingIsland = nil }
         }
-        .confirmationDialog("Close selected tabs?", isPresented: Binding(
+    }
+
+    private var closeConfirmation: some View {
+        editingDialogs
+        .confirmationDialog("Close selected tabs?", isPresented: Binding<Bool>(
             get: { !pendingClose.isEmpty }, set: { if !$0 { pendingClose = [] } }
-        ), titleVisibility: .visible, presenting: pendingClose.isEmpty ? nil : pendingClose) { ids in
+        ), titleVisibility: .visible, presenting: pendingClose.isEmpty ? nil : pendingClose) { (ids: Set<UUID>) in
             Button("Close \(ids.count) " + (ids.count == 1 ? "Tab" : "Tabs"), role: .destructive) {
                 closePicked(ids)
             }
@@ -268,6 +281,10 @@ struct SpotOverview: View, Equatable {
         } message: { _ in
             Text(isPrivate ? "Private tabs cannot be recovered." : "Undo restores pages and their order. Unsaved form edits may be lost.")
         }
+    }
+
+    var body: some View {
+        closeConfirmation
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
             resetSelection()
             undoNotice = nil
@@ -300,7 +317,9 @@ struct SpotOverview: View, Equatable {
         .onChange(of: overviewSize) { _, _ in cancelLift() }
         .onChange(of: layout) { _, _ in cancelLift() }
         .onChange(of: canReorder) { _, _ in cancelLift() }
-        .onChange(of: model.isPrivateLocked) { _, locked in if locked && isPrivate { cancelLift(); resetSelection() } }
+        .onChange(of: model.isPrivateLocked) { _, locked in
+            if locked && isPrivate { cancelLift(); resetSelection(); query = ""; searching = false; menuTab = nil }
+        }
         .onChange(of: tabs.isEmpty, initial: true) { _, empty in showsTabsChanged(!empty) }
         .onChange(of: shown, initial: true) { _, section in
             resetSelection()

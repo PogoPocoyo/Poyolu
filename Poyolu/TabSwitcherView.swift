@@ -25,6 +25,7 @@ struct TabSwitcherView: View {
     @State private var slideForward = true
     @State private var renaming: SpaceStore.Space?
     @State private var nameText = ""
+    @State private var removing: UUID?
     @State private var isAddingSpace = false
     /// How far the screen has been dragged back from the left edge.
     @State private var backDrag: CGFloat = 0
@@ -75,7 +76,15 @@ struct TabSwitcherView: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .onAppear { appeared = true }
-        .sensoryFeedback(.selection, trigger: shown)
+        .confirmationDialog("Delete Space and move its contents?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { id in
+            ForEach(model.spaces.spaces.filter { $0.id != id }) { target in
+                Button("Move to " + target.name + " and Delete", role: .destructive) {
+                    model.removeSpace(id, relocatingTo: target.id)
+                    show(.space(target.id))
+                }
+            }
+        }
         .alert("Rename Tab Group", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $nameText)
             Button("Save") {
@@ -343,8 +352,7 @@ struct TabSwitcherView: View {
                     }
                     if model.spaces.spaces.count > 1 {
                         Button(role: .destructive) {
-                            show(.space(model.spaces.spaces.first { $0.id != space.id }?.id ?? space.id))
-                            withAnimation(.poyoluMorph) { model.removeSpace(space.id) }
+                            removing = space.id
                         } label: {
                             Label("Delete Tab Group (Tabs Move)", systemImage: "trash")
                         }

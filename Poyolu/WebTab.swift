@@ -1270,8 +1270,8 @@ extension WebTab: UIScrollViewDelegate {
         let delta = offset - lastScrollOffset
         let next = offset <= 1 ? 0 : min(1, max(0, toolbarProgress + delta / 64))
         if next != toolbarProgress { toolbarProgress = next }
-        if next >= 0.75 { isScrollingDown = true }
-        if next <= 0.25 { isScrollingDown = false }
+        if next >= 0.75, !isScrollingDown { isScrollingDown = true }
+        if next <= 0.25, isScrollingDown { isScrollingDown = false }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {

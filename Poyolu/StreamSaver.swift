@@ -52,6 +52,31 @@ final class StreamSaver: NSObject, AVAssetDownloadDelegate {
         task.resume()
     }
 
+    /// Reattach surviving ordinary asset tasks without starting a second copy.
+    /// An expired private session never creates a history or recovery record.
+    func reconcile(_ records: [DownloadRecord], completion: @escaping @MainActor ([UUID]) -> Void) {
+        session.getAllTasks { tasks in
+            DispatchQueue.main.async {
+                var restored = [UUID]()
+                for case let task as AVAssetDownloadTask in tasks {
+                    if self.lock.withLock({ self.jobs[task.taskIdentifier] != nil }) { continue }
+                    guard let description = task.taskDescription, let id = UUID(uuidString: description),
+                          let record = records.first(where: { $0.id == id }) else {
+                        task.cancel()
+                        continue
+                    }
+                    if task.state == .running { task.suspend() }
+                    self.lock.withLock {
+                        self.live[id] = task
+                        self.jobs[task.taskIdentifier] = Job(id: id, title: (record.filename as NSString).deletingPathExtension)
+                    }
+                    restored.append(id)
+                }
+                completion(restored)
+            }
+        }
+    }
+
     func cancel(_ id: UUID) {
         session.getAllTasks { tasks in
             let key = self.lock.withLock { self.jobs.first { $0.value.id == id }?.key }
