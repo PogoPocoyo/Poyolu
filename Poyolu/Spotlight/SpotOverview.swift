@@ -739,7 +739,7 @@ struct SpotOverview: View, Equatable {
                 if swipes.active == tab.id { swipes.end(tab.id) }
             }
             .offset(x: swipes.offset(tab.id))
-            .opacity(swipes.exiting(tab.id) ? 0 : max(0, 1 - abs(swipes.offset(tab.id)) / max(1, W * 0.8)))
+            .opacity(swipes.exiting(tab.id) ? 0 : max(0, 1.0 - Double(abs(swipes.offset(tab.id)) / max(1, W * 0.8))))
             .contentShape(Rectangle())
             .onTapGesture {
                 if dragID == nil, let frame = cardFrames[tab.id] { open(tab.id, frame) }
