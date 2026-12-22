@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: b8083f5892ceddcc6f9366bac926d083cee47f10
+          ref: d2c3184d5145772d92986552a555203e73b2fe53
       - name: Release build
         run: |
           set -o pipefail
@@ -29,7 +29,7 @@ jobs:
           test -x Payload/Poyolu.app/Poyolu
           test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
           /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string b8083f5892ceddcc6f9366bac926d083cee47f10" Payload/Poyolu.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string d2c3184d5145772d92986552a555203e73b2fe53" Payload/Poyolu.app/Info.plist
           zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
           unzip -tq *.ipa
           shasum -a 256 *.ipa
