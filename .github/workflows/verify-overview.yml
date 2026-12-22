@@ -11,10 +11,10 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
+          ref: 13b1eb727688dde4611e3651b608d683d7209f99
       - name: Release build
         run: |
           set -o pipefail
@@ -29,7 +29,7 @@ jobs:
           test -x Payload/Poyolu.app/Poyolu
           test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
           /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca" Payload/Poyolu.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 13b1eb727688dde4611e3651b608d683d7209f99" Payload/Poyolu.app/Info.plist
           zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
           unzip -tq *.ipa
           shasum -a 256 *.ipa
@@ -43,10 +43,10 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
+          ref: 13b1eb727688dde4611e3651b608d683d7209f99
       - name: Check design rules and benchmark Settings search
         run: python3 Scripts/check-design.py --benchmark
       - name: Test core with the uBlock filters subscription
@@ -68,12 +68,12 @@ jobs:
           node Support/test-page-observers.js
   simulator:
     runs-on: macos-15-intel
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: 9a24ae6e5a771ba426ff2c9a34e049d1af3e60ca
+          ref: 13b1eb727688dde4611e3651b608d683d7209f99
       - name: Capture iPhone screens and run visual checks
         run: bash Scripts/visual-checks.sh
       - uses: actions/upload-artifact@v4
@@ -83,3 +83,27 @@ jobs:
           path: visuals/
           retention-days: 7
           if-no-files-found: warn
+
+  appearance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: 13b1eb727688dde4611e3651b608d683d7209f99
+      - name: Validate page appearance on offline fixtures
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          source "$RUNNER_TEMP/browser/bin/activate"
+          pip install -q playwright==1.55.0 pillow==11.3.0
+          if [[ "${{ matrix.engine }}" == webkit ]]; then
+            python3 -m playwright install --with-deps webkit
+            ENGINE=webkit python3 Scripts/test-appearance.py
+          else
+            CHROME_BIN="$(command -v google-chrome)" python3 Scripts/test-appearance.py
+          fi

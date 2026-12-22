@@ -92,6 +92,7 @@ async function main() {
         '--remote-debugging-port=0', '--user-data-dir=' + path.join(dir, 'profile'),
         pathToFileURL(file).href
     ], {stdio: ['ignore', 'ignore', 'pipe']});
+    const closed = new Promise(resolve => child.once('close', resolve));
     let diagnostics = '';
     child.stderr.on('data', data => diagnostics += data);
     let launchError;
@@ -132,8 +133,14 @@ async function main() {
         console.log(result);
     } finally {
         socket?.close();
-        child.kill();
-        fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
+        // Chrome flushes its profile during shutdown. Wait for its pipes to
+        // close before removing the tree or its helpers can recreate files.
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+            child.kill();
+            const force = setTimeout(() => child.kill('SIGKILL'), 5000);
+            try { await closed; } finally { clearTimeout(force); }
+        }
+        await fs.promises.rm(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100});
     }
 }
 
