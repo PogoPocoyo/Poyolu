@@ -298,6 +298,8 @@ enum PageScripts {
             .replacingOccurrences(of: "__INVERT__", with: String(shade.invert))
     }
 
+    static let nativeCanvasMessage = "poyoluNativeCanvas"
+
     static let darkPageSource = #"""
     (() => {
       const key = '__poyoluAppearance', mode = '__SHADE__';
@@ -315,6 +317,25 @@ enum PageScripts {
       const white = 'html{background-color:#fff!important}';
       let stopped = false, pending = true, root, body, timer, frame, fallback = false;
       let applied = '', lastCheck = -Infinity, burst = 0;
+      // Only the host binds a committed document revision. Keep the latest
+      // resolved native colour in memory; send changes, never scroll events.
+      let canvasToken = null, nativeCanvas = null, lastCanvas = undefined;
+      function reportCanvas() {
+        if (canvasToken == null) return;
+        const signature = JSON.stringify(nativeCanvas);
+        if (signature === lastCanvas) return;
+        try {
+          const handler = globalThis.webkit?.messageHandlers?.poyoluNativeCanvas;
+          if (!handler) return;
+          handler.postMessage({ token: canvasToken, rgb: nativeCanvas });
+          lastCanvas = signature;
+        } catch (_) {}
+      }
+      function bindCanvas(token) {
+        canvasToken = token;
+        lastCanvas = undefined;
+        reportCanvas();
+      }
       const events = new AbortController();
       const options = { signal: events.signal };
       const theme = matchMedia('(prefers-color-scheme: dark)');
@@ -327,8 +348,12 @@ enum PageScripts {
         if (!value.startsWith('rgb')) return null;
         const c = value.match(/[\d.]+/g)?.map(Number);
         if (!c || c.length < 3 || (c.length > 3 && c[3] < 0.1)) return null;
-        return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2];
+        return c;
       };
+      const luminance = c => c == null ? null : 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2];
+      const opaqueDark = c => c != null && (c.length === 3 || c[3] === 1) &&
+        c.slice(0,3).every(v => Number.isFinite(v) && v >= 0 && v <= 255) &&
+        luminance(c) < 115 ? c.slice(0,3) : null;
       const attrs = { attributes:true, attributeFilter:
         ['class','style','data-theme','data-mode','data-color-scheme','data-dark-mode','color-scheme'] };
       function resolve() {
@@ -354,12 +379,17 @@ enum PageScripts {
           if (pending || fallback) write('');
           pending = false;
           const canvas = color(root);
-          const lum = color(body) ?? canvas;
+          const bodyColor = color(body);
+          const lum = luminance(bodyColor) ?? luminance(canvas);
           const scheme = getComputedStyle(root).colorScheme;
           const native = lum != null ? lum < 115 :
             (scheme.split(/\s+/).includes('dark') && (theme.matches || !scheme.includes('light')));
           fallback = !native && canvas == null;
           write(native ? '' : filter + (fallback ? white : ''));
+          // Preserve the already-dark document's own opaque canvas.
+          // A filtered/light or transparent document retains the chosen shade.
+          nativeCanvas = native ? (opaqueDark(bodyColor) ?? opaqueDark(canvas)) : null;
+          reportCanvas();
         } catch (_) { stop(); }
       }
       function schedule() {
@@ -407,7 +437,7 @@ enum PageScripts {
         bootstrap.disconnect(); changes.disconnect(); events.abort();
         style.remove(); delete globalThis[key];
       }
-      globalThis[key] = { mode, stop, refresh:resolve };
+      globalThis[key] = { mode, stop, refresh:resolve, bindCanvas };
       document.addEventListener('DOMContentLoaded', () => { bootstrap.disconnect(); resolve(); },
                                 { ...options, once:true });
       window.addEventListener('load', schedule, { ...options, once:true });
