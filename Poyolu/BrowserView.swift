@@ -7,6 +7,7 @@ import UIKit
 struct BrowserView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(BrowserAccent.key) private var accent = BrowserAccent.system
     @AppStorage(SettingsAppearance.motionKey) private var settingsAnimations = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(SettingsAppearance.flatKey) private var settingsFlat = false
@@ -95,7 +96,8 @@ struct BrowserView: View {
         .sensoryFeedback(trigger: model.essentials.pins.count) { old, new in
             new > old ? .success : .impact(weight: .light)
         }
-        .tint(model.selectedMode == .private ? Theme.privateTint : Color.accentColor)
+        .tint(model.selectedMode == .private ? Theme.privateTint : BrowserAccent(accent).tintColor)
+        .accentColor(BrowserAccent(accent).tintColor)
         .modifier(BrowserAlerts())
         .overlay {
             if model.isPrivateLocked && model.selectedMode == .private {

@@ -190,13 +190,8 @@ struct SpotPageMenu: View {
                 Text(webTab?.title.isEmpty == false ? webTab!.title : (model.selectedTab?.displayTitle ?? "Start Page"))
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
-                if model.selectedMode == .normal && model.profiles.hasAdditionalProfiles {
-                    Button { then { openSettings(.profiles) } } label: {
-                        Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
-                            .font(.caption).lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens Sign-in Profiles")
+                if model.selectedMode == .normal {
+                    ProfileDropdown(style: .compact)
                 }
                 Text(site).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)).lineLimit(1)
             }

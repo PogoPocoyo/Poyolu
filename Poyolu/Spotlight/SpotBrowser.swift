@@ -756,17 +756,8 @@ struct SpotBrowser: View {
                 .offset(y: revealed ? 0 : -80)
                 .allowsHitTesting(revealed)
             }
-            if model.profiles.hasAdditionalProfiles && model.selectedMode == .normal {
-                Button {
-                    model.settingsStart = .profiles
-                    withAnimation(Spot.motion) { model.isShowingSettings = true }
-                } label: {
-                    Label(model.profiles.label(for: model.selectedTab?.profileID), systemImage: "person.crop.circle")
-                        .font(.subheadline.weight(.medium)).lineLimit(1)
-                        .padding(.horizontal, PoyoluSpacing.row).frame(height: PoyoluSpacing.touch)
-                        .spotGlass(Capsule(), tint: background == StartBackground.spotlight.rawValue ? Spot.darkGlass : nil)
-                }
-                .buttonStyle(SinkButtonStyle())
+            if model.selectedMode == .normal {
+                ProfileDropdown(style: .capsule)
                 .frame(maxWidth: max(1, W - 155))
                 .position(x: W / 2, y: insets.top + 33)
                 .opacity(revealed ? 1 : 0)
@@ -1575,7 +1566,7 @@ struct SpotBrowser: View {
                     .padding(.horizontal, 14)
                     .frame(minHeight: 44)
                     .background(Capsule().fill(Color.accentColor))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.black)
             }
             .buttonStyle(SinkButtonStyle())
         }
@@ -1725,12 +1716,7 @@ private struct SpotTabStrip: View {
                     .padding(.bottom, 9)
             }
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.3), lineWidth: 0.6))
-            .overlay {
-                if tab.id == model.tabs.selectedID {
-                    RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.85), lineWidth: 2)
-                }
-            }
+            .overlay(TabFocusRing(visible: tab.id == model.tabs.selectedID, radius: 24))
             .shadow(color: .black.opacity(0.4), radius: 15, y: 14)
             .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .onTapGesture { open(tab.id, proxy.frame(in: .named("spot"))) }

@@ -1,3 +1,4 @@
+import PoyoluCore
 import SwiftUI
 import UIKit
 
@@ -14,7 +15,7 @@ enum PoyoluTheme {
     static let groupFill = Color.white.opacity(0.07)
     static let secondary = Color.white.opacity(0.70)
     static let label = Color.white.opacity(0.74)
-    static let accent = Color(red: 0.353, green: 0.784, blue: 0.98)
+    static let accent = Color.accentColor
     static let switchOn = Color(red: 0.204, green: 0.78, blue: 0.349)
     static let segmentOn = Color.white.opacity(0.2)
     static let motion = PoyoluMotion.page
@@ -186,6 +187,7 @@ extension SpotRow where Trailing == EmptyView {
 
 /// A row with a switch.
 struct SpotToggleRow: View {
+    @AppStorage(BrowserAccent.key) private var accent = BrowserAccent.system
     let title: String
     var subtitle: String? = nil
     let isOn: Bool
@@ -195,7 +197,7 @@ struct SpotToggleRow: View {
         SpotRow(title: title, subtitle: subtitle) {
             Toggle(title, isOn: Binding(get: { isOn }, set: set))
                 .labelsHidden()
-                .tint(Spot.switchOn)
+                .tint(accent == BrowserAccent.system ? Spot.switchOn : Color.accentColor)
         }
     }
 }

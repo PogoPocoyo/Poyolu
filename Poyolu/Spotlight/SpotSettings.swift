@@ -43,7 +43,7 @@ struct SettingsView: View {
         .environment(\.settingsMotionEnabled, motion != nil)
         .transaction { if motion == nil { $0.animation = nil; $0.disablesAnimations = true } }
         .containerBackground(Color.clear, for: .navigation)
-        .tint(.white)
+        .tint(Color.accentColor)
         .onAppear {
             switch model.settingsStart {
             case .root: path = []
@@ -274,7 +274,8 @@ private struct SettingsAppearancePane: View {
     let back: () -> Void
 
     var body: some View {
-        SpotPane(title: "Settings appearance", back: back) {
+        SpotPane(title: "Appearance", back: back) {
+            AccentOptions()
             SpotLabel("Background")
             SpotGroup {
                 backgroundOption("Frosted Glass", subtitle: "Blur the browser behind Settings", useFlat: false)
@@ -328,7 +329,7 @@ struct SettingsIndex {
     }
 
     static let entries: [Entry] = [
-        .init("Settings appearance", "Frosted Glass, Flat Gray and motion", "animation cascade blur reduce motion transparency", .appearance),
+        .init("Settings appearance", "Frosted Glass, Flat Gray and motion", "accent color colour custom presets animation cascade blur reduce motion transparency", .appearance),
         .init("Customize", "Start page and browser toolbar", "wallpaper haze spotlight palette drift grain essentials", .custom),
         .init("Navigation bar", "Choose and reorder toolbar controls", "address menu bottom top customize toolbar gestures double tap swipe hold", .toolbar),
         .init("Search engine", "Default provider and custom search URL", "duckduckgo google query template", .engine),

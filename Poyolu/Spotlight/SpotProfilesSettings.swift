@@ -13,40 +13,13 @@ enum SignInStores {
 
 struct SpotProfilesSettings: View {
     @Environment(BrowserModel.self) private var model
-    @State private var draft = ""
     @State private var editing: SignInProfiles.Profile?
-    @State private var saveFailed = false
-
     var body: some View {
         SpotLabel("Active profile")
         SpotGroup {
-            ForEach(model.profiles.all) { profile in
-                Button {
-                    saveFailed = !model.saveProfiles { $0.prefer(profile.id) }
-                } label: {
-                    SpotRow(title: profile.name) {
-                        if model.profiles.preferredID == profile.id {
-                            Image(systemName: "checkmark").foregroundStyle(Spot.accent)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(model.profiles.preferredID == profile.id ? .isSelected : [])
-            }
-            HStack {
-                TextField("New profile name", text: $draft).autocorrectionDisabled().onSubmit(add)
-                Button("Add", action: add)
-                    .buttonStyle(.bordered)
-                    .disabled(!model.profiles.canName(draft))
-            }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 56)
+            ProfileDropdown(style: .row)
         }
         note("Each profile has its own Spaces, tabs, sign-ins, cookies and storage. Switching returns to the last Space you used in that profile. History, bookmarks, downloads and Apple Passwords are shared. Private tabs are separate.")
-        if !draft.isEmpty && !model.profiles.canName(draft) {
-            note("Choose a unique name of 1–32 characters.")
-        }
-        if saveFailed { note("Couldn’t save your changes. Try again.") }
         let id = model.profiles.preferredID
         SpotGroup {
             Button {
@@ -75,12 +48,6 @@ struct SpotProfilesSettings: View {
                 .environment(model)
         }
         note("Choose a profile to select sites whose data should be removed automatically.")
-    }
-
-    private func add() {
-        guard model.profiles.canName(draft) else { return }
-        saveFailed = !model.saveProfiles { _ = $0.add(draft) }
-        if !saveFailed { draft = "" }
     }
 
     private func note(_ text: String) -> some View {
@@ -179,5 +146,125 @@ private struct ProfileDataSettings: View {
 
     private func set(_ site: String, enabled: Bool) {
         saveFailed = !model.saveProfiles { $0.setAutoClear(site, enabled: enabled, in: profileID) }
+    }
+}
+
+/// An anchored system popover supports a context menu on each profile.
+struct ProfileDropdown: View {
+    enum Style { case capsule, compact, row }
+    @Environment(BrowserModel.self) private var model
+    @State private var expanded = false
+    let style: Style
+
+    var body: some View {
+        let name = model.profiles.label(for: model.profiles.preferredID)
+        Button { expanded = true } label: {
+            switch style {
+            case .row:
+                SpotRow(title: name) { Image(systemName: "chevron.up.chevron.down") }
+            case .capsule:
+                label(name).font(.subheadline.weight(.medium))
+                    .padding(.horizontal, PoyoluSpacing.row)
+                    .spotGlass(Capsule())
+            case .compact:
+                label(name).font(.caption.weight(.medium))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Profile")
+        .accessibilityValue(name)
+        .accessibilityHint("Switch, add or manage profiles")
+        .popover(isPresented: $expanded) {
+            ProfileChoices {
+                expanded = false
+                if style == .compact { model.isShowingPageMenu = false }
+            }
+            .presentationCompactAdaptation(.popover)
+        }
+    }
+
+    private func label(_ name: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "person.crop.circle")
+            Text(name).lineLimit(1)
+            Image(systemName: "chevron.down").font(.caption2.bold())
+        }.frame(minHeight: PoyoluSpacing.touch).contentShape(Rectangle())
+    }
+}
+
+private struct ProfileChoices: View {
+    @Environment(BrowserModel.self) private var model
+    @State private var editing: SignInProfiles.Profile?
+    @State private var adding = false
+    @State private var draft = ""
+    @State private var failed = false
+    let close: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Profiles").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.top, 8)
+                ForEach(model.profiles.all) { profile in
+                    choice(profile)
+                }
+                Divider()
+                Button {
+                    draft = ""
+                    adding = true
+                } label: {
+                    Label("Add Profile", systemImage: "plus")
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .padding(.horizontal, 12).contentShape(Rectangle())
+                }
+            }.padding(8)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: 288, height: min(420, 110 + 50 * CGFloat(model.profiles.all.count)))
+        .sheet(item: $editing) { profile in
+            ProfileDataSettings(profileID: profile.id, name: profile.name)
+        }
+        .alert("Add Profile", isPresented: $adding) {
+            TextField("Name", text: $draft).autocorrectionDisabled()
+            Button("Add") {
+                guard model.profiles.canName(draft) else { return }
+                if model.saveProfiles({ profiles in
+                    if let id = profiles.add(draft) { profiles.prefer(id) }
+                }) { close() } else { failed = true }
+            }.disabled(!model.profiles.canName(draft))
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Use a unique name of 1–32 characters. Adding a profile switches to its own Spaces and website data.")
+        }
+        .alert("Couldn’t save this profile", isPresented: $failed) { Button("OK") {} }
+    }
+
+    private func choice(_ profile: SignInProfiles.Profile) -> some View {
+        let current = profile.id == model.profiles.preferredID
+        return HStack(spacing: 0) {
+            Button {
+                if current || model.saveProfiles({ $0.prefer(profile.id) }) { close() }
+                else { failed = true }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: current ? "checkmark.circle.fill" : "person.crop.circle")
+                        .foregroundStyle(current ? Color.accentColor : Color.secondary)
+                    Text(profile.name).lineLimit(2)
+                }.padding(.leading, 12)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(current ? .isSelected : [])
+            .accessibilityAction(named: "Manage Profile") { editing = profile }
+            .contextMenu {
+                Button(profile.id == nil ? "Manage Auto-Clear" : "Rename & Auto-Clear",
+                       systemImage: "person.crop.circle.badge.gearshape") { editing = profile }
+            }
+            Button { editing = profile } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("Manage \(profile.name)")
+        }
+        .background(Color.accentColor.opacity(current ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 14))
     }
 }

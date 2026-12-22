@@ -841,7 +841,7 @@ struct SpotOverview: View, Equatable {
             .shadow(color: .black.opacity(layout == .list || simpleMotion ? 0 : 0.24), radius: 7, y: 5)
             .opacity(hiddenCard == tab.id ? 0 : 1)
             .overlay {
-                selectionRing(visible: selected && hiddenCard != tab.id, radius: radius + 4.5)
+                TabFocusRing(visible: selected && hiddenCard != tab.id, radius: radius + 4.5)
                     .padding(-4.5)
             }
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
@@ -852,26 +852,12 @@ struct SpotOverview: View, Equatable {
         }
     }
 
-    /// The live page and snapshot exchange instantly. Keep the ring mounted
-    /// outside that swap and fade only its opacity, never the page itself.
-    private func selectionRing(visible: Bool, radius: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: radius, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.92), lineWidth: 2.5)
-            .opacity(visible ? 1 : 0)
-            .transaction(value: visible) { transaction in
-                transaction.disablesAnimations = false
-                transaction.animation = PoyoluMotion.fade
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
     @ViewBuilder private func closeButton(_ tab: TabRecord) -> some View {
         if selecting {
             Image(systemName: picked.contains(tab.id) ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 22, weight: .semibold))
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, Color.accentColor)
+                .foregroundStyle(picked.contains(tab.id) ? Color.black : Color.white, Color.accentColor)
                 .frame(width: 30, height: 30)
                 .background(.black.opacity(0.54), in: Circle())
                 .padding(7)
@@ -1163,7 +1149,7 @@ struct SpotOverview: View, Equatable {
                     if on {
                         Capsule()
                             .fill(Color.white.opacity(0.2))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+                            .overlay(TabFocusRing(visible: on, radius: 22))
                             .matchedGeometryEffect(id: "groupHighlight", in: groupSpace)
                             .offset(x: pillOffset)
                             .allowsHitTesting(false)
@@ -1275,7 +1261,7 @@ struct SpotOverview: View, Equatable {
                             .foregroundStyle(.white.opacity(0.7))
                     }
                 }
-                .overlay(Circle().strokeBorder(Color.white.opacity(on ? 0.95 : 0.15), lineWidth: on ? 2.5 : 0.6))
+                .overlay(TabFocusRing(visible: on, radius: 16).padding(-3))
                 .frame(width: 26, height: 26)
                 .contentShape(Circle())
         }
@@ -1332,7 +1318,7 @@ struct SpotOverview: View, Equatable {
             .frame(width: proxy.size.width, height: proxy.size.height)
             .spotGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .opacity(hiddenCard == tab.id ? 0 : 1)
-            .overlay { selectionRing(visible: selected && hiddenCard != tab.id, radius: 18) }
+            .overlay { TabFocusRing(visible: selected && hiddenCard != tab.id, radius: 18) }
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { open(tab.id, proxy.frame(in: .named("spot"))) }
             .onAppear { record(proxy.frame(in: .named("spot")), for: tab.id) }
@@ -1510,7 +1496,7 @@ struct SpotOverview: View, Equatable {
                 .overlay(alignment: .topTrailing) {
                     if let selection = lift.selection, selection.usedSecondFinger {
                         Text(selection.ids.count.formatted())
-                            .font(.headline.monospacedDigit()).foregroundStyle(.white)
+                            .font(.headline.monospacedDigit()).foregroundStyle(.black)
                             .padding(10).background(Color.accentColor, in: Circle())
                     }
                 }
