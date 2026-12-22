@@ -44,3 +44,32 @@ inject("Spotlight/SpotBrowser", ".sheet(isPresented: $showProtection)", """
             }
         }
         .sheet(isPresented: $showProtection)""")
+
+inject("Spotlight/SpotProfilesSettings", "        .popover(isPresented: $expanded)", """
+        .task {
+            guard style == .row, ProcessInfo.processInfo.environment["CAPTURE"] == "profiles" else { return }
+            try? await Task.sleep(for: .milliseconds(650))
+            expanded = true
+        }
+        .popover(isPresented: $expanded)""")
+inject("DownloadManager", "    func publicFile(_ url: URL) {", """
+    func seedVisualFixtures() {
+        func item(_ name: String, _ phase: TransferPhase?, _ state: DownloadState) {
+            var file = DownloadRecord(filename: name, sourceURL: URL(string: "https://example.org/file"),
+                                      bytes: 4300000, startedAt: .now, state: state)
+            file.transfer = phase
+            file.engine = .direct
+            if state == .failed { file.reason = "Transfer interrupted" }
+            if phase == .running {
+                activeProgress[file.id] = 0.58
+                details[file.id] = "58 MB of 100 MB · 3 MB/s · ~14s left"
+            }
+            list.add(file, mode: .normal)
+        }
+        item("Field guide.pdf", nil, .finished)
+        item("Trail notes.txt", nil, .failed)
+        item("Archive.zip", .paused, .inProgress)
+        item("Coastline.mov", .running, .inProgress)
+    }
+
+    func publicFile(_ url: URL) {""")

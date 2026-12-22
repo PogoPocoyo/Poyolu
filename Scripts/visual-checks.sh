@@ -38,11 +38,16 @@ data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 mkdir fixture
 echo '<!doctype html><title>Night</title><body style="background:#141414;color:white"><h1>Night</h1></body>' >fixture/night.html
 echo '<!doctype html><title>Day</title><body style="background:white;color:black"><h1>Day</h1></body>' >fixture/day.html
+cat > fixture/scroll.html <<'HTML'
+<!doctype html><title>Scroll</title><meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="margin:0;height:3600px;background:#1b1f26;color:white;font:24px system-ui">
+<input><p style="margin-top:520px">Live page · retained scroll position</p></body>
+HTML
 python3 -m http.server 18543 --bind 127.0.0.1 --directory fixture &
 server=$!
-for screen in settings privacy shields suggestions large tabs history typing dark; do
+for screen in settings privacy shields suggestions large tabs history typing dark pinch appearance profiles downloads; do
   echo "$screen"
-  rm -f "$data/tmp/"{ready,start-video,recording}
+  rm -f "$data/tmp/"{ready,start-video,recording,failure}
   SIMCTL_CHILD_CAPTURE="$screen" xcrun simctl launch --terminate-running-process "$device" "$bundle"
   if [[ "$screen" == typing || "$screen" == dark ]]; then
     for i in {1..40}; do
@@ -66,6 +71,7 @@ for screen in settings privacy shields suggestions large tabs history typing dar
     touch "$data/tmp/recording"
   fi
   for i in {1..60}; do
+    if [[ -f "$data/tmp/failure" ]]; then cat "$data/tmp/failure"; exit 1; fi
     if [[ -f "$data/tmp/ready" ]]; then break; fi
     sleep 1
   done

@@ -313,7 +313,15 @@ struct SpotOverview: View, Equatable {
         .onChange(of: model.isShowingTabSwitcher) { _, showing in
             resetSelection()
             undoNotice = nil
-            if !showing { cancelInteractions() }
+            if !showing {
+                cancelInteractions()
+                shown = currentSection
+                groupsMenu = false
+                menuTab = nil
+                query = ""
+                gearShown = false
+                searching = false
+            }
             if showing {
                 shown = model.overviewSection ?? currentSection
                 groupsMenu = false
@@ -354,6 +362,11 @@ struct SpotOverview: View, Equatable {
         .onChange(of: overviewSize) { _, _ in cancelLift() }
         .onChange(of: layout) { _, _ in cancelLift() }
         .onChange(of: canReorder) { _, _ in cancelLift() }
+        .onChange(of: model.tabs.tabs.count) { _, _ in
+            if let lift = cardLift, lift.selection != nil, !picked.isSubset(of: availableIDs) { cancelLift() }
+            if selecting { interaction = .picking(picked.intersection(availableIDs)) }
+            if let menuTab, model.tabs.tab(menuTab) == nil { self.menuTab = nil }
+        }
         .onChange(of: model.isPrivateLocked) { _, locked in
             if locked && isPrivate { cancelLift(); resetSelection(); query = ""; searching = false; menuTab = nil }
         }
@@ -811,7 +824,7 @@ struct SpotOverview: View, Equatable {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    closeButton(tab)
+                    if !lifted { closeButton(tab) }
                 }
                 .padding(.horizontal, 8)
                 .frame(width: width, height: rowHeight)
@@ -819,7 +832,7 @@ struct SpotOverview: View, Equatable {
             } else {
                 VStack(spacing: 0) {
                     preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22, recordsFrame: !lifted)
-                        .overlay(alignment: .topTrailing) { closeButton(tab) }
+                        .overlay(alignment: .topTrailing) { if !lifted { closeButton(tab) } }
                     .frame(width: width, height: overviewSize == .large ? min(width * 1.08, H * 0.62) : min(width * 1.46, H * 0.64))
                     tabTitle(tab)
                         .padding(.horizontal, 4)
@@ -1438,8 +1451,11 @@ struct SpotOverview: View, Equatable {
                                 indices: Dictionary(uniqueKeysWithValues: order.enumerated().map { ($1, $0) }),
                                 source: source, slots: slots, start: point, anchor: anchor,
                                 target: source, pointer: LiftPointer(point))
-            if case .space(let space) = shown, query.isEmpty, availableIDs.contains(tab.id) {
-                lift.selection = TabLiftSelection(anchor: tab.id, source: space)
+            if query.isEmpty, availableIDs.contains(tab.id) {
+                switch shown {
+                case .privateTabs: lift.selection = TabLiftSelection(anchor: tab.id, source: nil)
+                case .space(let space): lift.selection = TabLiftSelection(anchor: tab.id, source: space)
+                }
             }
             cardLift = lift
         } moved: { point in
@@ -1454,7 +1470,7 @@ struct SpotOverview: View, Equatable {
 
     private func secondaryTap(_ point: CGPoint) {
         guard var lift = cardLift, var selection = lift.selection else { return }
-        if groupPickerFrame.contains(point),
+        if !isPrivate, groupPickerFrame.contains(point),
            case .space(let space) = segmentFrames.exactSection(containing: point),
            model.spaces.space(space) != nil {
             selection.tapSpace(space)
@@ -1595,13 +1611,13 @@ struct SpotOverview: View, Equatable {
                 beginSelection(ids)
                 return
             }
-            guard let target = selection.dropTarget(hover: hover, insideGrid: inside,
+            guard let source = selection.source, let target = selection.dropTarget(hover: hover, insideGrid: inside,
                                                     spaces: Set(model.spaces.spaces.map(\.id)), eligible: eligible) else {
                 cancelLift()
                 return
             }
             cardLift = nil
-            guard model.moveTabs(selection.ids, from: selection.source, to: target, following: selection.anchor) else { return }
+            guard model.moveTabs(selection.ids, from: source, to: target, following: selection.anchor) else { return }
             shown = .space(target)
             moveNotice = UUID()
             return

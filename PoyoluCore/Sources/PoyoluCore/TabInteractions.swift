@@ -32,7 +32,8 @@ public struct TabSwipes {
 /// changes the active Space, which would unmount the original recognizer.
 public struct TabLiftSelection {
     public let anchor: UUID
-    public let source: UUID
+    /// Private sessions have no destination Space.
+    public let source: UUID?
     public private(set) var ids: Set<UUID>
     /// Newest first, excluding the anchor. Only two need a backing image.
     public private(set) var pickups: [UUID] = []
@@ -40,7 +41,7 @@ public struct TabLiftSelection {
     public private(set) var returnedToSource = false
     public private(set) var usedSecondFinger = false
 
-    public init(anchor: UUID, source: UUID) {
+    public init(anchor: UUID, source: UUID?) {
         self.anchor = anchor
         self.source = source
         ids = [anchor]
@@ -58,6 +59,7 @@ public struct TabLiftSelection {
     }
 
     public mutating func tapSpace(_ id: UUID) {
+        guard let source else { return }
         usedSecondFinger = true
         returnedToSource = id == source
         destination = returnedToSource ? nil : id
@@ -73,7 +75,7 @@ public struct TabLiftSelection {
 
     /// Validate the whole batch again at release. Never make a partial move.
     public func dropTarget(hover: UUID?, insideGrid: Bool, spaces: Set<UUID>, eligible: Set<UUID>) -> UUID? {
-        guard let target = hover ?? (insideGrid ? destination : nil),
+        guard let source, !returnedToSource, let target = hover ?? (insideGrid ? destination : nil),
               target != source, spaces.contains(source), spaces.contains(target),
               ids.isSubset(of: eligible) else { return nil }
         return target

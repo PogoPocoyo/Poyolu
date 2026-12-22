@@ -279,14 +279,18 @@ final class WebTab: NSObject, Identifiable {
     // MARK: - Pinch to see all tabs
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-        switch gesture.state {
+        updateOverviewPinch(state: gesture.state, scale: gesture.scale)
+    }
+
+    func updateOverviewPinch(state: UIGestureRecognizer.State, scale: CGFloat) {
+        switch state {
         case .began:
             pinchEpoch &+= 1
             let epoch = pinchEpoch
             let scroll = webView.scrollView
             if pinchOrigin == nil { pinchOrigin = scroll.contentOffset }
             isPinching = true
-            pinchScale = gesture.scale
+            pinchScale = scale
             // Never disable recognizers during UIKit touch dispatch (iOS 27).
             // The scroll delegate holds the origin until this turn runs.
             DispatchQueue.main.async { [weak self] in
@@ -300,10 +304,10 @@ final class WebTab: NSObject, Identifiable {
                 self.captureSnapshot(force: true)
             }
         case .changed:
-            if isPinching { pinchScale = gesture.scale }
+            if isPinching { pinchScale = scale }
         case .ended, .cancelled, .failed:
             guard isPinching else { return }
-            let commit = OverviewPinch.commit(scale: gesture.scale, cancelled: gesture.state != .ended)
+            let commit = OverviewPinch.commit(scale: scale, cancelled: state != .ended)
             let epoch = pinchEpoch
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.pinchEpoch == epoch else { return }

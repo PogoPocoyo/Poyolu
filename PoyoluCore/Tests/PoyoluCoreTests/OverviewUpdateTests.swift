@@ -37,6 +37,17 @@ final class OverviewUpdateTests: XCTestCase {
         XCTAssertNil(hold.localSelection(insideGrid: true, eligible: available))
     }
 
+    func testPrivateStackCanOnlyBecomeALocalSelection() {
+        let first = UUID(), second = UUID(), space = UUID()
+        let eligible: Set<UUID> = [first, second]
+        var hold = TabLiftSelection(anchor: first, source: nil)
+        hold.tapCard(second, eligible: eligible)
+        hold.tapSpace(space)
+        XCTAssertNil(hold.destination)
+        XCTAssertNil(hold.dropTarget(hover: space, insideGrid: true, spaces: [space], eligible: eligible))
+        XCTAssertEqual(hold.localSelection(insideGrid: true, eligible: eligible), eligible)
+    }
+
     func testAccentRoundTripAndLegibility() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
