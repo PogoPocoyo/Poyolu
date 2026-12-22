@@ -1,13 +1,12 @@
 import PoyoluCore
-import PoyoluSync
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct SettingsView: View {
+/// Settings > Advanced: what opens at launch, downloads, backups, the
+/// performance timings.
+struct AdvancedSettingsView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(SyncModel.self) private var sync
-    @Environment(ZenPasswordsModel.self) private var passwords
-    @Environment(\.dismiss) private var dismiss
+    let open: (SettingsPane) -> Void
 
     @State private var exportFile: BackupFile?
     @State private var isExporting = false
@@ -16,130 +15,66 @@ struct SettingsView: View {
     @State private var message: SettingsMessage?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("On Launch", selection: launchBehavior) {
-                        ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
-                            Text(behavior.displayName).tag(behavior)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    Text("On Launch")
-                } footer: {
-                    Text("Your normal tabs are kept either way. Private tabs are never restored.")
-                }
-
-                Section("Search") {
-                    Picker("Search Engine", selection: searchEngine) {
-                        ForEach(SearchEngine.allCases, id: \.self) { engine in
-                            Text(engine.displayName).tag(engine)
-                        }
+        Form {
+            Section {
+                Picker("On Launch", selection: launchBehavior) {
+                    ForEach(LaunchBehavior.allCases, id: \.self) { behavior in
+                        Text(behavior.displayName).tag(behavior)
                     }
                 }
-
-                Section("Sync & Passwords") {
-                    NavigationLink {
-                        AccountView {
-                            dismiss()
-                            // Let Settings finish closing before the next sheet opens.
-                            Task {
-                                try? await Task.sleep(for: .milliseconds(500))
-                                model.isShowingSyncedTabs = true
-                            }
-                        }
-                        .environment(sync)
-                    } label: {
-                        LabeledContent("Mozilla Account", value: sync.isSignedIn ? (sync.email ?? "Signed In") : "Not Signed In")
-                    }
-                    NavigationLink {
-                        PasswordsSettingsView()
-                            .environment(model)
-                            .environment(sync)
-                            .environment(passwords)
-                    } label: {
-                        Text("Passwords & Passkeys")
-                    }
-                }
-
-                Section("Browsing") {
-                    NavigationLink {
-                        BlockingSettingsView().environment(model)
-                    } label: {
-                        LabeledContent("Content Blocking", value: model.settings.contentBlocking ? "On" : "Off")
-                    }
-                    Picker("Links to Other Apps", selection: externalApps) {
-                        ForEach(ExternalAppSetting.allCases, id: \.self) { setting in
-                            Text(setting.displayName).tag(setting)
-                        }
-                    }
-                    NavigationLink("Downloads") {
-                        DownloadSettingsView().environment(model)
-                    }
-                    Toggle("Hide Toolbar When Scrolling", isOn: hideToolbar)
-                }
-
-                Section {
-                    Toggle("Lock Private Tabs", isOn: lockPrivate)
-                    NavigationLink {
-                        PrivateSignInsView().environment(model)
-                    } label: {
-                        LabeledContent("Private Sign-ins", value: "\(model.privateSignIns.sites.count)")
-                    }
-                } header: {
-                    Text("Private Browsing")
-                } footer: {
-                    Text("Locking asks for Face ID or your passcode before showing Private tabs after you leave Poyolu. Private tabs never appear in history, backups or restored tabs.")
-                }
-
-                Section {
-                    Button("Export Backup…", action: export)
-                    Button("Import Backup…") { isImporting = true }
-                } header: {
-                    Text("Backup")
-                } footer: {
-                    Text("Backups include your local Essentials and open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
-                }
-
-                Section("About") {
-                    LabeledContent("Version", value: Self.versionString)
-                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("On Launch")
+            } footer: {
+                Text("Your normal tabs are kept either way. Private tabs are never restored.")
             }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+
+            Section("Browsing") {
+                SpotLinkRow(title: "Downloads") { open(.downloads) }
+                    .listRowInsets(EdgeInsets())
             }
-            .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,
-                          defaultFilename: Self.backupFilename()) { result in
-                exportFile = nil
-                switch result {
-                case .success:
-                    message = SettingsMessage(title: "Backup Exported",
-                                              text: "Your Essentials and normal tabs were saved.")
-                case .failure(let error):
-                    if (error as? CocoaError)?.code == .userCancelled { return }
-                    message = SettingsMessage(title: "Couldn't Export Backup", text: error.localizedDescription)
-                }
+
+            Section {
+                Button("Export Backup…", action: export)
+                Button("Import Backup…") { isImporting = true }
+            } header: {
+                Text("Backup")
+            } footer: {
+                Text("Backups include your shared Essentials and the active profile’s open normal tabs. They never include Private tabs, browsing history, cookies, passwords or other website data.")
             }
-            .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
-                handleImport(result)
+
+            Section("Diagnostics") {
+                SpotLinkRow(title: "Performance") { open(.performance) }
+                    .listRowInsets(EdgeInsets())
             }
-            .sheet(item: $pendingImport) { pending in
-                ImportPreviewView(pending: pending) {
-                    model.applyImport(pending)
-                    pendingImport = nil
-                    message = SettingsMessage(title: "Backup Restored",
-                                              text: "Your Essentials and normal tabs were replaced.")
-                }
+        }
+        .navigationTitle("Advanced")
+        .fileExporter(isPresented: $isExporting, document: exportFile, contentType: .json,
+                      defaultFilename: Self.backupFilename()) { result in
+            exportFile = nil
+            switch result {
+            case .success:
+                message = SettingsMessage(title: "Backup Exported",
+                                          text: "Your Essentials and normal tabs were saved.")
+            case .failure(let error):
+                if (error as? CocoaError)?.code == .userCancelled { return }
+                message = SettingsMessage(title: "Couldn't Export Backup", text: error.localizedDescription)
             }
-            .alert(item: $message) { message in
-                Alert(title: Text(message.title), message: Text(message.text))
+        }
+        .fileImporter(isPresented: $isImporting, allowedContentTypes: [.json]) { result in
+            handleImport(result)
+        }
+        .sheet(item: $pendingImport) { pending in
+            ImportPreviewView(pending: pending) {
+                model.applyImport(pending)
+                pendingImport = nil
+                message = SettingsMessage(title: "Backup Restored",
+                                          text: "Your Essentials and normal tabs were replaced.")
             }
+        }
+        .alert(item: $message) { message in
+            Alert(title: Text(message.title), message: Text(message.text))
         }
     }
 
@@ -198,18 +133,61 @@ struct SettingsView: View {
         }
     }
 
-    static var versionString: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(version) (\(build))"
-    }
-
     static func backupFilename() -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
         return "Poyolu Backup \(formatter.string(from: Date()))"
+    }
+}
+
+/// The CI build ID is embedded in distributed IPAs; keep it separate from
+/// Apple's bundle build number so existing signing/version metadata stays intact.
+struct AppBuildIdentity {
+    let version: String
+    let build: String
+
+    init(info: [String: Any]) {
+        version = info["CFBundleShortVersionString"] as? String ?? "Unavailable"
+        if let run = info["PoyoluBuildNumber"] as? String, Int(run).map({ $0 > 0 }) == true {
+            build = run
+        } else if let bundleBuild = info["CFBundleVersion"] as? String, !bundleBuild.isEmpty {
+            build = "Local (\(bundleBuild))"
+        } else {
+            build = "Local"
+        }
+    }
+}
+
+struct AboutSettingsView: View {
+    private let identity = AppBuildIdentity(info: Bundle.main.infoDictionary ?? [:])
+
+    // Update this list when cutting a new user-facing build.
+    private let changes = [
+        "Suggestions move into place as you type. Type > to search commands and settings.",
+        "Dark Page checks for a website’s own dark theme before applying a filter. Choose AMOLED black or Tinted black under Websites.",
+        "Tap the shield to see activity, change protection for this site or review its permissions. Advanced is the default for new installations.",
+        "Settings uses more of the screen and gives longer descriptions room to wrap.",
+        "Low Power Mode pauses decorative effects and simplifies transitions."
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: identity.version)
+                LabeledContent("Build", value: identity.build)
+            } footer: {
+                Text("The version labels the release. The build identifies the exact package you installed.")
+            }
+
+            Section("What’s New") {
+                ForEach(changes, id: \.self) { change in
+                    Text(change)
+                }
+            }
+        }
+        .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -237,7 +215,7 @@ struct ImportPreviewView: View {
                     LabeledContent("Essentials", value: "\(preview.essentials.count)")
                     LabeledContent("Normal Tabs", value: "\(preview.tabs.count)")
                 } footer: {
-                    Text("Restoring replaces your current \(preview.currentEssentialsCount) Essentials and \(preview.currentNormalTabCount) normal tabs. Open Private tabs stay as they are.")
+                    Text("Restoring replaces your current \(preview.currentEssentialsCount) Essentials and \(preview.currentNormalTabCount) normal tabs. Only the active profile’s tabs are replaced. Other profiles and Private tabs stay as they are.")
                 }
 
                 if !preview.essentials.isEmpty {

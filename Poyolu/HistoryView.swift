@@ -6,6 +6,8 @@ import UIKit
 struct HistoryView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// Set when shown inside the Library, which closes as a whole.
+    var onDone: (() -> Void)? = nil
     @State private var query = ""
     @State private var isConfirmingClear = false
     @State private var siteToForget: String?
@@ -48,12 +50,12 @@ struct HistoryView: View {
             .navigationTitle("History")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Clear…") { isConfirmingClear = true }
                         .disabled(model.history.entries.isEmpty)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    SheetDoneButton { if let onDone { onDone() } else { dismiss() } }
                 }
             }
             .confirmationDialog("Clear History", isPresented: $isConfirmingClear, titleVisibility: .visible) {
@@ -79,7 +81,7 @@ struct HistoryView: View {
 
     private func row(_ entry: HistoryEntry) -> some View {
         HStack(spacing: 12) {
-            SiteMonogram(title: entry.title, url: entry.url, size: 32)
+            SiteIcon(url: entry.url, size: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title.isEmpty ? AddressResolver.displayHost(for: entry.url) : entry.title)
                     .lineLimit(1)

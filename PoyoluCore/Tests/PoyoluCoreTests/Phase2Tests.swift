@@ -64,11 +64,24 @@ final class SitePreferenceTests: XCTestCase {
         XCTAssertEqual(store.zoom(for: page), 3.0)
         store.update(for: page) { $0.blockingEnabled = false }
         XCTAssertEqual(store.blockingDisabledSites, ["example.com"])
-        store.update(for: page) { $0.darkMode = false; $0.zoom = 1.0; $0.blockingEnabled = true }
+        store.update(for: page) { $0.darkMode = nil; $0.zoom = 1.0; $0.blockingEnabled = true }
         XCTAssertTrue(store.sites.isEmpty, "defaults aren't stored")
+        // Dark Page off for one site is a real choice (Dark pages everywhere).
+        store.update(for: page) { $0.darkMode = false }
+        XCTAssertEqual(store.preferences(for: page).darkMode, false)
         XCTAssertEqual(SitePreferenceStore.step(1.0, by: 1), 1.15)
         XCTAssertEqual(SitePreferenceStore.step(1.0, by: -1), 0.85)
         XCTAssertEqual(SitePreferenceStore.step(3.0, by: 1), 3.0)
+    }
+
+    func testJavaScriptPerSite() {
+        var store = SitePreferenceStore()
+        let page = URL(string: "https://news.example.org/story")!
+        XCTAssertTrue(store.javaScriptEnabled(for: page), "on by default")
+        store.update(for: page) { $0.javaScript = false }
+        XCTAssertFalse(store.javaScriptEnabled(for: URL(string: "https://example.org")!))
+        store.update(for: page) { $0.javaScript = true }
+        XCTAssertTrue(store.sites.isEmpty, "turning it back on stores nothing")
     }
 }
 
@@ -99,6 +112,62 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertEqual(LinkPolicy.externalLink(scheme: "itms-apps", isMainFrame: true, userTapped: false, setting: .openTappedLinks), .ask)
         XCTAssertEqual(LinkPolicy.externalLink(scheme: "someapp", isMainFrame: false, userTapped: false, setting: .openTappedLinks), .block)
         XCTAssertEqual(LinkPolicy.externalLink(scheme: "javascript", isMainFrame: true, userTapped: true, setting: .openTappedLinks), .block)
+    }
+
+    func testPrivateTabsBlockExternalAppsRegardlessOfSettingsOrNavigationSource() {
+        for setting in ExternalAppSetting.allCases {
+            for userTapped in [true, false] {
+                for mainFrame in [true, false] {
+                    for scheme in ["youtube", "mailto", "tel", "itms-apps"] {
+                        XCTAssertEqual(LinkPolicy.externalLink(scheme: scheme, isMainFrame: mainFrame,
+                                                               userTapped: userTapped, setting: setting,
+                                                               mode: .private), .block)
+                    }
+                    for scheme in ["https", "http", "about", "blob", "data"] {
+                        XCTAssertEqual(LinkPolicy.externalLink(scheme: scheme, isMainFrame: mainFrame,
+                                                               userTapped: userTapped, setting: setting,
+                                                               mode: .private), .loadInPage)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPrivateWebLinksSuppressAppHandoffButKeepAnchorHandling() {
+        let source = URL(string: "https://news.example.com/story#top")!
+        let other = URL(string: "https://videos.example.net/watch?id=1")!
+        let anchor = URL(string: "https://news.example.com/story#more")!
+        func shouldReplay(_ destination: URL, mode: BrowsingMode = .private,
+                          frame: Bool = true, tapped: Bool = true, newWindow: Bool = false) -> Bool {
+            LinkPolicy.shouldLoadPrivateLinkInWebView(from: source, to: destination, mode: mode,
+                                                     isMainFrame: frame, userTapped: tapped,
+                                                     opensNewWindow: newWindow)
+        }
+        XCTAssertTrue(shouldReplay(other))
+        XCTAssertTrue(shouldReplay(other, newWindow: true))
+        XCTAssertFalse(shouldReplay(anchor))
+        XCTAssertTrue(shouldReplay(anchor, newWindow: true))
+        XCTAssertFalse(shouldReplay(other, mode: .normal))
+        XCTAssertFalse(shouldReplay(other, frame: false))
+        XCTAssertFalse(shouldReplay(other, tapped: false), "The replacement load must not recurse")
+    }
+
+    func testPrivateScriptedWebLinkRequiresRecentTapAndDoesNotReplayItsOwnLoad() {
+        let source = URL(string: "https://search.example.com/results")!
+        let target = URL(string: "https://video.example.net/watch")!
+        func replay(_ url: URL = target, mode: BrowsingMode = .private,
+                    method: String = "GET", loaded: Bool = true, seconds: Double? = 0.3) -> Bool {
+            LinkPolicy.shouldReplayPrivateScriptedLink(from: source, to: url, mode: mode,
+                                                       method: method, pageFinishedLoading: loaded,
+                                                       secondsSinceUserInteraction: seconds)
+        }
+        XCTAssertTrue(replay())
+        XCTAssertFalse(replay(mode: .normal))
+        XCTAssertFalse(replay(method: "POST"))
+        XCTAssertFalse(replay(loaded: false))
+        XCTAssertFalse(replay(seconds: nil))
+        XCTAssertFalse(replay(seconds: 1.5))
+        XCTAssertFalse(replay(source))
     }
 
     func testUnsolicitedRedirects() {
@@ -170,7 +239,7 @@ final class FilterTests: XCTestCase {
         XCTAssertEqual(list.network[3].includeDomains, ["news.com"])
         XCTAssertEqual(list.network[3].excludeDomains, ["sports.news.com"])
         XCTAssertTrue(list.network[4].isPageAllowlist)
-        XCTAssertEqual(list.network[4].includeDomains, ["goodsite.com"])
+        XCTAssertEqual(list.network[4].anchorHost, "goodsite.com")
         XCTAssertFalse(list.network[5].resourceTypes.contains(.script))
     }
 
@@ -249,28 +318,39 @@ final class FilterTests: XCTestCase {
         example.com##.sidebar-ad
         """)
         let output = ContentRuleCompiler.compile(list, disabledSites: ["mysite.test"])
-        XCTAssertEqual(output.chunks.count, 1)
-        let rules = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(output.chunks[0].utf8)) as? [[String: Any]])
-        let actions = rules.compactMap { ($0["action"] as? [String: Any])?["type"] as? String }
-        XCTAssertEqual(actions, ["block", "css-display-none", "css-display-none", "ignore-previous-rules", "ignore-previous-rules", "ignore-previous-rules"])
-        let blockTrigger = rules[0]["trigger"] as? [String: Any]
-        XCTAssertEqual(blockTrigger?["load-type"] as? [String], ["third-party"])
-        let genericHide = rules[1]["trigger"] as? [String: Any]
-        XCTAssertEqual(genericHide?["unless-domain"] as? [String], ["*news.test"])
-        let lastTrigger = rules.last?["trigger"] as? [String: Any]
-        XCTAssertEqual(lastTrigger?["if-domain"] as? [String], ["*mysite.test"])
-        for rule in rules {
-            let trigger = rule["trigger"] as? [String: Any]
-            XCTAssertFalse(trigger?["if-domain"] != nil && trigger?["unless-domain"] != nil)
-            if let filter = trigger?["url-filter"] as? String {
-                XCTAssertNoThrow(try NSRegularExpression(pattern: filter))
+        let chunks = try output.chunks.map {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]])
+        }
+        XCTAssertEqual(chunks.count, 3)
+        for (index, rules) in chunks.enumerated() {
+            let actions = rules.compactMap { ($0["action"] as? [String: Any])?["type"] as? String }
+            XCTAssertEqual(actions.first, index == 0 ? "block" : "css-display-none")
+            XCTAssertEqual(actions.last, "ignore-previous-rules")
+            let trigger = rules.first?["trigger"] as? [String: Any]
+            if index == 0 {
+                XCTAssertEqual(trigger?["load-type"] as? [String], ["third-party"])
+                XCTAssertFalse(actions.contains("css-display-none"))
+            } else {
+                XCTAssertFalse(actions.contains("block"))
+            }
+            if index == 1 {
+                XCTAssertEqual(trigger?["unless-top-url"] as? [String], [ContentRuleCompiler.hostPattern("news.test")])
+            }
+            let lastTrigger = rules.last?["trigger"] as? [String: Any]
+            XCTAssertEqual(lastTrigger?["if-top-url"] as? [String], [ContentRuleCompiler.hostPattern("mysite.test")])
+            for rule in rules {
+                let trigger = rule["trigger"] as? [String: Any]
+                XCTAssertFalse(trigger?["if-top-url"] != nil && trigger?["unless-top-url"] != nil)
+                if let filter = trigger?["url-filter"] as? String {
+                    XCTAssertNoThrow(try NSRegularExpression(pattern: filter))
+                }
             }
         }
     }
 
     func testChunkingRepeatsExceptionsInEveryChunk() throws {
-        var text = "@@||ok.example^\n"
-        for i in 0..<25 { text += "||ad\(i).example^\n" }
+        var text = "@@||ok.example/file.js|\n"
+        for i in 0..<25 { text += "||ad\(i).example/file.js|\n" }
         let output = ContentRuleCompiler.compile(parse(text), chunkSize: 10)
         XCTAssertEqual(output.chunks.count, 3)
         for chunk in output.chunks {
@@ -318,7 +398,14 @@ final class FilterTests: XCTestCase {
         let started = Date()
         let output = ContentRuleCompiler.compile(combined)
         print("compiled \(output.ruleCount) rules into \(output.chunks.count) chunks in \(Date().timeIntervalSince(started))s")
-        let matcher = FilterMatcher(filters: combined.network)
+        if let dump = ProcessInfo.processInfo.environment["POYOLU_FILTER_JSON_DUMP"] {
+            let directory = URL(fileURLWithPath: dump, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for (index, chunk) in output.chunks.enumerated() {
+                try chunk.write(to: directory.appendingPathComponent("rules-\(index).json"), atomically: true, encoding: .utf8)
+            }
+        }
+        let matcher = FilterMatcher(filters: combined.effectiveNetwork)
         let probe = Date()
         var hits = 0
         for i in 0..<500 {
@@ -326,5 +413,85 @@ final class FilterTests: XCTestCase {
             _ = matcher.shouldBlock(URL(string: "https://news.test/static/app\(i).js")!, pageHost: "news.test", type: .script)
         }
         print("1000 matcher lookups in \(Date().timeIntervalSince(probe))s, \(hits) blocked")
+    }
+}
+
+
+final class DesktopSiteRequestTests: XCTestCase {
+    private let version = OperatingSystemVersion(majorVersion: 26, minorVersion: 2, patchVersion: 1)
+
+    func testDesktopUserAgentIsScopedToRequestedSiteAndCanBeCleared() {
+        let mobile = URL(string: "https://m.example.com/article")!
+        let desktop = URL(string: "https://www.example.com/article")!
+        let unrelated = URL(string: "https://other.example.org/article")!
+        var store = SitePreferenceStore()
+        store.update(for: mobile) { $0.desktopSite = true }
+
+        for url in [mobile, desktop] {
+            let agent = DesktopSiteRequest.userAgent(for: url, enabled: store.desktopSite(for: url), systemVersion: version)
+            XCTAssertTrue(agent?.contains("Macintosh") == true)
+            XCTAssertTrue(agent?.contains("Version/26.2") == true)
+            XCTAssertFalse(agent?.contains("Mobile") == true)
+            XCTAssertFalse(agent?.contains("iPhone") == true)
+        }
+        XCTAssertNil(DesktopSiteRequest.userAgent(for: unrelated, enabled: store.desktopSite(for: unrelated), systemVersion: version))
+        store.update(for: desktop) { $0.desktopSite = false }
+        XCTAssertNil(DesktopSiteRequest.userAgent(for: mobile, enabled: store.desktopSite(for: mobile), systemVersion: version))
+    }
+
+    func testDesktopUserAgentDoesNotApplyToInternalURLs() {
+        for url in [nil, URL(string: "about:blank"), URL(string: "file:///tmp/page.html"), URL(string: "custom://example.com")] {
+            XCTAssertNil(DesktopSiteRequest.userAgent(for: url, enabled: true, systemVersion: version))
+        }
+    }
+}
+
+final class ForcedDesktopLayoutTests: XCTestCase {
+    func testModesAndBackwardCompatiblePersistence() throws {
+        let legacy = try JSONDecoder().decode(SitePreferences.self, from: Data(#"{"desktopSite":true}"#.utf8))
+        XCTAssertEqual(legacy.desktopLayout, .requested)
+        XCTAssertEqual(SitePreferences().desktopLayout, .mobile)
+        var store = SitePreferenceStore()
+        let site = URL(string: "https://m.example.com")!
+        let sibling = URL(string: "https://www.example.com/story")!
+        let unrelated = URL(string: "https://other.example.org")!
+        store.update(for: site) { $0.desktopLayout = $0.desktopLayout.togglingForce }
+        let saved = try JSONEncoder().encode(store)
+        store = try JSONDecoder().decode(SitePreferenceStore.self, from: saved)
+        XCTAssertEqual(store.preferences(for: sibling).desktopLayout, .forced)
+        XCTAssertTrue(store.desktopSite(for: site))
+        XCTAssertEqual(store.preferences(for: unrelated).desktopLayout, .mobile)
+        store.update(for: sibling) { $0.desktopLayout = $0.desktopLayout.togglingForce }
+        XCTAssertEqual(store.preferences(for: site).desktopLayout, .requested)
+        store.update(for: sibling) { $0.desktopLayout = .forced }
+        store.update(for: sibling) { $0.desktopLayout = $0.desktopLayout.togglingDesktopRequest }
+        XCTAssertTrue(store.sites.isEmpty)
+    }
+}
+
+final class HiddenItemsPersistenceTests: XCTestCase {
+    func testHiddenItemsSurviveReopeningAndUndoAndRestoreStaySiteScoped() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let state = StateStore(directory: directory)
+        let file = "site-preferences.json"
+        let current = URL(string: "https://www.example.com/article")!
+        let other = URL(string: "https://example.org/article")!
+        var preferences = SitePreferenceStore()
+        preferences.update(for: current) { $0.hiddenSelectors = ["#banner", "#promo"]; $0.customCSS = "h1 { color: red }" }
+        preferences.update(for: other) { $0.hiddenSelectors = ["#elsewhere"] }
+        try state.save(preferences, to: file)
+
+        var reopened = try XCTUnwrap(StateStore(directory: directory).load(SitePreferenceStore.self, from: file))
+        XCTAssertEqual(reopened.preferences(for: current).hiddenSelectors, ["#banner", "#promo"])
+        reopened.update(for: current) { $0.hiddenSelectors?.removeLast() }
+        XCTAssertEqual(reopened.preferences(for: current).hiddenSelectors, ["#banner"])
+        reopened.update(for: current) { $0.hiddenSelectors = [] }
+        try state.save(reopened, to: file)
+
+        let restored = try XCTUnwrap(StateStore(directory: directory).load(SitePreferenceStore.self, from: file))
+        XCTAssertNil(restored.preferences(for: current).hiddenSelectors)
+        XCTAssertEqual(restored.preferences(for: current).customCSS, "h1 { color: red }")
+        XCTAssertEqual(restored.preferences(for: other).hiddenSelectors, ["#elsewhere"])
     }
 }
