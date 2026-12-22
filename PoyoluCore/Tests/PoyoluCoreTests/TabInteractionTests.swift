@@ -42,8 +42,6 @@ final class TabInteractionTests: XCTestCase {
             let secret = tabs.open(url: URL(string: "https://example.net/"), mode: .private)
             spaces.reconcile(tabs, profiles: SignInProfiles())
             let eligible = Set(ids).subtracting([pinned])
-            spaces.group([ids[0], ids[4]], in: source, name: "Whole")
-            spaces.group([ids[2], ids[3]], in: source, name: "Partial")
             let original = spaces.assignment
             let originalTabs = tabs
             var lift = TabLiftSelection(anchor: ids[4], source: source)
@@ -70,8 +68,6 @@ final class TabInteractionTests: XCTestCase {
             XCTAssertEqual(tabs.tabs.filter { spaces.assignment[$0.id] == target }.map(\.id), [ids[0], ids[2], ids[4]])
             XCTAssertEqual(spaces.assignment[pinned], source)
             XCTAssertNil(spaces.assignment[secret.id])
-            XCTAssertEqual(spaces.islands(in: target).first?.members, [ids[0], ids[4]])
-            XCTAssertEqual(spaces.islands(in: source).first?.members, [ids[3]])
         }
     }
 
@@ -155,18 +151,14 @@ extension TabInteractionTests {
             var tabs = TabStore()
             let ids = (0..<4).map { tabs.open(url: URL(string: "https://example.org/\($0)"), mode: .normal).id }
             spaces.reconcile(tabs, profiles: SignInProfiles())
-            spaces.group(Set(ids), in: source, name: "Work")
-            let original = spaces.islands(in: source)
             let move = try XCTUnwrap(spaces.transfer([ids[3], ids[0]], from: source, to: target))
             XCTAssertEqual(spaces.assignment[ids[0]], target)
             XCTAssertTrue(spaces.undoTransfer(move))
             XCTAssertFalse(spaces.undoTransfer(move))
-            XCTAssertEqual(spaces.islands(in: source), original)
             spaces.shift(target, by: -1)
             XCTAssertEqual(ProfileSpaces(defaults: defaults).spaces, spaces.spaces)
             spaces.remove(source, relocatingTo: target)
             XCTAssertTrue(ids.allSatisfy { spaces.assignment[$0] == target })
-            XCTAssertEqual(spaces.islands(in: target).first?.members, Set(ids))
         }
     }
 }

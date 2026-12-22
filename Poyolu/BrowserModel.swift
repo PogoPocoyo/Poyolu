@@ -867,7 +867,7 @@ final class BrowserModel {
         scheduleSave()
     }
 
-    // MARK: Tab Islands and multi-selection
+    // MARK: Tab multi-selection
 
     private var lastMove: (receipt: ProfileSpaces.MoveReceipt, selected: UUID?, pins: Set<UUID>)?
     var moveCount: Int {
@@ -943,9 +943,6 @@ final class BrowserModel {
         })
     }
 
-    func groupTabs(_ ids: Set<UUID>, in space: UUID, name: String, addingTo target: UUID? = nil) {
-        spaces.group(ids.intersection(selectableTabs(in: space)), in: space, name: name, addingTo: target)
-    }
 
     @discardableResult
     func moveTabs(_ ids: Set<UUID>, from source: UUID, to target: UUID, following anchor: UUID? = nil) -> Bool {
@@ -968,12 +965,11 @@ final class BrowserModel {
     }
 
     /// The history list stays capped at 20. A separate, in-memory batch can
-    /// restore every tab, even when an island is larger than that list.
+    /// restore every tab, even when a selection is larger than that list.
     func closeTabs(_ ids: Set<UUID>, in space: UUID) {
         guard spaces.space(space) != nil, spaces.currentID == space,
               let batch = TabCloseBatch(closing: ids, in: tabs, profileID: profiles.preferredID,
-                   spaceID: space, assignment: spaces.assignment, pinned: Set(pinnedTabIDs),
-                   islands: spaces.islands(in: space)) else { return }
+                   spaceID: space, assignment: spaces.assignment, pinned: Set(pinnedTabIDs)) else { return }
         let entries: [ClosedTab] = batch.pages.reversed().prefix(20).compactMap { page in
             guard let url = page.url else { return nil }
             return ClosedTab(url: url, title: page.title, spaceID: space, profileID: batch.profileID)
@@ -1084,7 +1080,6 @@ final class BrowserModel {
         if pinnedTabIDs.contains(id) {
             pinnedTabIDs.removeAll { $0 == id }
         } else if tabs.tab(id)?.mode == .normal {
-            spaces.ungroup([id], in: spaces.spaceID(for: id))
             pinnedTabIDs.append(id)
         }
     }

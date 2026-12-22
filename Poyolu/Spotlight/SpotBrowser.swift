@@ -70,6 +70,12 @@ struct SpotBrowser: View {
     @State private var flight = UUID()
     @State private var waitingForThumbnail: UUID?
     @State private var opening: CardCover?
+    @State private var landingPose: OverviewPinch.Pose?
+    private var trackingPose: OverviewPinch.Pose? {
+        guard pinching, !reduceMotion, let tab = model.selectedWebTab else { return nil }
+        let center = CGPoint(x: W / 2, y: H / 2)
+        return tab.pinchPose ?? OverviewPinch.Pose(scale: tab.pinchScale, anchor: center, midpoint: center)
+    }
     @State private var landingProgress: CGFloat = 0
     @Environment(\.scenePhase) private var browserPhase
     private var pinching: Bool { mode == .page && model.selectedWebTab?.isPinching == true }
@@ -224,6 +230,10 @@ struct SpotBrowser: View {
         .onChange(of: browserPhase) { _, phase in
             if phase != .active { model.selectedWebTab?.endOverviewPinch() }
         }
+        .onChange(of: trackingPose) { _, pose in
+            if let pose { landingPose = pose }
+            else if mode != .tabs { landingPose = nil }
+        }
         .onChange(of: pinchProgress) { _, progress in
             if pinching { landingProgress = progress }
             else if mode != .tabs { landingProgress = 0 }
@@ -254,6 +264,7 @@ struct SpotBrowser: View {
                 flight = token
                 let id = model.tabs.selectedID
                 withAnimation(simpleMotion ? nil : PoyoluMotion.card, completionCriteria: .logicallyComplete) {
+                    landingPose = nil
                     landingProgress = 1
                 } completion: {
                     guard flight == token, mode == .tabs else { return }
@@ -265,6 +276,7 @@ struct SpotBrowser: View {
                     }
                 }
             } else {
+                landingPose = nil
                 landingProgress = 0
                 if new != .page { opening = nil }
                 if pageLanded { unland() }
@@ -925,16 +937,18 @@ struct SpotBrowser: View {
         _ = flyingCardMoves
         let measured = selectedID.flatMap { cardFrames[$0] }
         let visible = measured?.intersects(CGRect(origin: .zero, size: size)) == true
+        let pose = inTabs ? landingPose : trackingPose
         let zoom = visible && !simpleMotion
         let card = zoom ? (measured ?? .zero) : CGRect(origin: .zero, size: size)
         let k = max(card.width / max(W, 1), 0.01)
         let inTabs = mode == .tabs
         let progress = inTabs ? landingProgress : pinchProgress
         let travel = zoom ? progress : 0
-        let scale = 1 + (k - 1) * travel
-        let offset = CGSize(width: card.minX * travel + (mode == .page && !pinching ? swipeDX : 0),
+        let scale = pose?.scale ?? (1 + (k - 1) * travel)
+        let offset = pose?.offset ?? CGSize(width: card.minX * travel + (mode == .page && !pinching ? swipeDX : 0),
                             height: card.minY * travel)
-        let radius = swipeDX != 0 && !pinching ? 40 : min(22, card.width / 5) / k * travel
+        let radius: CGFloat = pose != nil ? 22 * progress / scale :
+            (swipeDX != 0 && !pinching ? 40 : min(22, card.width / 5) / k * travel)
         return ZStack {
             if let webTab = model.selectedWebTab, W > 0, H > 0 {
                 WebViewHost(webView: webTab.webView, clearance: pageInsets,
@@ -951,13 +965,13 @@ struct SpotBrowser: View {
             }
         }
         .frame(width: W, height: H, alignment: .topLeading)
-        .frame(width: W, height: H + (card.height / k - H) * travel, alignment: .top)
+        .frame(width: W, height: pose != nil ? H : H + (card.height / k - H) * travel, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         .shadow(color: .black.opacity(simpleMotion ? 0 : 0.28 * travel), radius: 30, y: 16)
         .scaleEffect(scale, anchor: .topLeading)
         .offset(offset)
         .frame(width: W, height: H, alignment: .topLeading)
-        .opacity(pageLanded ? 0 : (zoom ? 1 : 1 - Double(progress)))
+        .opacity(pageLanded ? 0 : (zoom || pose != nil ? 1 : 1 - Double(progress)))
         .animation(pinching || inTabs ? nil : (simpleMotion ? PoyoluMotion.fade : PoyoluMotion.card),
                    value: pinching)
         .allowsHitTesting(mode == .page)

@@ -2,6 +2,16 @@ import XCTest
 @testable import PoyoluCore
 
 final class OverviewUpdateTests: XCTestCase {
+    func testMovingMidpointAndReversal() {
+        let anchor = CGPoint(x: 90, y: 480)
+        for factor: CGFloat in [0.93, 0.55, 0.2, 0.75, 1] {
+            let p = OverviewPinch.Pose(scale: factor, anchor: anchor, midpoint: CGPoint(x: 125, y: 305))
+            XCTAssertEqual(p.scale, max(0.35, factor))
+            XCTAssertEqual(anchor.x * p.scale + p.offset.width, 125, accuracy: 0.001)
+            XCTAssertEqual(anchor.y * p.scale + p.offset.height, 305, accuracy: 0.001)
+        }
+    }
+
     func testPinchDirectionReversalAndInterruption() {
         XCTAssertFalse(OverviewPinch.accepts(scale: 0.9, velocity: -2, zoom: 2, minimum: 1))
         XCTAssertFalse(OverviewPinch.accepts(scale: 1.02, velocity: 1, zoom: 1, minimum: 1))

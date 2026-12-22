@@ -66,7 +66,7 @@ public struct TabLiftSelection {
     }
 
     /// A release in the source grid enters the same selection as Select
-    /// Island. Explicitly tapping the source first always means cancel.
+    /// Tabs. Explicitly tapping the source first always means cancel.
     public func localSelection(insideGrid: Bool, eligible: Set<UUID>) -> Set<UUID>? {
         guard insideGrid, !returnedToSource, destination == nil,
               ids.count > 1, ids.isSubset(of: eligible) else { return nil }

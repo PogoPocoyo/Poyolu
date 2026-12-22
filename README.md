@@ -8,7 +8,7 @@ See the [changelog](CHANGELOG.md) and [architecture](Docs/Architecture.md) for t
 
 ## Tabs, Spaces and downloads
 
-- At minimum page zoom, pinch inward to reveal the overview. Spread your fingers again to stay on the page. Tap a card to open it.
+- At minimum page zoom, pinch inward to reveal the overview. Move both fingers together to reposition the page before release. Spread your fingers again to stay on the page. Tap a card to open it.
 - Hold a card and tap more cards with a second finger. Release in the same grid for bulk selection, grouping and close actions. Select a destination Space and release over its grid to move the stack. Tap the original Space before release to cancel. Undo returns a move to its original Space. The pinned row has a Move to Space command. Private stacks stay Private.
 - Hold a Space pill to rename, reorder, recolour, move tabs or relocate everything before deletion. Review Tabs lists exact duplicate URLs and inactive tabs in that Space. You decide which to close or archive.
 - Open in New Tab switches immediately. Open in Background keeps the current page. The link menu offers Switch to Existing Tab for exact matches in the current profile and mode.
@@ -31,7 +31,7 @@ Start with the [interface guide and screenshots](Docs/DesignSystem.md). The [des
 
 ### Browsing and organisation
 
-- Open Essentials, pin and reorder sites, and organise tabs into Spaces and collapsible Tab Islands. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
+- Open Essentials, pin and reorder sites, and organise tabs into Spaces. Select multiple tabs to move or close them. To move a stack, hold a card, tap more cards with a second finger, tap a destination Space and release over the grid. Tap the original Space before releasing to cancel. Undo a normal bulk close. Private tabs stay out of session restore and bulk recovery.
 - Choose the startup view, change the navigation bar and search engine, and use Quick Peek on links. Open the Library for bookmarks, history and downloads.
 - Use Find in Page, Reader, translation, Dark Page, desktop layouts, page zoom and Hide Distracting Items. Copy a link, share it or open it in another browser.
 - Export and import versioned JSON backups through Files. Review the preview before confirming. Credentials, cookies, browsing history and Private data are excluded.

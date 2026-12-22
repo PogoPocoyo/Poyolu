@@ -14,11 +14,11 @@ App changes on `build/poyolu-efficiency` trigger simulator checks. The browser s
 
 ### Tab and download regression pass
 
-Use synthetic profiles with three Spaces, a complete Island, a partial Island, pins, duplicate URLs, and a private session. Check both toolbar positions, all card sizes, list layout, Reduce Motion, Reduce Transparency and Low Power Mode.
+Use synthetic profiles with three Spaces, a multi-selection, pins, duplicate URLs, and a private session. Check both toolbar positions, all card sizes, list layout, Reduce Motion, Reduce Transparency and Low Power Mode.
 
 - Reverse 50 card transitions on light and dark fixtures, including forms, zoomed content, slow pages and a terminated WebKit process. Check the exact tapped position and every recorded handoff. Verify live scroll and form fields survive when the content process stays alive.
 - Swipe 20 cards away rapidly. Lift a card, pick 1, 5 and 30 tabs in reverse order, preview another Space, cancel, repeat and drop. Undo and verify order, pins, names, collapsed state and profile boundaries. Test lock and background interruptions.
-- Check Review Tabs exclusions, explicit duplicate switching, both link opening modes, and relocation of folders, bookmarks, archived tabs and Islands into a non-default Space.
+- Check Review Tabs exclusions, explicit duplicate switching, both link opening modes, and relocation of folders, bookmarks, archived tabs  into a non-default Space.
 - Verify fresh and legacy download records, throttling, multiple simultaneous queue starts, change of network, server ranges, changed validators, expired links, unavailable folders, low storage and relaunch. Compare completed fixture bytes. Check temporary private exports, lock and cancellation. Inspect history and recovery data for private URLs.
 - Use Instruments on iPhone 15 Pro Max to compare hitch times, peak and settled memory, energy and idle work to build 50862994419. Record the iOS version, thermal state, display settings and test counts.
 
@@ -66,7 +66,7 @@ Open the affected capture and its [reference](VisualReferences/). Confirm the sa
 - Type, paste, clear and select suggestions rapidly in both toolbar positions. Test a long URL and a long Settings value. Switch into Private browsing mid-search and verify normal history does not appear. Test VoiceOver focus while a row moves.
 - Check Shields while protected, updating, customised and off. Compare site actions with Settings, check the permission controls and verify the screen reader announces state without reading decorative icons twice.
 - Open Settings from the menu and a command. Try larger text, long captions, narrow landscape height, both background choices and motion disabled. Check Back, Done, keyboard dismissal, section separation and the last row.
-- Verify Privacy & Protection, Library, Tab Islands, multi-select and bulk Undo. Check for a lit or tappable menu after dismissal. Try Reduce Transparency, Reduce Motion and Low Power Mode independently and together.
+- Verify Privacy & Protection, Library, multi-select and bulk Undo. Check for a lit or tappable menu after dismissal. Try Reduce Transparency, Reduce Motion and Low Power Mode independently and together.
 - For power and latency measurements use a signed Release build and the previous build on the same phone. Match brightness, thermal state, network, tabs, wallpaper and power mode. Alternate runs with the same URLs and queries. Compare median load time, frame hitches, idle CPU/GPU activity, wakeups and energy in Instruments during idle, typing, navigation and Settings. Keep low-power results separate. Simulator timings and desktop microbenchmarks cannot establish battery savings.
 
 ## Tab and Incognito regressions
@@ -75,9 +75,11 @@ Run `swift test --package-path PoyoluCore` for swipe state, held selection, grou
 
 On an iPhone, use synthetic sites with different icons, editable forms and a test login.
 
+On hardware, pinch off-centre, move both fingers sideways at constant separation and reverse. Verify the same page point stays under the midpoint, then release to check landing and cancellation. Change accent and verify the Spaces capsule stays neutral.
+
 1. Record opening the grid by button and pinch, then opening a different card. Check the handoff frame by frame. The selection ring should fade in once and remain visible on the selected card. Repeat with a pinned card, list layout, Reduce Motion and Low Power Mode.
 2. Flick two neighbouring cards in quick succession before the first disappears. Cancel a third swipe. Check the remaining card, Recently Closed and bulk Undo.
-3. Hold a card, tap others out of order, tap a Space, then release over its grid. Verify the same forms, order, pin positions and whole and partial island membership. Repeat with a tap back to the source, an interrupted hold and a release outside the grid. Each cancellation must leave both Spaces unchanged.
+3. Hold a card, tap others out of order, tap a Space, then release over its grid. Verify the same forms, order, pin positions and Space assignments. Repeat with a tap back to the source, an interrupted hold and a release outside the grid. Each cancellation must leave both Spaces unchanged.
 4. Check pinned cards, the page menu, share sheet, back history, Library and suggestions. Look for a globe when no valid icon exists. Verify grid and list titles omit the icon and profile. Visit a distinct icon in Private and check that it never enters the normal cache or restored session.
 5. On a site without a saved exception, set distinct cookie and local storage values in normal and Private tabs. With sharing off a second Private tab starts empty. With sharing on it sees only the Private values. Test link previews, closing one tab, closing the final page with a blank start page left, bulk close and Close All. Reopen immediately and check that only normal data survived. Check cancellation of the reload prompt and confirm saved exceptions pause while sharing is on.
 

@@ -29,7 +29,6 @@ enum TabOverviewSize: String, CaseIterable {
 
 enum TabOverviewArrangement {
     static let sortKey = "spotlight.tabs.sort"
-    static let islandsKey = "spotlight.tabs.showIslands"
     static let groupKey = "spotlight.tabs.groupByWebsite"
 }
 
@@ -39,7 +38,6 @@ struct SpotTabOrganizerSettings: View {
     @AppStorage(TabOverviewArrangement.sortKey) private var sort: OpenTabSort = .manual
     @AppStorage(TabOverviewArrangement.groupKey) private var groupByHost = false
 
-    @AppStorage(TabOverviewArrangement.islandsKey) private var showIslands = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -47,14 +45,11 @@ struct SpotTabOrganizerSettings: View {
                 setting("Layout", selection: $layout, options: TabOverviewLayout.allCases, label: { $0.rawValue })
                 setting("Tab size", selection: $cardSize, options: TabOverviewSize.allCases, label: { $0.rawValue })
                 setting("Sort tabs", selection: $sort, options: OpenTabSort.allCases, label: { $0.label })
-                Toggle("Show Tab Islands", isOn: $showIslands)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 48)
                 Toggle("Group by website", isOn: $groupByHost)
                     .padding(.horizontal, 16)
                     .frame(minHeight: 48)
             }
-            Text("Use Select Tabs in the overview menu to create islands. Hiding islands keeps the tabs open. Website grouping applies to the other tabs. Drag to reorder in Manual with website grouping off.")
+            Text("Select multiple tabs to move or close them. Drag to reorder in Manual with website grouping off.")
                 .font(.footnote)
                 .foregroundStyle(.white.opacity(0.6))
                 .padding(.horizontal, 16)

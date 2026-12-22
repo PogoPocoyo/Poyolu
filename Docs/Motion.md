@@ -45,4 +45,4 @@ Use a real iPhone to test two-finger drops, repeated reversals, content-process 
 
 ### Interactive overview
 
-Interpolate the page transform, clipping and grid reveal with the same pinch progress. Avoid a spring during direct manipulation. Use the shared card curve to settle and the existing fade for the simplified path. A pickup travels from its hit frame to the stack without fading a second instance out of the source. Keep at most two trailing previews. Under Reduce Motion or Low Power Mode, transfer ownership directly and fade only selection emphasis.
+Track the pinch midpoint and scale directly. Reserve the grid destination for release. Avoid a spring during direct manipulation. Use the shared card curve to settle and the existing fade for the simplified path. A pickup travels from its hit frame to the stack without fading a second instance out of the source. Keep at most two trailing previews. Under Reduce Motion or Low Power Mode, transfer ownership directly and fade only selection emphasis.
