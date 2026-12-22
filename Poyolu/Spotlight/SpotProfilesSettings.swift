@@ -151,7 +151,7 @@ private struct ProfileDataSettings: View {
 
 /// An anchored system popover supports a context menu on each profile.
 struct ProfileDropdown: View {
-    enum Style { case capsule, compact, row }
+    enum Style { case capsule, compact, row, icon }
     @Environment(BrowserModel.self) private var model
     @State private var expanded = false
     let style: Style
@@ -160,6 +160,12 @@ struct ProfileDropdown: View {
         let name = model.profiles.label(for: model.profiles.preferredID)
         Button { expanded = true } label: {
             switch style {
+            case .icon:
+                Image(systemName: "person.crop.circle")
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .spotGlass(Circle())
             case .row:
                 SpotRow(title: name) { Image(systemName: "chevron.up.chevron.down") }
             case .capsule:

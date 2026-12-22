@@ -35,9 +35,7 @@ struct SpotOverview: View, Equatable {
     @AppStorage(TabOverviewSize.key) private var overviewSize: TabOverviewSize = .standard
     @AppStorage(TabOverviewArrangement.sortKey) private var sort: OpenTabSort = .manual
     @AppStorage(TabOverviewArrangement.groupKey) private var groupByHost = false
-    @AppStorage(TabOverviewArrangement.islandsKey) private var showIslands = true
-    /// The grid and Island headers share one selection. A drag cannot
-    /// coexist with a stale bulk selection, even after a Space change.
+    /// A drag cannot coexist with a stale bulk selection, even after a Space change.
     private enum Interaction {
         case browsing
         case picking(Set<UUID>)
@@ -62,9 +60,6 @@ struct SpotOverview: View, Equatable {
         }
         nonmutating set { interaction = newValue.map(Interaction.holding) ?? .browsing }
     }
-    @State private var namingIsland = false
-    @State private var editingIsland: UUID?
-    @State private var islandName = ""
     @State private var pendingClose = Set<UUID>()
     @State private var undoNotice: UUID?
     @State private var spaceMenu: UUID?
@@ -201,13 +196,12 @@ struct SpotOverview: View, Equatable {
             Color.black.opacity(isPrivate ? 0.7 : 0.28)
                 .frame(width: W, height: H)
                 .onTapGesture { if groupsMenu { withAnimation(Spot.motion) { groupsMenu = false } } }
-            grid(list: gridTabs, islands: visibleIslands)
+            grid(list: gridTabs)
                 .opacity(previewSpace == nil ? 1 : 0)
                 .accessibilityHidden(previewSpace != nil)
             if let target = previewSpace {
                 let pinned = Set(model.pinnedTabIDs)
-                grid(list: model.tabsInSpace(target).filter { $0.url != nil && !pinned.contains($0.id) },
-                     islands: showIslands ? model.spaces.islands(in: target) : [])
+                grid(list: model.tabsInSpace(target).filter { $0.url != nil && !pinned.contains($0.id) })
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -267,7 +261,7 @@ struct SpotOverview: View, Equatable {
             }
             Button("Cancel", role: .cancel) {}
         } message: { source in
-            Text("Choose a destination for all \(model.tabsInSpace(source).count) tabs, islands, archived pages, bookmarks and folders. No pages will be closed.")
+            Text("Choose a destination for all \(model.tabsInSpace(source).count) tabs, archived pages, bookmarks and folders. No pages will be closed.")
         }
         .onChange(of: moveNotice) { _, token in movingUndo = token != nil }
         .onChange(of: model.isShowingTabSwitcher) { _, _ in spaceMenu = nil; movingUndo = false }
@@ -285,12 +279,6 @@ struct SpotOverview: View, Equatable {
             }
             .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
             Button("Cancel", role: .cancel) { renaming = nil }
-        }
-        .alert(editingIsland == nil ? "New Island" : "Rename Island", isPresented: $namingIsland) {
-            TextField("Island name", text: $islandName).textInputAutocapitalization(.words)
-            Button("Save") { saveIsland() }
-                .disabled(islandName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("Cancel", role: .cancel) { editingIsland = nil }
         }
     }
 
@@ -357,7 +345,6 @@ struct SpotOverview: View, Equatable {
         }
         .onDisappear { cancelInteractions() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelInteractions() } }
-        .onChange(of: showIslands) { _, _ in cancelLift() }
         .onChange(of: size) { _, _ in cancelLift() }
         .onChange(of: overviewSize) { _, _ in cancelLift() }
         .onChange(of: layout) { _, _ in cancelLift() }
@@ -387,13 +374,8 @@ struct SpotOverview: View, Equatable {
         if id == hiddenCard { hiddenCardMoved() }
     }
 
-    // MARK: Islands and bulk actions
+    // MARK: Bulk actions
 
-    private var visibleIslands: [TabIsland] {
-        guard showIslands, query.trimmingCharacters(in: .whitespaces).isEmpty,
-              case .space(let id) = shown else { return [] }
-        return model.spaces.islands(in: id)
-    }
 
     private var availableIDs: Set<UUID> {
         switch shown {
@@ -420,8 +402,6 @@ struct SpotOverview: View, Equatable {
 
     private func resetSelection() {
         interaction = .browsing
-        namingIsland = false
-        editingIsland = nil
         pendingClose = []
     }
 
@@ -430,22 +410,6 @@ struct SpotOverview: View, Equatable {
         interaction = .picking(valid.isSubset(of: picked) ? picked.subtracting(valid) : picked.union(valid))
     }
 
-    private func requestName(_ island: TabIsland? = nil) {
-        editingIsland = island?.id
-        islandName = island?.name ?? ""
-        namingIsland = true
-    }
-
-    private func saveIsland() {
-        guard case .space(let space) = shown else { return }
-        if let editingIsland {
-            model.spaces.renameIsland(editingIsland, to: islandName)
-        } else {
-            model.groupTabs(picked, in: space, name: islandName)
-            showIslands = true
-        }
-        resetSelection()
-    }
 
     private func movePicked(_ ids: Set<UUID>, to destination: UUID) {
         guard case .space(let source) = shown else { return }
@@ -518,102 +482,6 @@ struct SpotOverview: View, Equatable {
         }
     }
 
-    private func islandHeader(_ island: TabIsland) -> some View {
-        let count = island.members.count
-        let chosen = picked.intersection(island.members).count
-        return HStack(spacing: 4) {
-            Button {
-                withAnimation(simpleMotion ? nil : PoyoluMotion.rearrange) {
-                    model.spaces.toggleIsland(island.id)
-                }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .bold))
-                        .rotationEffect(.degrees(island.collapsed ? 0 : 90))
-                    Image(systemName: "square.stack.3d.up.fill").font(.subheadline)
-                    Text(island.name).font(.headline).lineLimit(1)
-                    Text(selecting || cardLift != nil ? "\(chosen)/\(count)" : "\(count)")
-                        .font(.caption.bold().monospacedDigit())
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(.white.opacity(0.16), in: Capsule())
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, PoyoluSpacing.row).frame(minHeight: PoyoluSpacing.rowHeight)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("\(island.name), \(count) tabs")
-            .accessibilityValue(island.collapsed ? "Collapsed" : "Expanded")
-            .accessibilityHint(island.collapsed ? "Expand island" : "Collapse island")
-            if selecting {
-                Button { togglePicked(island.members) } label: {
-                    Image(systemName: chosen == count ? "checkmark.circle.fill" :
-                            (chosen > 0 ? "minus.circle.fill" : "circle"))
-                        .font(.title3).frame(width: 46, height: 46)
-                }
-                .accessibilityLabel(chosen == count ? "Deselect island" : "Select island")
-            } else {
-                Menu {
-                    Button { beginSelection(island.members) } label: {
-                        Label("Select Island", systemImage: "checkmark.circle")
-                    }
-                    Button { requestName(island) } label: { Label("Rename", systemImage: "pencil") }
-                    moveMenu(island.members)
-                    Button { model.spaces.ungroup(island.members, in: island.spaceID) } label: {
-                        Label("Ungroup", systemImage: "rectangle.3.group")
-                    }
-                    Divider()
-                    Button(role: .destructive) { pendingClose = island.members } label: {
-                        Label("Close Island", systemImage: "xmark")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").font(.headline).frame(width: 46, height: 46)
-                }
-                .accessibilityLabel("Actions for \(island.name)")
-            }
-        }
-        .foregroundStyle(.white)
-        .buttonStyle(.plain)
-        .frame(width: max(1, W - 32))
-        .spotDarkGlass(RoundedRectangle(cornerRadius: PoyoluSpacing.controlRadius, style: .continuous))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { frame in
-            if island.collapsed, let id = model.tabs.selectedID, island.members.contains(id) {
-                record(frame, for: id)
-            }
-        }
-    }
-
-    @ViewBuilder private var islandActions: some View {
-        if case .space(let space) = shown {
-            Menu {
-                Button { requestName() } label: {
-                    Label("New Island", systemImage: "plus")
-                }
-                let islands = model.spaces.islands(in: space)
-                if !islands.isEmpty {
-                    Section("Add to Island") {
-                        ForEach(islands) { island in
-                            Button(island.name) {
-                                model.groupTabs(picked, in: space, name: island.name, addingTo: island.id)
-                                showIslands = true
-                                resetSelection()
-                            }
-                        }
-                    }
-                    if islands.contains(where: { !$0.members.isDisjoint(with: picked) }) {
-                        Button {
-                            model.spaces.ungroup(picked, in: space)
-                            resetSelection()
-                        } label: { Label("Remove from Island", systemImage: "minus.circle") }
-                    }
-                }
-            } label: {
-                Label("Island", systemImage: "square.stack.3d.up").frame(width: 44, height: 46)
-            }
-            moveMenu(picked).frame(minWidth: 44, minHeight: 46)
-        }
-    }
-
     private var selectionBar: some View {
         let ids = availableIDs
         let count = picked.intersection(ids).count
@@ -628,7 +496,9 @@ struct SpotOverview: View, Equatable {
                 .accessibilityLabel("\(count) selected")
             Spacer(minLength: 2)
             HStack(spacing: 0) {
-                islandActions
+                if case .space = shown {
+                    moveMenu(picked).frame(minWidth: 44, minHeight: 46)
+                }
                 Button(role: .destructive) { pendingClose = picked.intersection(ids) } label: {
                     Label("Close selected tabs", systemImage: "trash")
                         .foregroundStyle(Color(red: 1, green: 0.5, blue: 0.47)).frame(width: 44, height: 46)
@@ -651,11 +521,10 @@ struct SpotOverview: View, Equatable {
 
     // MARK: Grid
 
-    private func grid(list: [TabRecord], islands: [TabIsland]) -> some View {
+    private func grid(list: [TabRecord]) -> some View {
         let cardWidth = tabCardWidth
         let sorted = TabArrangement.arrange(list, sort: sort, groupByHost: false).first?.tabs ?? []
-        let partition = TabIslandLayout(tabs: sorted, islands: islands)
-        let groups = TabArrangement.arrange(partition.loose, sort: .manual, groupByHost: groupByHost)
+        let groups = TabArrangement.arrange(sorted, sort: .manual, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
         return ScrollView {
             if showsPinned { pinnedRow }
@@ -673,27 +542,6 @@ struct SpotOverview: View, Equatable {
             } else if list.isEmpty && !showsPinned {
                 emptyState
             } else {
-                if !partition.sections.isEmpty {
-                    LazyVStack(spacing: 14) {
-                        ForEach(partition.sections) { item in
-                            islandHeader(item.island)
-                            if !item.island.collapsed {
-                                LazyVGrid(columns: columns, spacing: 16) {
-                                    tabCards(item.tabs, width: cardWidth)
-                                }
-                                .transition(.opacity)
-                            }
-                        }
-                        if !partition.loose.isEmpty && !groupByHost {
-                            Text("Other Tabs")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.75))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                    }
-                    .padding(.bottom, 12)
-                }
                 LazyVGrid(columns: columns, spacing: 16) {
                     if groupByHost {
                         ForEach(groups) { group in
@@ -810,6 +658,7 @@ struct SpotOverview: View, Equatable {
         } else {
             selected = tab.id == model.tabs.selectedID
         }
+        let hideTitle = selecting || lifted || cardLift?.selection?.usedSecondFinger == true
         let rowHeight = overviewSize.listRowHeight
         return Group {
             if layout == .list {
@@ -823,6 +672,8 @@ struct SpotOverview: View, Equatable {
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(1)
                     }
+                    .opacity(hideTitle ? 0 : 1)
+                    .animation(PoyoluMotion.fade, value: hideTitle)
                     Spacer(minLength: 0)
                     if !lifted { closeButton(tab) }
                 }
@@ -837,6 +688,8 @@ struct SpotOverview: View, Equatable {
                     tabTitle(tab)
                         .padding(.horizontal, 4)
                         .frame(height: 28, alignment: .bottom)
+                        .opacity(hideTitle ? 0 : 1)
+                        .animation(PoyoluMotion.fade, value: hideTitle)
                 }
             }
         }
@@ -962,10 +815,13 @@ struct SpotOverview: View, Equatable {
     // MARK: Top
 
     private var gear: some View {
-        SpotCircleButton(symbol: "gearshape", label: "Settings", size: 44, iconSize: 20) {
+        HStack(spacing: 8) {
+            ProfileDropdown(style: .icon)
+            SpotCircleButton(symbol: "gearshape", label: "Settings", size: 44, iconSize: 20) {
             withAnimation(Spot.motion) { model.isShowingSettings = true }
         }
-        .place(CGRect(x: W - 64, y: insets.top + 7, width: 44, height: 44))
+        }
+        .place(CGRect(x: W - 116, y: insets.top + 7, width: 96, height: 44))
         .opacity(gearShown ? 1 : 0)
         .offset(y: gearShown ? 0 : -70)
         .allowsHitTesting(gearShown)
@@ -1377,9 +1233,9 @@ struct SpotOverview: View, Equatable {
             }
         }
         .padding(.horizontal, 16)
-        .frame(width: W - 96, height: 44)
+        .frame(width: W - 148, height: 44)
         .spotGlass(Capsule())
-        .place(CGRect(x: 16, y: insets.top + 7, width: W - 96, height: 44))
+        .place(CGRect(x: 16, y: insets.top + 7, width: W - 148, height: 44))
         .opacity(searchShown ? 1 : 0)
         .offset(y: searchShown ? 0 : -70)
         .allowsHitTesting(searchShown)
@@ -1422,14 +1278,7 @@ struct SpotOverview: View, Equatable {
 
     /// Fixed drag slots are local to the grid containing the lifted card.
     private func dragOrder(for id: UUID) -> [UUID] {
-        let islands = visibleIslands
-        let all = gridTabs.map(\.id)
-        if islands.isEmpty { return all }
-        if let island = islands.first(where: { $0.members.contains(id) }) {
-            return all.filter { island.members.contains($0) }
-        }
-        let members = Set(islands.flatMap(\.members))
-        return all.filter { !members.contains($0) }
+        gridTabs.map(\.id)
     }
 
     private func liftGesture(_ tab: TabRecord) -> CardLiftGesture {
@@ -1500,6 +1349,7 @@ struct SpotOverview: View, Equatable {
     @ViewBuilder private var liftedCard: some View {
         if let lift = cardLift, let tab = model.tabs.tab(lift.id) {
             cardContent(tab, width: lift.anchor.width, lifted: true)
+                .scaleEffect(simpleMotion ? 1 : 1.035)
                 .background {
                     if let selection = lift.selection, selection.ids.count > 1 {
                         ForEach(Array(selection.pickups.prefix(2).enumerated()), id: \.element) { index, id in
@@ -1513,10 +1363,12 @@ struct SpotOverview: View, Equatable {
                     if let selection = lift.selection, selection.usedSecondFinger {
                         Text(selection.ids.count.formatted())
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
-                            .padding(10).background(Color.accentColor, in: Circle())
+                            .padding(.horizontal, 8).frame(minWidth: 32, minHeight: 32)
+                            .background(Color.accentColor, in: Capsule())
+                            .alignmentGuide(.top) { $0.height / 2 }
+                            .alignmentGuide(.trailing) { $0.width / 2 }
                     }
                 }
-                .scaleEffect(simpleMotion ? 1 : 1.035)
                 .shadow(color: .black.opacity(simpleMotion ? 0 : 0.32), radius: 12, y: 9)
                 .transition(.identity)
                 .modifier(FollowLift(pointer: lift.pointer, start: lift.start, anchor: lift.anchor))
@@ -1535,6 +1387,7 @@ struct SpotOverview: View, Equatable {
         return cardContent(page, width: lift.anchor.width, lifted: true)
             .rotationEffect(.degrees(simpleMotion ? 0 : Double(depth) * 2.5))
             .offset(x: depth * 6, y: -depth * 7)
+            .modifier(StackLag(pointer: lift.pointer, depth: depth, reduced: simpleMotion))
             .zIndex(-Double(index))
             .transition(simpleMotion ? .identity : .asymmetric(
                 insertion: .offset(x: dx - depth * 6, y: dy + depth * 7), removal: .identity))
@@ -1825,6 +1678,24 @@ private final class LiftPointer {
 
 /// A pointer sample invalidates only the lifted overlay. The source grid
 /// changes when the slot, hover target or selection changes.
+private struct StackLag: ViewModifier {
+    let pointer: LiftPointer
+    let depth: CGFloat
+    let reduced: Bool
+
+    func body(content: Content) -> some View {
+        let point = pointer.point
+        // Cancel the parent's instantaneous translation, then reapply it
+        // with a progressively slower spring for each of the two followers.
+        return content
+            .offset(x: point.x, y: point.y)
+            .animation(reduced ? nil : .interactiveSpring(response: 0.10 + Double(depth) * 0.09,
+                                                            dampingFraction: 0.83), value: point)
+            .offset(x: -point.x, y: -point.y)
+            .animation(nil, value: point)
+    }
+}
+
 private struct FollowLift: ViewModifier {
     let pointer: LiftPointer
     let start: CGPoint

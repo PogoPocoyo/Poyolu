@@ -30,11 +30,9 @@ public final class ProfileSpaces {
         var assignment: [UUID: UUID]
         var lastSelected: [UUID: UUID]
         var currentByOwner: [String: UUID]?
-        var islands: [TabIsland]?
     }
 
     private var allSpaces: [Space]
-    private var allIslands: [TabIsland] = []
     private var currentByOwner: [String: UUID] = [:]
     public private(set) var owner: UUID?
     public var spaces: [Space] { allSpaces.filter { $0.profileID == owner } }
@@ -58,7 +56,6 @@ public final class ProfileSpaces {
         if let data = defaults.data(forKey: Self.key),
            let saved = try? JSONDecoder().decode(Saved.self, from: data), !saved.spaces.isEmpty {
             allSpaces = saved.spaces
-            allIslands = saved.islands ?? []
             currentByOwner = saved.currentByOwner ?? ["default": saved.currentID]
             currentID = saved.spaces.first { $0.profileID == nil && $0.id == saved.currentID }?.id
                 ?? saved.spaces.first { $0.profileID == nil }?.id ?? saved.spaces[0].id
@@ -119,18 +116,6 @@ public final class ProfileSpaces {
         for id in assignment.keys where !live.contains(id) {
             assignment[id] = nil
             changed = true
-        }
-        if !allIslands.isEmpty {
-            let pages = Set(normal.lazy.filter { $0.url != nil }.map(\.id))
-            var seen = Set<UUID>()
-            var clean: [TabIsland] = []
-            for var island in allIslands where valid.contains(island.spaceID) {
-                island.members = island.members.filter {
-                    pages.contains($0) && assignment[$0] == island.spaceID && seen.insert($0).inserted
-                }
-                if !island.members.isEmpty { clean.append(island) }
-            }
-            if clean != allIslands { allIslands = clean; changed = true }
         }
         for (space, tab) in lastSelected where assignment[tab] != space {
             lastSelected[space] = nil
@@ -199,7 +184,6 @@ public final class ProfileSpaces {
     public func move(tabID: UUID, to spaceID: UUID) {
         guard let from = assignment[tabID], space(from) != nil, space(spaceID) != nil else { return }
         guard from != spaceID else { return }
-        detach([tabID])
         assignment[tabID] = spaceID
         save()
     }
@@ -244,9 +228,6 @@ public final class ProfileSpaces {
         allSpaces.remove(at: index)
         let fallback = destination ?? spaces[0].id
         for (tab, space) in assignment where space == id { assignment[tab] = fallback }
-        for index in allIslands.indices where allIslands[index].spaceID == id {
-            allIslands[index].spaceID = fallback
-        }
         if currentID == id { currentID = fallback }
         lastSelected[id] = nil
         save()
@@ -255,91 +236,31 @@ public final class ProfileSpaces {
     private func save() {
         currentByOwner[key(owner)] = currentID
         let saved = Saved(spaces: allSpaces, currentID: remembered(nil) ?? currentID, assignment: assignment,
-                          lastSelected: lastSelected, currentByOwner: currentByOwner, islands: allIslands)
+                          lastSelected: lastSelected, currentByOwner: currentByOwner)
         if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: Self.key) }
     }
 }
 
 @available(macOS 14, *)
 extension ProfileSpaces {
-    public func islands(in spaceID: UUID) -> [TabIsland] {
-        guard space(spaceID) != nil else { return [] }
-        return allIslands.filter { $0.spaceID == spaceID }
-    }
-
-    /// A tab belongs to at most one island. Drop empty islands, keep singletons.
-    private func detach(_ ids: Set<UUID>, except keep: UUID? = nil) {
-        for i in allIslands.indices where allIslands[i].id != keep && !allIslands[i].members.isDisjoint(with: ids) {
-            allIslands[i].members.subtract(ids)
-        }
-        allIslands.removeAll { $0.members.isEmpty }
-    }
-
-    public func ungroup(_ ids: Set<UUID>, in source: UUID) {
-        guard space(source) != nil else { return }
-        detach(ids.filter { assignment[$0] == source })
-        save()
-    }
-
-    public func group(_ ids: Set<UUID>, in source: UUID, name: String, addingTo target: UUID? = nil) {
-        guard space(source) != nil else { return }
-        let picked = ids.filter { assignment[$0] == source }
-        guard !picked.isEmpty else { return }
-        if let target {
-            guard allIslands.contains(where: { $0.id == target && $0.spaceID == source }) else { return }
-            detach(picked, except: target)
-            if let index = allIslands.firstIndex(where: { $0.id == target && $0.spaceID == source }) {
-                allIslands[index].members.formUnion(picked)
-                allIslands[index].collapsed = false
-            }
-        } else {
-            guard let label = TabIsland.label(name) else { return }
-            detach(picked)
-            allIslands.append(TabIsland(name: label, spaceID: source, members: picked))
-        }
-        save()
-    }
-
-    public func renameIsland(_ id: UUID, to text: String) {
-        guard let index = allIslands.firstIndex(where: { $0.id == id }),
-              space(allIslands[index].spaceID) != nil, let name = TabIsland.label(text) else { return }
-        allIslands[index].name = name
-        save()
-    }
-
-    public func toggleIsland(_ id: UUID) {
-        guard let index = allIslands.firstIndex(where: { $0.id == id }),
-              space(allIslands[index].spaceID) != nil else { return }
-        allIslands[index].collapsed.toggle()
-        save()
-    }
-
-    /// Whole islands travel together. Moving only some members detaches those cards.
     public struct MoveReceipt {
         public let source: UUID
         public let target: UUID
         public let ids: Set<UUID>
-        fileprivate let before: [TabIsland]
-        fileprivate let after: [TabIsland]
     }
 
     public func transfer(_ ids: Set<UUID>, from source: UUID, to target: UUID) -> MoveReceipt? {
         guard source != target, space(source) != nil, space(target) != nil, !ids.isEmpty,
               ids.allSatisfy({ assignment[$0] == source }) else { return nil }
-        let before = allIslands.filter { $0.spaceID == source || $0.spaceID == target }
         moveSelection(ids, from: source, to: target)
-        return MoveReceipt(source: source, target: target, ids: ids, before: before,
-                           after: allIslands.filter { $0.spaceID == source || $0.spaceID == target })
+        return MoveReceipt(source: source, target: target, ids: ids)
     }
 
     /// Refuse stale receipts instead of overwriting subsequent edits.
     public func undoTransfer(_ receipt: MoveReceipt) -> Bool {
         let source = receipt.source, target = receipt.target
         guard space(source) != nil, space(target) != nil,
-              receipt.ids.allSatisfy({ assignment[$0] == target }),
-              allIslands.filter({ $0.spaceID == source || $0.spaceID == target }) == receipt.after else { return false }
-        allIslands.removeAll { $0.spaceID == source || $0.spaceID == target }
-        allIslands += receipt.before
+              receipt.ids.allSatisfy({ assignment[$0] == target }) else { return false }
         for id in receipt.ids { assignment[id] = source }
         if let last = lastSelected[target], receipt.ids.contains(last) { lastSelected[target] = nil }
         save()
@@ -350,36 +271,16 @@ extension ProfileSpaces {
         guard source != target, space(source) != nil, space(target) != nil else { return }
         let picked = ids.filter { assignment[$0] == source }
         guard !picked.isEmpty else { return }
-        for index in allIslands.indices where allIslands[index].spaceID == source {
-            if allIslands[index].members.isSubset(of: picked) {
-                allIslands[index].spaceID = target
-            } else {
-                allIslands[index].members.subtract(picked)
-            }
-        }
         for id in picked { assignment[id] = target }
         if let last = lastSelected[source], picked.contains(last) { lastSelected[source] = nil }
         save()
     }
 
-    /// Restore only the lost membership, keeping later renames and collapse choices.
     public func restoreMembership(_ batch: TabCloseBatch, store: TabStore) {
         guard batch.profileID == owner, space(batch.spaceID) != nil else { return }
         let live = Set(visibleTabs(in: store).map(\.id))
         guard batch.ids.isSubset(of: live) else { return }
         for id in batch.ids { assignment[id] = batch.spaceID }
-        for island in batch.islands {
-            if let i = allIslands.firstIndex(where: { $0.id == island.id && $0.spaceID == batch.spaceID }) {
-                allIslands[i].members.formUnion(island.members)
-            } else {
-                let reused = allIslands.contains { $0.id == island.id }
-                let restored = TabIsland(id: reused ? UUID() : island.id, name: island.name,
-                                         spaceID: batch.spaceID, members: island.members, collapsed: island.collapsed)
-                let position = batch.islandPositions[island.id] ?? Int.max
-                let peers = allIslands.indices.filter { allIslands[$0].spaceID == batch.spaceID }
-                allIslands.insert(restored, at: position < peers.count ? peers[position] : allIslands.count)
-            }
-        }
         save()
     }
 }
