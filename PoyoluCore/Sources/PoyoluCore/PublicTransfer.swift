@@ -1,5 +1,7 @@
-#if canImport(Darwin)
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// One serial delegate queue per active public transfer. File bytes never pass through
 /// the main actor. A validator is installed only after the previous file is truncated.
@@ -12,6 +14,10 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     }
     private let folder: URL
     private let url: URL
+    private let recovery: @Sendable (TransferRecovery) -> Void
+    private var replacingPartial = false
+    private var replacementTag: String?
+    private var pendingReplacement = false
     private let progress: @Sendable (Int64, Int64) -> Void
     private let done: @Sendable (Outcome) -> Void
     private var file: URL { folder.appendingPathComponent("partial") }
@@ -27,8 +33,11 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
     private var cancelled = false
 
     private let transport: URLProtocol.Type?
-    public init(url: URL, folder: URL, transport: URLProtocol.Type? = nil, progress: @escaping @Sendable (Int64, Int64) -> Void,
+    public init(url: URL, folder: URL, transport: URLProtocol.Type? = nil,
+         recovery: @escaping @Sendable (TransferRecovery) -> Void = { _ in },
+         progress: @escaping @Sendable (Int64, Int64) -> Void,
          done: @escaping @Sendable (Outcome) -> Void) {
+        self.recovery = recovery
         self.transport = transport
         self.url = url
         self.folder = folder
@@ -45,23 +54,27 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         DispatchQueue.global(qos: .utility).async { [self] in
             do {
                 let fm = FileManager.default
-                if reset, fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
+                // Reset suppresses Range. Keep the existing partial until the
+                // replacement actually delivers data, including after a 416.
+                let count = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                replacingPartial = count > 0 || reset
                 #if os(iOS)
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true,
                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
                 #else
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true)
                 #endif
+                #if canImport(Darwin)
                 var directory = folder
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 try directory.setResourceValues(values)
+                #endif
                 var request = URLRequest(url: url)
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                if let data = try? Data(contentsOf: metadata),
+                if !reset, count > 0, let data = try? Data(contentsOf: metadata),
                    let stored = try? JSONDecoder().decode(Version.self, from: data),
-                   let tag = DownloadPolicy.strong(stored.tag),
-                   let count = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, count > 0 {
+                   let tag = DownloadPolicy.strong(stored.tag), stored.size < 0 || Int64(count) <= stored.size {
                     version = stored
                     received = Int64(count)
                     request.setValue("bytes=\(count)-", forHTTPHeaderField: "Range")
@@ -106,14 +119,15 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
             switch DownloadPolicy.response(status: code, offset: received, previous: version?.tag, current: tag,
                      range: http.value(forHTTPHeaderField: "Content-Range"), length: length, total: version?.size ?? -1) {
             case .replace:
-                if FileManager.default.fileExists(atPath: metadata.path) { try FileManager.default.removeItem(at: metadata) }
-                try Data().write(to: file, options: .atomic)
                 received = 0
                 total = length
-                if let tag = DownloadPolicy.strong(tag) {
-                    try JSONEncoder().encode(Version(tag: tag, size: total)).write(to: metadata, options: .atomic)
-                }
-            case .append(let size): total = size
+                replacementTag = DownloadPolicy.strong(tag)
+                pendingReplacement = true
+                completionHandler(.allow)
+                return
+            case .append(let size):
+                total = size
+                recovery(.resumed)
             case .restart:
                 outcome = .restart
                 completionHandler(.cancel); return
@@ -130,10 +144,32 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         } catch { outcome = .failed(nil, nil, nil); completionHandler(.cancel) }
     }
 
+    private func installReplacement(_ firstBytes: Data) throws {
+        // Remove the validator before replacing the bytes. An interruption
+        // between these writes must never pair old metadata with new data.
+        if FileManager.default.fileExists(atPath: metadata.path) { try FileManager.default.removeItem(at: metadata) }
+        try firstBytes.write(to: file, options: .atomic)
+        if let tag = replacementTag {
+            try JSONEncoder().encode(Version(tag: tag, size: total)).write(to: metadata, options: .atomic)
+        }
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.seekToEnd()
+        handle = writer
+        pendingReplacement = false
+        if replacingPartial { recovery(.restarted) }
+    }
+
     public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let handle, outcome == nil else { return }
+        guard outcome == nil, !data.isEmpty, !lock.withLock({ cancelled }) else { return }
+        guard total < 0 || Int64(data.count) <= total - received else {
+            outcome = .failed(nil, nil, nil)
+            dataTask.cancel()
+            return
+        }
         do {
-            try handle.write(contentsOf: data)
+            if pendingReplacement { try installReplacement(data) }
+            else if let handle { try handle.write(contentsOf: data) }
+            else { dataTask.cancel(); return }
             received += Int64(data.count)
             let now = ProcessInfo.processInfo.systemUptime
             if now - last >= 0.25 { progress(received, total); last = now }
@@ -142,7 +178,13 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         defer { session.finishTasksAndInvalidate() }
-        do { try handle?.close() } catch { outcome = .failed(nil, nil, nil) }
+        do {
+            if pendingReplacement, error == nil, outcome == nil, total <= 0, !lock.withLock({ cancelled }) {
+                try installReplacement(Data())
+            }
+            try handle?.close()
+        } catch { outcome = .failed(nil, nil, nil) }
+        if handle != nil { progress(received, total) }
         if let outcome { done(outcome); return }
         if let error {
             let ns = error as NSError
@@ -151,4 +193,3 @@ public final class PublicTransfer: NSObject, URLSessionDataDelegate, @unchecked 
         else { done(.failed(nil, nil, nil)) }
     }
 }
-#endif

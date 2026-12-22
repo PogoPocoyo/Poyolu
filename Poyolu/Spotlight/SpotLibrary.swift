@@ -1,5 +1,4 @@
 import PoyoluCore
-import QuickLook
 import SwiftUI
 
 enum LibrarySection: String, CaseIterable, Identifiable {
@@ -15,9 +14,6 @@ struct LibraryView: View {
     @Environment(BrowserModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.poyoluLowPower) private var saving
-    @State private var preview: URL?
-    @State private var previewAccess: DownloadManager.FileAccess?
-    @State private var pendingFileDeletion: DownloadRecord?
     @State private var confirmClear = false
 
     var body: some View {
@@ -26,46 +22,37 @@ struct LibraryView: View {
             SpotSegments(options: LibrarySection.allCases.map { ($0, $0.title) },
                          selection: model.librarySection) { model.librarySection = $0 }
                 .padding(.top, 12)
-            ScrollView {
-                VStack(spacing: 0) {
-                    SpotLabel(head)
-                    list
-                    if model.librarySection == .history && !model.history.entries.isEmpty {
-                        Color.clear.frame(height: 14)
-                        SpotGroup {
-                            Button { confirmClear = true } label: {
-                                Text("Clear history")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.38))
-                                    .frame(maxWidth: .infinity, minHeight: 52)
-                                    .contentShape(Rectangle())
+            if model.librarySection == .downloads {
+                DownloadsView()
+                    .padding(.horizontal, -PoyoluSpacing.screen)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        SpotLabel(head)
+                        list
+                        if model.librarySection == .history && !model.history.entries.isEmpty {
+                            Color.clear.frame(height: 14)
+                            SpotGroup {
+                                Button { confirmClear = true } label: {
+                                    Text("Clear history")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.38))
+                                        .frame(maxWidth: .infinity, minHeight: 52)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                    .padding(.bottom, PoyoluSpacing.bottom)
                 }
-                .padding(.bottom, PoyoluSpacing.bottom)
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
         }
         .padding(.horizontal, PoyoluSpacing.screen)
         .foregroundStyle(.white)
         .background(Spot.pageBackground.ignoresSafeArea())
         .gesture(edgeBack)
-        .quickLookPreview($preview)
-        .onChange(of: preview) { _, url in if url == nil { previewAccess = nil } }
-        .confirmationDialog("Delete downloaded file?",
-                            isPresented: Binding(get: { pendingFileDeletion != nil },
-                                                 set: { if !$0 { pendingFileDeletion = nil } }),
-                            titleVisibility: .visible, presenting: pendingFileDeletion) { record in
-            Button("Delete File", role: .destructive) {
-                if !model.downloads.deleteFile(record.id) { model.showToast("Couldn’t delete the file. Check Files.") }
-                pendingFileDeletion = nil
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { record in
-            Text("“\(record.filename)” will be deleted from storage, not just removed from the list.")
-        }
         .confirmationDialog("Clear all history?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) {
                 model.clearHistory(since: nil)
@@ -131,72 +118,7 @@ struct LibraryView: View {
             }
         case .bookmarks:
             BookmarksSection(open: openPage)
-        case .downloads:
-            let records = model.downloads.list.records
-            if model.selectedMode == .private && !model.isPrivateLocked {
-                PrivateTransferControls()
-            }
-            SpotGroup {
-                QueueControls().padding(.horizontal, PoyoluSpacing.screen).padding(.vertical, 8)
-            }.padding(.bottom, 12)
-            if records.isEmpty {
-                empty("No downloads", "Files you download in normal tabs show up here.")
-            } else {
-                SpotGroup {
-                    ForEach(records) { record in
-                        if record.state == .inProgress || record.state == .failed {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(record.filename).font(PoyoluTypography.result).lineLimit(2)
-                                    if record.state == .inProgress {
-                                        TransferStatus(record: record).font(.caption).foregroundStyle(Spot.secondary)
-                                    } else {
-                                        Text(record.reason ?? "Failed").font(.caption).foregroundStyle(Spot.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                if record.state == .inProgress || model.downloads.canRetry(record) {
-                                    TransferActions(record: record)
-                                }
-                            }
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .frame(minHeight: 60)
-                            .contextMenu {
-                                if record.state == .failed {
-                                    Button("Remove from List", role: .destructive) { model.downloads.removeEntry(record.id) }
-                                } else {
-                                    Button("Cancel Download", role: .destructive) { model.downloads.cancel(record.id) }
-                                }
-                            }
-                        } else {
-                        row(title: record.filename, subtitle: AddressResolver.displayHost(for: record.sourceURL),
-                            meta: meta(record), symbol: record.filename.lowercased().hasSuffix(".pdf") ? "doc.richtext" : "doc",
-                            trailingSpace: record.state == .inProgress ? 38 : 0) {
-                            guard record.state == .finished else { return }
-                            if let file = model.downloads.previewFile(for: record) {
-                                previewAccess = file
-                                preview = file.url
-                            } else if let folder = record.savedToFolder {
-                                model.showToast("File unavailable here. Check “\(folder)” in Files.")
-                            } else {
-                                model.showToast("File unavailable. Check Poyolu’s Downloads folder in Files.")
-                            }
-                        }
-                        .contextMenu {
-                                Button { model.downloads.removeEntry(record.id) } label: {
-                                    Label("Remove from List", systemImage: "minus.circle")
-                                }
-                                if record.state == .finished,
-                                   record.savedToFolder == nil || record.externalFolderBookmark != nil {
-                                    Button(role: .destructive) { pendingFileDeletion = record } label: {
-                                        Label("Delete File…", systemImage: "trash")
-                                    }
-                                }
-                        }
-                        }
-                    }
-                }
-            }
+        case .downloads: EmptyView()
         }
     }
 
@@ -206,7 +128,6 @@ struct LibraryView: View {
     }
 
     private func row(title: String, subtitle: String, meta: String, site: URL? = nil, symbol: String = "doc",
-                     trailingSpace: CGFloat = 0,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
@@ -223,7 +144,6 @@ struct LibraryView: View {
                 Text(meta).font(PoyoluTypography.secondary).foregroundStyle(Spot.secondary).lineLimit(2)
             }
             .padding(.horizontal, PoyoluSpacing.screen)
-            .padding(.trailing, trailingSpace)
             .padding(.vertical, 8)
             .frame(minHeight: 60)
             .contentShape(Rectangle())
@@ -247,16 +167,6 @@ struct LibraryView: View {
         return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
-    private func meta(_ record: DownloadRecord) -> String {
-        switch record.state {
-        case .inProgress:
-            let progress = model.downloads.activeProgress[record.id] ?? 0
-            return "\(Int(progress * 100))%"
-        case .failed: return "Failed"
-        case .cancelled: return "Cancelled"
-        case .finished: return ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
-        }
-    }
 }
 
 /// Bookmarks for one Space at a time (chips along the top), folders first,

@@ -14,6 +14,9 @@ public struct DownloadRecord: Codable, Equatable, Identifiable, Sendable {
     public var sourceURL: URL?
     // Optional additions keep pre-queue records readable.
     public var transfer: TransferPhase?
+    public var recovery: TransferRecovery?
+    public var receivedBytes: Int64?
+    public var expectedBytes: Int64?
     public var engine: TransferEngine?
     public var attempts: Int?
     public var retryAt: Date?
@@ -66,12 +69,13 @@ public struct DownloadList: Codable, Equatable, Sendable {
     }
 
     public mutating func clearFinished() {
-        records.removeAll { $0.state != .inProgress }
+        records.removeAll { $0.state == .finished }
     }
 
     /// Legacy records lack recovery metadata. Never guess a request for them.
     public mutating func markInterrupted() {
         for index in records.indices where records[index].state == .inProgress {
+            records[index].recovery = nil
             if records[index].engine != nil, records[index].sourceURL != nil {
                 if records[index].transfer != .queued && records[index].transfer != .waiting {
                     records[index].transfer = .paused
@@ -153,6 +157,31 @@ public enum DownloadPlacement {
             return Result(url: url, usedPreferredFolder: true)
         }
         return Result(url: try place(in: localFolder), usedPreferredFolder: false)
+    }
+}
+
+public enum TransferRecovery: String, Codable, Sendable {
+    case resumed, restarted
+}
+
+public enum DownloadSection: String, CaseIterable, Sendable {
+    case active = "Active", queued = "Queued", paused = "Paused", failed = "Failed"
+    case completed = "Completed", cancelled = "Cancelled"
+}
+
+extension DownloadRecord {
+    public var section: DownloadSection {
+        switch state {
+        case .finished: return .completed
+        case .failed: return .failed
+        case .cancelled: return .cancelled
+        case .inProgress:
+            switch transfer {
+            case .queued, .waiting: return .queued
+            case .paused: return .paused
+            default: return .active
+            }
+        }
     }
 }
 

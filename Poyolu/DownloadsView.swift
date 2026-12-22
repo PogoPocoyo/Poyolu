@@ -2,146 +2,272 @@ import LocalAuthentication
 import PoyoluCore
 import QuickLook
 import SwiftUI
+import UIKit
 
-/// The Downloads panel (normal-mode downloads only).
+/// The Library owns navigation. This list is the sole normal download surface.
 struct DownloadsView: View {
     @Environment(BrowserModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    /// Set when shown inside the Library, which closes as a whole.
-    var onDone: (() -> Void)? = nil
     @State private var previewURL: URL?
     @State private var previewAccess: DownloadManager.FileAccess?
-    @State private var pendingFileDeletion: DownloadRecord?
+    @State private var sharing: DownloadManager.FileAccess?
+    @State private var pending: Pending?
+    @State private var unavailable = false
+    @State private var expanded = false
+
+    private enum Action: String {
+        case delete = "Delete File", remove = "Remove from List"
+        case cancel = "Cancel Download", restart = "Restart from Beginning"
+    }
+    private struct Pending {
+        let action: Action
+        let record: DownloadRecord
+
+        var message: String {
+            switch action {
+            case .delete: return "Delete “\(record.filename)” from storage?"
+            case .remove: return "Removing this entry also discards any partial file."
+            case .cancel: return "Cancel “\(record.filename)” and discard its partial file?"
+            case .restart: return "Download “\(record.filename)” again from the beginning?"
+            }
+        }
+    }
 
     var body: some View {
         let downloads = model.downloads
-        NavigationStack {
-            List {
-                if !downloads.list.records.isEmpty {
+        let groups = Dictionary(grouping: downloads.list.records, by: \.section)
+        return List {
+            Section {
+                DisclosureGroup(isExpanded: $expanded) {
+                    QueueControls()
+                    Text(downloads.customFolderName.map { "Save to \($0)" } ?? "On My iPhone › Poyolu › Downloads")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("Up to two queued files per host. Some websites manage their own transfers.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } label: {
+                    Label(downloads.held ? "Queue paused" : "Download queue", systemImage: "arrow.down.circle")
+                        .font(.body.weight(.medium)).frame(minHeight: 44)
+                }
+            }.listRowBackground(Spot.groupFill)
+            if model.selectedMode == .private && !model.isPrivateLocked &&
+                (downloads.privatePausable || downloads.privateRetryCount > 0) {
+                Section("Private session") { PrivateTransferControls() }
+                    .listRowBackground(Spot.groupFill)
+            }
+            if groups.isEmpty {
+                ContentUnavailableView("No Downloads", systemImage: "arrow.down.to.line",
+                    description: Text("Normal downloads appear here. Private files go directly to Files."))
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(DownloadSection.allCases, id: \.self) { section in
+                if let items = groups[section] {
                     Section {
-                        QueueControls()
-                    } footer: {
-                        Text(downloads.held ? "Queue paused. Transfers that cannot pause may finish." :
-                            "Up to two queued files per host. Websites can start their own transfers.")
-                    }
-                }
-                ForEach(downloads.list.records) { record in
-                    row(record)
-                        .swipeActions(allowsFullSwipe: false) {
-                            if record.state != .inProgress {
-                                Button { downloads.removeEntry(record.id) } label: {
-                                    Label("Remove from List", systemImage: "minus.circle")
-                                }
-                                if record.state == .finished,
-                                   record.savedToFolder == nil || record.externalFolderBookmark != nil {
-                                    Button(role: .destructive) { pendingFileDeletion = record } label: {
-                                        Label("Delete File…", systemImage: "trash")
-                                    }
-                                }
+                        ForEach(items) { record in
+                            row(record)
+                                .listRowBackground(Spot.groupFill)
+                                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 6))
+                        }
+                    } header: {
+                        HStack {
+                            Text("\(section.rawValue) · \(items.count)")
+                            Spacer()
+                            if section == .completed {
+                                Button("Clear List") { downloads.clearFinished() }
+                                    .font(.footnote.weight(.medium)).foregroundStyle(.tint)
+                                    .frame(minHeight: 44).accessibilityLabel("Clear completed entries and keep files")
                             }
-                        }
-                }
-            }
-            .overlay {
-                if downloads.list.records.isEmpty {
-                    ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle",
-                                           description: Text("Files you download in normal tabs appear here. Private downloads are never listed."))
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                Text(downloads.customFolderName.map { "New downloads are saved to “\($0)”." }
-                     ?? "Downloads are saved in Files › On My iPhone › Poyolu › Downloads.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding()
-            }
-            .navigationTitle("Downloads")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Clear") { downloads.clearFinished() }
-                        .disabled(!downloads.list.records.contains { $0.state != .inProgress })
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    SheetDoneButton { if let onDone { onDone() } else { dismiss() } }
-                }
-            }
-            .quickLookPreview($previewURL)
-            .onChange(of: previewURL) { _, url in if url == nil { previewAccess = nil } }
-            .confirmationDialog("Delete downloaded file?",
-                                isPresented: Binding(get: { pendingFileDeletion != nil },
-                                                     set: { if !$0 { pendingFileDeletion = nil } }),
-                                titleVisibility: .visible, presenting: pendingFileDeletion) { record in
-                Button("Delete File", role: .destructive) {
-                    if !downloads.deleteFile(record.id) { model.showToast("Couldn’t delete the file. Check Files.") }
-                    pendingFileDeletion = nil
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { record in
-                Text("“\(record.filename)” will be deleted from storage, not just removed from the list.")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func row(_ record: DownloadRecord) -> some View {
-        let downloads = model.downloads
-        let localURL = record.savedToFolder == nil ? downloads.previewFile(for: record)?.url : nil
-        HStack(spacing: 12) {
-            Image(systemName: icon(for: record))
-                .font(.title2)
-                .foregroundStyle(record.state == .failed ? Color.red : Color.accentColor)
-                .frame(width: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(record.filename).lineLimit(1)
-                Group {
-                    switch record.state {
-                    case .inProgress:
-                        TransferStatus(record: record)
-                    case .finished:
-                        if let folder = record.savedToFolder {
-                            Text("Saved to \(folder)")
-                        } else {
-                            Text(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))
-                        }
-                    case .failed:
-                        Text(record.reason ?? "Failed")
-                    case .cancelled:
-                        Text("Cancelled")
+                        }.textCase(nil)
                     }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if record.state == .inProgress || (record.state == .failed && downloads.canRetry(record)) {
-                TransferActions(record: record)
-            } else if let localURL {
-                ShareLink(item: localURL) { Image(systemName: "square.and.arrow.up") }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Share \(record.filename)")
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard record.state == .finished else { return }
-            if let file = downloads.previewFile(for: record) {
-                previewAccess = file
-                previewURL = file.url
-            } else {
-                model.showToast("File unavailable. Check Files.")
-            }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, PoyoluSpacing.screen, for: .scrollContent)
+        .contentMargins(.top, 12, for: .scrollContent)
+        .listSectionSpacing(12)
+        .buttonStyle(.borderless)
+        .quickLookPreview($previewURL)
+        .onChange(of: previewURL) { _, url in if url == nil { previewAccess = nil } }
+        .sheet(item: $sharing) { DownloadShare(file: $0) }
+        .alert("File unavailable", isPresented: $unavailable) { Button("OK") {} }
+            message: { Text("Check the original folder in Files and try again.") }
+        .confirmationDialog(pending?.action.rawValue ?? "Download",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible, presenting: pending) { request in
+                Button(request.action.rawValue, role: .destructive) { perform(request) }
+                Button("Keep", role: .cancel) {}
+            } message: { request in Text(request.message) }
+    }
+
+    private func perform(_ request: Pending) {
+        let downloads = model.downloads
+        guard let record = downloads.list.records.first(where: { $0.id == request.record.id }),
+              record.state == request.record.state else { return }
+        switch request.action {
+        case .cancel: downloads.cancel(record.id)
+        case .delete: unavailable = !downloads.deleteFile(record.id)
+        case .remove: downloads.removeEntry(record.id)
+        case .restart: downloads.retry(record, reset: true)
         }
     }
 
-    private func icon(for record: DownloadRecord) -> String {
-        switch record.state {
-        case .inProgress: return "arrow.down.circle"
-        case .finished: return "doc"
-        case .failed: return "exclamationmark.circle"
-        case .cancelled: return "xmark.circle"
+    private func open(_ record: DownloadRecord, share: Bool = false) {
+        guard let file = model.downloads.previewFile(for: record) else { unavailable = true; return }
+        if share { sharing = file }
+        else { previewAccess = file; previewURL = file.url }
+    }
+
+    private func row(_ record: DownloadRecord) -> some View {
+        HStack(spacing: 10) {
+            if record.state == .finished {
+                Button { open(record) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.fill").font(.title2).foregroundStyle(.tint)
+                        description(record)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint("Open in Quick Look")
+            } else {
+                description(record)
+            }
+            primaryAction(record)
+            Menu { actions(record) } label: {
+                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+            }.accessibilityLabel("Actions for \(record.filename)")
+        }
+        .frame(minHeight: 48)
+    }
+
+    private func description(_ record: DownloadRecord) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(record.filename).font(.subheadline.weight(.semibold)).lineLimit(2).truncationMode(.middle)
+            Group {
+                if record.state == .finished {
+                    let size = ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
+                    Text([size, record.savedToFolder, recovery(record)].compactMap { $0 }.joined(separator: " · "))
+                } else if record.state == .cancelled {
+                    Text("Cancelled")
+                } else if record.state == .failed {
+                    Text(record.reason ?? "Transfer interrupted")
+                    savedSize(record)
+                } else if record.transfer == .running {
+                    LiveTransfer(id: record.id, recovery: recovery(record))
+                } else {
+                    Text(status(record))
+                    savedSize(record)
+                }
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func savedSize(_ record: DownloadRecord) -> some View {
+        if let count = record.receivedBytes, count > 0 {
+            let received = ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
+            let total = record.expectedBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+            Text(total.map { "\(received) of \($0)" } ?? "\(received) received").monospacedDigit()
         }
     }
+
+    private func recovery(_ record: DownloadRecord) -> String? {
+        switch record.recovery {
+        case .resumed: "Resumed"
+        case .restarted: "Restarted from beginning"
+        case nil: nil
+        }
+    }
+
+    private func status(_ record: DownloadRecord) -> String {
+        switch record.transfer {
+        case .queued: return (record.priority ?? 0) < 0 ? "Priority" : "Waiting in queue"
+        case .waiting:
+            guard let retry = record.retryAt else { return "Waiting to retry" }
+            return "Retry \(record.attempts ?? 1) of 3 at \(retry.formatted(date: .omitted, time: .standard))"
+        case .pausing: return "Pausing…"
+        case .paused: return record.reason ?? (record.engine == .direct ? "Paused · May restart if the file changed" : "Paused")
+        default: return "Preparing…"
+        }
+    }
+
+    @ViewBuilder private func primaryAction(_ record: DownloadRecord) -> some View {
+        let downloads = model.downloads
+        if downloads.canPause(record) {
+            control("Pause", "pause.fill") { downloads.pause(record.id) }
+        } else if (record.transfer == .paused || record.state == .failed) && downloads.canRetry(record) {
+            let paused = record.transfer == .paused
+            control(paused ? "Resume or restart" : "Retry", paused ? "play.fill" : "arrow.clockwise") {
+                downloads.retry(record)
+            }
+        } else if record.state == .finished {
+            control("Share", "square.and.arrow.up") { open(record, share: true) }
+        }
+    }
+
+    private func control(_ label: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44)
+        }.accessibilityLabel(label)
+    }
+
+    @ViewBuilder private func actions(_ record: DownloadRecord) -> some View {
+        let downloads = model.downloads
+        if record.transfer == .queued {
+            Button("Download Next", systemImage: "arrow.up") { downloads.prioritize(record.id) }
+        }
+        if downloads.canPause(record) {
+            Button("Pause", systemImage: "pause") { downloads.pause(record.id) }
+        }
+        if (record.transfer == .paused || record.state == .failed) && downloads.canRetry(record) {
+            Button(record.state == .failed ? "Retry" : "Resume if Possible", systemImage: "play") {
+                downloads.retry(record)
+            }
+            if record.engine == .direct || (record.engine == .web && record.sourceURL != nil) {
+                Button("Restart from Beginning…", systemImage: "arrow.clockwise") {
+                    pending = Pending(action: .restart, record: record)
+                }
+            }
+        }
+        if record.state == .inProgress {
+            Button("Cancel Download…", systemImage: "xmark", role: .destructive) {
+                pending = Pending(action: .cancel, record: record)
+            }
+        } else {
+            if record.state == .finished {
+                Button("Open", systemImage: "eye") { open(record) }
+                Button("Share", systemImage: "square.and.arrow.up") { open(record, share: true) }
+            }
+            Button("Remove from List", systemImage: "minus.circle") {
+                if record.state == .failed { pending = Pending(action: .remove, record: record) }
+                else { downloads.removeEntry(record.id) }
+            }
+            if record.state == .finished && (record.savedToFolder == nil || record.externalFolderBookmark != nil) {
+                Button("Delete File…", systemImage: "trash", role: .destructive) {
+                    pending = Pending(action: .delete, record: record)
+                }
+            }
+        }
+    }
+}
+
+/// Only mounted active rows observe the progress dictionaries.
+private struct LiveTransfer: View {
+    @Environment(BrowserModel.self) private var model
+    let id: UUID
+    let recovery: String?
+    var body: some View {
+        let fraction = model.downloads.activeProgress[id]
+        ProgressView(value: fraction).progressViewStyle(.linear)
+        if let recovery { Text(recovery) }
+        Text(model.downloads.details[id] ?? fraction.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Downloading…")
+            .monospacedDigit()
+    }
+}
+
+private struct DownloadShare: UIViewControllerRepresentable {
+    let file: DownloadManager.FileAccess
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// Covers Private tabs until Face ID or the device passcode unlocks them.
@@ -221,61 +347,6 @@ struct QueueControls: View {
 
             if downloads.held { Text("Queue paused").font(.caption).foregroundStyle(.secondary) }
         }
-    }
-}
-
-struct TransferStatus: View {
-    @Environment(BrowserModel.self) private var model
-    let record: DownloadRecord
-    var body: some View {
-        let downloads = model.downloads
-        switch record.transfer {
-        case .paused: Text(record.reason ?? "Paused")
-        case .pausing: Text("Pausing…")
-        case .queued: Text((record.priority ?? 0) < 0 ? "Queued · Priority" : "Queued")
-        case .waiting:
-            if let date = record.retryAt {
-                Text("Retry \(record.attempts ?? 1) of 3 at \(date.formatted(date: .omitted, time: .standard))")
-            }
-        default:
-            if let progress = downloads.activeProgress[record.id] { ProgressView(value: progress) }
-            Text(downloads.details[record.id] ?? "Downloading…").monospacedDigit()
-        }
-
-    }
-}
-
-struct TransferActions: View {
-    @Environment(BrowserModel.self) private var model
-    let record: DownloadRecord
-    var body: some View {
-        let downloads = model.downloads
-        Menu {
-            if downloads.canPause(record) {
-                Button("Pause", systemImage: "pause") { downloads.pause(record.id) }
-            }
-            if record.transfer == .queued {
-                Button("Download Next", systemImage: "arrow.up") { downloads.prioritize(record.id) }
-            }
-            if record.transfer == .paused || record.state == .failed {
-                if downloads.canRetry(record) {
-                    Button(record.state == .failed ? "Retry" : "Resume", systemImage: "play") {
-                        downloads.retry(record)
-                    }
-                    if record.engine == .direct || (record.engine == .web && record.sourceURL != nil) {
-                        Button("Restart from Beginning", systemImage: "arrow.clockwise") {
-                            downloads.retry(record, reset: true)
-                        }
-                    }
-                }
-            }
-            if record.state == .inProgress {
-                Button("Cancel Download", systemImage: "xmark", role: .destructive) { downloads.cancel(record.id) }
-            }
-        } label: {
-            Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-        }.accessibilityLabel("Manage \(record.filename)")
-
     }
 }
 

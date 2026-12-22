@@ -127,7 +127,9 @@ extension DownloadPlacementTests {
     }
 }
 
-#if canImport(Darwin)
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 private final class FileFixture: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "download.invalid" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -137,6 +139,12 @@ private final class FileFixture: URLProtocol {
         let tag = request.value(forHTTPHeaderField: "If-Range")
         XCTAssertNil(request.value(forHTTPHeaderField: "Cookie"))
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        if url.path == "/restart-fails" {
+            XCTAssertNil(range)
+            XCTAssertNil(tag)
+            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            return
+        }
         XCTAssertEqual(range, "bytes=3-")
         XCTAssertEqual(tag, "\"v1\"")
         let replace = url.path == "/replace"
@@ -155,7 +163,7 @@ private final class FileFixture: URLProtocol {
 
 extension DownloadPlacementTests {
     func testRealPartialFileHandlingWithOfflineTransport() async throws {
-        for (name, expected) in [("valid", "abcdef"), ("replace", "fresh"), ("mismatch", "abc")] {
+        for (name, expected) in [("valid", "abcdef"), ("replace", "fresh"), ("mismatch", "abc"), ("restart-fails", "abc")] {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -164,19 +172,46 @@ extension DownloadPlacementTests {
             let version = PublicTransfer.Version(tag: "\"v1\"", size: 6)
             try JSONEncoder().encode(version).write(to: folder.appendingPathComponent("version.json"))
             let completed = expectation(description: name)
+            let recovery = expectation(description: "recovery " + name)
+            let recoverable = name == "valid" || name == "replace"
+            recovery.isInverted = !recoverable
             let transfer = PublicTransfer(url: URL(string: "https://download.invalid/\(name)")!,
-                                          folder: folder, transport: FileFixture.self, progress: { _, _ in }) { result in
+                                          folder: folder, transport: FileFixture.self, recovery: { result in
+                XCTAssertEqual(result, name == "valid" ? .resumed : .restarted)
+                recovery.fulfill()
+            }, progress: { _, _ in }) { result in
                 switch result {
-                case .complete: XCTAssertNotEqual(name, "mismatch")
-                case .failed: XCTAssertEqual(name, "mismatch")
+                case .complete: XCTAssertTrue(recoverable)
+                case .failed: XCTAssertFalse(recoverable)
                 case .restart: XCTFail("Unexpected restart")
                 }
                 completed.fulfill()
             }
-            transfer.start(reset: false)
+            transfer.start(reset: name == "restart-fails")
             await fulfillment(of: [completed], timeout: 8)
+            await fulfillment(of: [recovery], timeout: recoverable ? 2 : 0.1)
             XCTAssertEqual(try Data(contentsOf: path), Data(expected.utf8))
         }
     }
 }
-#endif
+
+extension DownloadPlacementTests {
+    func testClearCompletedKeepsRecoverableAndInterruptedRows() throws {
+        var paused = DownloadRecord(filename: "partial", sourceURL: URL(string: "https://example.org/file"), startedAt: .now)
+        paused.engine = .direct
+        paused.receivedBytes = 128
+        paused.expectedBytes = 256
+        paused.transfer = .pausing
+        paused.recovery = .resumed
+        let failed = DownloadRecord(filename: "lost", sourceURL: nil, startedAt: .now, state: .failed)
+        let complete = DownloadRecord(filename: "done", sourceURL: nil, startedAt: .now, state: .finished)
+        let before = DownloadList(records: [complete, paused, failed])
+        var restored = try JSONDecoder().decode(DownloadList.self, from: JSONEncoder().encode(before))
+        restored.markInterrupted()
+        restored.clearFinished()
+        XCTAssertEqual(restored.records.map(\.section), [.paused, .failed])
+        XCTAssertNil(restored.records.first?.recovery)
+        XCTAssertEqual(restored.records.first?.receivedBytes, 128)
+        XCTAssertEqual(restored.records.first?.expectedBytes, 256)
+    }
+}

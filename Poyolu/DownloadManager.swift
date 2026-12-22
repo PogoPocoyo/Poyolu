@@ -42,10 +42,34 @@ final class DownloadManager: NSObject {
     @ObservationIgnored private var retainedDestinations = [UUID: URL]()
     @ObservationIgnored private var volatileURLs = [UUID: URL]()
     @ObservationIgnored private var active = [UUID: String]()
+    @ObservationIgnored private var reconcilingStreams = true
+    @ObservationIgnored private var attempts = [UUID: UUID]()
     @ObservationIgnored private var direct = [UUID: PublicTransfer]()
     @ObservationIgnored private var restarts = Set<UUID>()
     @ObservationIgnored private var wakeups = [UUID: Task<Void, Never>]()
-    @ObservationIgnored private var samples = [UUID: (Double, Int64, Double)]()
+    @ObservationIgnored private var samples = [UUID: TransferSample]()
+    private struct TransferSample {
+        let time: Double
+        let bytes: Int64
+        let total: Int64
+        let rate: Double
+        let intervals: Int
+    }
+
+    // WebKit may report progress once per network chunk. Coalesce before
+    // crossing to the main actor and reject late events from old attempts.
+    private final class ProgressGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last = 0.0
+        func accept() -> Bool {
+            lock.withLock {
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - last >= 0.4 else { return false }
+                last = now
+                return true
+            }
+        }
+    }
     @ObservationIgnored private var privateExports = [PrivateExport]()
     private(set) var details = [UUID: String]()
     private(set) var held = UserDefaults.standard.bool(forKey: "poyolu.queue.held")
@@ -60,6 +84,13 @@ final class DownloadManager: NSObject {
     private func source(_ item: DownloadRecord) -> URL? { volatileURLs[item.id] ?? item.sourceURL }
     private func host(_ item: DownloadRecord) -> String { source(item)?.host?.lowercased() ?? "" }
     private func release(_ id: UUID) {
+        attempts[id] = nil
+        if let sample = samples[id], record(id)?.state == .inProgress {
+            list.update(id) {
+                $0.receivedBytes = sample.bytes
+                $0.expectedBytes = sample.total > 0 ? sample.total : nil
+            }
+        }
         active[id] = nil
         samples[id] = nil
         details[id] = nil
@@ -171,6 +202,7 @@ final class DownloadManager: NSObject {
         let id = item.id
         guard canRetry(item), active[id] == nil, item.state == .failed || item.transfer == .paused else { return }
         if item.engine == .web, origins[id]?.view == nil, item.sourceURL != nil {
+            // Relaunch loses the WebKit token. Only a safe public GET can restart.
             list.update(id) { $0.engine = .direct }
             origins[id] = nil
             resumeTokens[id] = nil
@@ -181,6 +213,8 @@ final class DownloadManager: NSObject {
         }
         list.update(id) {
             $0.state = .inProgress; $0.transfer = .queued; $0.attempts = 0; $0.reason = nil
+            $0.retryAt = nil
+            $0.recovery = nil
         }
         save()
         pump()
@@ -217,7 +251,7 @@ final class DownloadManager: NSObject {
     }
 
     private func pump() {
-        guard !held else { return }
+        guard !held, !reconcilingStreams else { return }
         while let id = DownloadPolicy.next(list.records, active: active, limit: limit, host: host),
               let item = record(id) {
             guard let url = source(item), let engine = item.engine else {
@@ -225,7 +259,13 @@ final class DownloadManager: NSObject {
                 save(); continue
             }
             active[id] = host(item)
-            list.update(id) { $0.transfer = .running; $0.reason = nil }
+            let attempt = UUID()
+            attempts[id] = attempt
+            list.update(id) {
+                $0.transfer = .running
+                $0.reason = nil
+                $0.recovery = nil
+            }
             save()
             switch engine {
             case .stream:
@@ -237,22 +277,35 @@ final class DownloadManager: NSObject {
             case .web:
                 guard let view = origins[id]?.view else { failed(id); return }
                 let adopt: @MainActor @Sendable (WKDownload) -> Void = { [weak self] download in
-                    guard let self, self.record(id)?.transfer == .running else { download.cancel(nil); return }
+                    guard let self, self.attempts[id] == attempt, self.record(id)?.transfer == .running else { download.cancel(nil); return }
                     self.attach(download, id: id, mode: .normal, source: url)
                 }
                 if let data = resumeTokens.removeValue(forKey: id) {
                     view.resumeDownload(fromResumeData: data, completionHandler: adopt)
                 } else {
+                    guard item.sourceURL != nil else { failed(id); return }
+                    list.update(id) { $0.recovery = .restarted; $0.receivedBytes = nil }
                     if let file = retainedDestinations.removeValue(forKey: id) {
                         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
                     }
                     view.startDownload(using: URLRequest(url: url), completionHandler: adopt)
                 }
             case .direct:
-                let transfer = PublicTransfer(url: url, folder: Self.folder(id), progress: { [weak self] bytes, size in
-                    Task { @MainActor in self?.measure(id, bytes, size) }
+                let transfer = PublicTransfer(url: url, folder: Self.folder(id), recovery: { [weak self] result in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.attempts[id] == attempt else { return }
+                        self.list.update(id) {
+                            $0.recovery = result
+                            if result == .restarted { $0.receivedBytes = nil }
+                        }
+                    }
+                }, progress: { [weak self] bytes, size in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.attempts[id] == attempt else { return }
+                        self.measure(id, bytes, size)
+                    }
                 }, done: { [weak self] outcome in
-                    Task { @MainActor in self?.completed(id, outcome) }
+                    DispatchQueue.main.async { [weak self] in self?.completed(id, outcome) }
                 })
                 direct[id] = transfer
                 transfer.start(reset: restarts.remove(id) != nil)
@@ -266,13 +319,17 @@ final class DownloadManager: NSObject {
         guard let item = record(id), item.state == .inProgress else {
             discard(id); pump(); return
         }
+        // A completion already delivered before Pause wins the race.
+        if case .complete(let file) = outcome {
+            finishNormal(id, stagingFile: file)
+            return
+        }
         if item.transfer == .pausing {
             list.update(id) { $0.transfer = .paused }
             save(); pump(); return
         }
         switch outcome {
-        case .complete(let url):
-            finishNormal(id, stagingFile: url)
+        case .complete: break
         case .restart:
             restarts.insert(id)
             list.update(id) { $0.transfer = .queued }
@@ -285,22 +342,30 @@ final class DownloadManager: NSObject {
     private func measure(_ id: UUID, _ bytes: Int64, _ total: Int64) {
         guard active[id] != nil, bytes >= 0 else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let previous = samples[id] ?? (now - 1, bytes, 0.0)
-        let elapsed = now - previous.0
-        guard elapsed >= 0.25 else { return }
-        let instant = Double(max(0, bytes - previous.1)) / elapsed
-        let speed = previous.2 > 0 ? previous.2 * 0.7 + instant * 0.3 : instant
-        samples[id] = (now, bytes, speed)
+        let previous = samples[id]
+        let elapsed = now - (previous?.time ?? now)
+        let advancing = previous.map { bytes > $0.bytes && elapsed <= 5 } ?? false
+        if previous != nil, elapsed < 0.4, bytes != total {
+            // Retain the latest byte count on cancellation without redrawing.
+            if record(id)?.transfer == .pausing {
+                samples[id] = TransferSample(time: now, bytes: bytes, total: total, rate: 0, intervals: 0)
+            }
+            return
+        }
+        let instant = advancing ? Double(bytes - (previous?.bytes ?? bytes)) / max(0.001, elapsed) : 0
+        let prior = previous?.rate ?? 0
+        let rate = advancing && prior > 0 ? prior * 0.7 + instant * 0.3 : instant
+        let intervals = advancing ? (previous?.intervals ?? 0) + 1 : 0
+        samples[id] = TransferSample(time: now, bytes: bytes, total: total, rate: rate, intervals: intervals)
         let format = { (n: Int64) in ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
-        var parts = [format(bytes)]
-        if speed > 0 { parts.append(format(Int64(min(speed, 1e15))) + "/s") }
-        if total > 0 {
-            activeProgress[id] = min(1, Double(bytes) / Double(total))
-            let left = max(0, total - bytes)
-            parts.append(format(left) + " left")
-            if speed >= 1 {
-                let seconds = Int(min(8640000, ceil(Double(left) / speed)))
-                parts.append(seconds < 60 ? "~\(seconds)s" : "~\(seconds / 60)m \(seconds % 60)s")
+        var parts = [total > 0 ? "\(format(bytes)) of \(format(total))" : format(bytes)]
+        if rate >= 1 { parts.append(format(Int64(min(rate, 1e15))) + "/s") }
+        activeProgress[id] = total > 0 ? min(1, Double(bytes) / Double(total)) : nil
+        if intervals >= 3, rate >= 1, total > bytes {
+            let estimate = ceil(Double(total - bytes) / rate)
+            if estimate < 86400 {
+                let seconds = Int(estimate)
+                parts.append(seconds < 60 ? "~\(seconds)s left" : "~\(seconds / 60)m \(seconds % 60)s left")
             }
         }
         details[id] = parts.joined(separator: " · ")
@@ -422,10 +487,13 @@ final class DownloadManager: NSObject {
         let recoverable = list.records.filter { $0.engine == .stream && $0.state == .inProgress }
         streams.reconcile(recoverable) { [weak self] restored in
             guard let self else { return }
+            self.reconcilingStreams = false
             for id in restored {
                 guard let item = self.record(id), item.state == .inProgress else { self.streams.cancel(id); continue }
                 self.streamModes[id] = .normal
-                self.list.update(id) { $0.transfer = .paused; $0.reason = nil }
+                if item.transfer != .queued {
+                    self.list.update(id) { $0.transfer = .paused; $0.reason = nil }
+                }
             }
             self.pump()
         }
@@ -522,9 +590,14 @@ final class DownloadManager: NSObject {
         downloads[key] = (download, id, mode, source)
         if let id {
             normalDestinations[key] = retainedDestinations.removeValue(forKey: id)
+            let gate = ProgressGate()
             progressObservations[key] = download.progress.observe(\.completedUnitCount) { [weak self] progress, _ in
+                guard gate.accept() else { return }
                 let bytes = progress.completedUnitCount, total = progress.totalUnitCount
-                Task { @MainActor in self?.measure(id, bytes, total) }
+                Task { @MainActor in
+                    guard let self, self.downloads[key]?.1 == id else { return }
+                    self.measure(id, bytes, total)
+                }
             }
         }
         download.delegate = self
@@ -580,13 +653,13 @@ final class DownloadManager: NSObject {
     }
 
     func clearFinished() {
-        for item in list.records where item.state != .inProgress { discard(item.id) }
+        for item in list.records where item.state == .finished { discard(item.id) }
         list.clearFinished()
         save()
     }
 
     /// Holds the folder's file-provider access until Quick Look closes.
-    final class FileAccess {
+    final class FileAccess: Identifiable {
         let url: URL
         let isExternal: Bool
         private let scopedFolder: URL?
