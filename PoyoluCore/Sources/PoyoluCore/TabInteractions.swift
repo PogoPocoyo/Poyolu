@@ -65,11 +65,19 @@ public struct TabLiftSelection {
         destination = returnedToSource ? nil : id
     }
 
-    /// A release in the source grid enters the same selection as Select
-    /// Tabs. Explicitly tapping the source first always means cancel.
-    public func localSelection(insideGrid: Bool, eligible: Set<UUID>) -> Set<UUID>? {
-        guard insideGrid, !returnedToSource, destination == nil,
-              ids.count > 1, ids.isSubset(of: eligible) else { return nil }
+    /// The spotlight previews the action before the finger reaches the bar.
+    public enum Bin: Equatable { case hidden, preview, armed }
+
+    public func bin(at point: CGPoint, start: CGPoint, bar: CGRect) -> Bin {
+        guard destination == nil, !returnedToSource, point.y - start.y >= 24,
+              point.x >= bar.minX, point.x < bar.maxX, point.y < bar.maxY else { return .hidden }
+        if point.y >= bar.minY { return .armed }
+        return point.y >= bar.minY - 60 ? .preview : .hidden
+    }
+
+    public func closeIDs(previous: Bin, released: Bin, eligible: Set<UUID>) -> Set<UUID>? {
+        guard previous == .armed, released == .armed, destination == nil,
+              !returnedToSource, ids.isSubset(of: eligible) else { return nil }
         return ids
     }
 

@@ -42,8 +42,6 @@ struct SpotOverview: View, Equatable {
         case holding(CardLift)
     }
     @State private var interaction = Interaction.browsing
-    // Keep opacity across the swap between interactive cards and selection buttons.
-    @State private var captionsHidden = false
     private var selecting: Bool {
         if case .picking = interaction { return true }
         return false
@@ -110,19 +108,20 @@ struct SpotOverview: View, Equatable {
         let pointer: LiftPointer
         var pickupPoint: CGPoint?
         var hasMoved = false
-        var hover: TabSection?
+        var bin = TabLiftSelection.Bin.hidden
+        var returning = false
         var selection: TabLiftSelection?
     }
     private final class HitFrames {
         var cards: [UUID: CGRect] = [:]
     }
     @State private var hitFrames = HitFrames()
-    private var previewSpace: UUID? { cardLift?.selection?.destination }
+    private var previewSpace: UUID? { cardLift?.returning == true ? nil : cardLift?.selection?.destination }
     private var highlightedSection: TabSection {
         previewSpace.map(TabSection.space) ?? shown
     }
     private var dragID: UUID? { cardLift?.id }
-    private var dragHover: TabSection? { cardLift?.hover }
+    private var bin: TabLiftSelection.Bin { cardLift?.bin ?? .hidden }
     private var reorderMotion: Animation? {
         simpleMotion ? nil : PoyoluMotion.resize
     }
@@ -223,17 +222,22 @@ struct SpotOverview: View, Equatable {
                 selectionBar
             } else {
                 bottomBar
-                if (showingMove || (undoNotice != nil && undoCount > 0)) && !groupsMenu && menuTab == nil {
+                    .opacity(bin == .hidden ? 1 : 0)
+                    .animation(PoyoluMotion.fade, value: bin)
+                    .allowsHitTesting(bin == .hidden)
+                    .accessibilityHidden(bin != .hidden)
+                if bin == .hidden, cardLift == nil, (showingMove || (undoNotice != nil && undoCount > 0)) && !groupsMenu && menuTab == nil {
                     undoBar
                 }
             }
+            binSpotlight
             if let id = spaceMenu, let space = model.spaces.space(id) {
                 spaceActions(space)
             }
         }
         .frame(width: W, height: H)
         .overlay {
-            if cardLift != nil {
+            if let lift = cardLift, !lift.returning {
                 LiftTapSurface(tapped: secondaryTap)
                     .frame(width: W, height: H)
                     .accessibilityHidden(true)
@@ -264,9 +268,6 @@ struct SpotOverview: View, Equatable {
             Button("Cancel", role: .cancel) {}
         } message: { source in
             Text("Choose a destination for all \(model.tabsInSpace(source).count) tabs, archived pages, bookmarks and folders. No pages will be closed.")
-        }
-        .onChange(of: selecting || cardLift != nil, initial: true) { _, hidden in
-            captionsHidden = hidden
         }
         .onChange(of: moveNotice) { _, token in movingUndo = token != nil }
         .onChange(of: model.isShowingTabSwitcher) { _, _ in spaceMenu = nil; movingUndo = false }
@@ -394,7 +395,7 @@ struct SpotOverview: View, Equatable {
         return 0
     }
 
-    private func beginSelection(_ initial: Set<UUID> = []) {
+    private func beginSelection() {
         cancelLift()
         query = ""
         searching = false
@@ -402,7 +403,7 @@ struct SpotOverview: View, Equatable {
         menuTab = nil
         groupsMenu = false
         undoNotice = nil
-        interaction = .picking(initial.intersection(availableIDs))
+        interaction = .picking([])
     }
 
     private func resetSelection() {
@@ -496,32 +497,33 @@ struct SpotOverview: View, Equatable {
                 Image(systemName: all ? "checkmark.circle.fill" : "circle.dashed")
                     .frame(width: 44, height: 48)
             }
+            .spotDarkGlass(Circle())
             .accessibilityLabel(all ? "Deselect all" : "Select all")
-            Text("\(count)").monospacedDigit().fontWeight(.bold).lineLimit(1)
+            Text("\(count)").padding(.leading, 8).monospacedDigit().fontWeight(.bold).lineLimit(1)
                 .accessibilityLabel("\(count) selected")
             Spacer(minLength: 2)
-            HStack(spacing: 0) {
-                if case .space = shown {
-                    moveMenu(picked).frame(minWidth: 44, minHeight: 46)
+            HStack(spacing: 6) {
+                if case .space = shown, model.spaces.spaces.count > 1 {
+                    moveMenu(picked).frame(width: 48, height: 48).spotDarkGlass(Circle())
                 }
                 Button(role: .destructive) { pendingClose = picked.intersection(ids) } label: {
                     Label("Close selected tabs", systemImage: "trash")
                         .foregroundStyle(Color(red: 1, green: 0.5, blue: 0.47)).frame(width: 44, height: 46)
                 }
+                .spotDarkGlass(Circle())
             }
             .labelStyle(.iconOnly)
             .disabled(count == 0)
             .opacity(count == 0 ? 0.4 : 1)
             Spacer(minLength: 2)
-            Button("Done") { resetSelection() }.font(.subheadline.bold()).frame(minHeight: 46)
-                .padding(.trailing, 15)
+            SpotCircleButton(symbol: "checkmark", label: "Done", size: 48, iconSize: 19,
+                             weight: .bold) { resetSelection() }
         }
         .font(.system(size: 18, weight: .medium))
         .foregroundStyle(.white)
         .buttonStyle(.plain)
-        .frame(width: max(1, min(W - 24, 420)), height: 52)
-        .spotDarkGlass(Capsule())
-        .position(x: W / 2, y: rowY + 23)
+        .frame(width: max(1, W - 32), height: 48)
+        .position(x: W / 2, y: rowY + 24)
     }
 
     // MARK: Grid
@@ -556,8 +558,6 @@ struct SpotOverview: View, Equatable {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white.opacity(0.75))
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .opacity(captionsHidden ? 0 : 1)
-                                    .animation(PoyoluMotion.fade, value: captionsHidden)
                                     .accessibilityAddTraits(.isHeader)
                             }
                         }
@@ -634,7 +634,7 @@ struct SpotOverview: View, Equatable {
             .offset(previewShift(for: tab.id))
             // Only the hit slot stays mounted. The overlay owns the pixels
             // immediately, without a second cross-fading copy.
-            .modifier(LiftSlot(held: cardLift != nil && picked.contains(tab.id)))
+            .modifier(LiftSlot(held: cardLift != nil && picked.contains(tab.id), reveal: revealInSlot(tab.id)))
             .onDisappear {
                 hitFrames.cards[tab.id] = nil
                 if swipes.active == tab.id { swipes.end(tab.id) }
@@ -655,16 +655,29 @@ struct SpotOverview: View, Equatable {
             }
     }
 
+    private struct TabCaption: ViewModifier {
+        let hidden: Bool
+        let lifted: Bool
+        @State private var mounted = false
+
+        func body(content: Content) -> some View {
+            let faded = hidden && (!lifted || mounted)
+            content.opacity(faded ? 0 : 1)
+                .animation(PoyoluMotion.fade, value: faded)
+                .onAppear { if lifted { mounted = true } }
+        }
+    }
+
     private func cardContent(_ tab: TabRecord, width: CGFloat, lifted: Bool = false) -> some View {
         let selected: Bool
         if selecting {
             selected = picked.contains(tab.id)
         } else if cardLift != nil {
-            selected = lifted
+            selected = cardLift?.returning == true ? tab.id == model.tabs.selectedID : lifted
         } else {
             selected = tab.id == model.tabs.selectedID
         }
-        let hideTitle = captionsHidden
+        let hideTitle = picked.contains(tab.id) && cardLift?.returning != true
         let rowHeight = overviewSize.listRowHeight
         return Group {
             if layout == .list {
@@ -678,10 +691,9 @@ struct SpotOverview: View, Equatable {
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(1)
                     }
-                    .opacity(hideTitle ? 0 : 1)
-                    .animation(PoyoluMotion.fade, value: hideTitle)
+                    .modifier(TabCaption(hidden: hideTitle, lifted: lifted))
                     Spacer(minLength: 0)
-                    if !lifted { closeButton(tab) }
+                    if !lifted || cardLift?.returning == true { closeButton(tab) }
                 }
                 .padding(.horizontal, 8)
                 .frame(width: width, height: rowHeight)
@@ -689,13 +701,12 @@ struct SpotOverview: View, Equatable {
             } else {
                 VStack(spacing: 0) {
                     preview(tab, selected: selected, radius: overviewSize == .compact ? 16 : 22, recordsFrame: !lifted)
-                        .overlay(alignment: .topTrailing) { if !lifted { closeButton(tab) } }
+                        .overlay(alignment: .topTrailing) { if !lifted || cardLift?.returning == true { closeButton(tab) } }
                     .frame(width: width, height: overviewSize == .large ? min(width * 1.08, H * 0.62) : min(width * 1.46, H * 0.64))
                     tabTitle(tab)
                         .padding(.horizontal, 4)
                         .frame(height: 28, alignment: .bottom)
-                        .opacity(hideTitle ? 0 : 1)
-                        .animation(PoyoluMotion.fade, value: hideTitle)
+                        .modifier(TabCaption(hidden: hideTitle, lifted: lifted))
                 }
             }
         }
@@ -841,6 +852,33 @@ struct SpotOverview: View, Equatable {
         if !name.isEmpty { return name }
         let count = model.tabsInSpace(space.id).count
         return "\(count) Tab\(count == 1 ? "" : "s")"
+    }
+
+    @Environment(\.accessibilityReduceTransparency) private var solidBackground
+
+    private var binSpotlight: some View {
+        let armed = bin == .armed
+        return ZStack {
+            if bin != .hidden {
+                RadialGradient(colors: [.red.opacity(armed ? 0.96 : 0.64), .red.opacity(0.38), .clear],
+                               center: .bottom, startRadius: 0, endRadius: 158)
+                    .frame(width: W, height: 158)
+                    .scaleEffect(x: max(1, W / 260), y: 1, anchor: .bottom)
+                    .position(x: W / 2, y: H - 79)
+                Image(systemName: armed ? "trash.fill" : "trash")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 54, height: 54)
+                    .background(solidBackground ? Color.red : Color.clear, in: Circle())
+                    .symbolEffect(.wiggle, isActive: armed && !simpleMotion)
+                    .scaleEffect(armed && !simpleMotion ? 1.14 : 1)
+                    .position(x: W / 2, y: rowY + 24)
+            }
+        }
+        .frame(width: W, height: H)
+        .animation(PoyoluMotion.fade, value: bin)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var bottomBar: some View {
@@ -1043,10 +1081,7 @@ struct SpotOverview: View, Equatable {
                 button
             }
         }
-        .scaleEffect(!simpleMotion && dragHover == section ? 1.08 : 1)
-        .animation(simpleMotion ? nil : PoyoluMotion.resize, value: dragHover == section)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("spot")) } action: { segmentFrames[section] = $0 }
-        .accessibilityAddTraits(on ? .isSelected : [])
+
     }
 
     /// The ··· menu, rising from its button above the bar.
@@ -1189,8 +1224,6 @@ struct SpotOverview: View, Equatable {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .padding(.horizontal, 6)
-                    .opacity(captionsHidden ? 0 : 1)
-                    .animation(PoyoluMotion.fade, value: captionsHidden)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .spotGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -1318,15 +1351,16 @@ struct SpotOverview: View, Equatable {
         } moved: { point in
             updateLift(tab.id, at: point)
         } ended: { point in
+            let previous = bin
             updateLift(tab.id, at: point)
-            if dragID == tab.id { drop() }
+            if dragID == tab.id { drop(previous: previous) }
         } cancelled: {
-            if dragID == tab.id { cancelLift() }
+            if dragID == tab.id { settleLift() }
         }
     }
 
     private func secondaryTap(_ point: CGPoint) {
-        guard var lift = cardLift, var selection = lift.selection else { return }
+        guard var lift = cardLift, !lift.returning, lift.bin == .hidden, var selection = lift.selection else { return }
         if !isPrivate, groupPickerFrame.contains(point),
            case .space(let space) = segmentFrames.exactSection(containing: point),
            model.spaces.space(space) != nil {
@@ -1336,7 +1370,7 @@ struct SpotOverview: View, Equatable {
                   !swipes.exiting(id), hiddenCard != id {
             selection.tapCard(id, eligible: availableIDs)
         } else {
-            cancelLift()
+            settleLift()
             return
         }
         lift.target = lift.source
@@ -1345,10 +1379,19 @@ struct SpotOverview: View, Equatable {
         withAnimation(simpleMotion ? nil : PoyoluMotion.lift) { cardLift = lift }
     }
 
+    // Only the lead card and its two visible followers fly home. Other
+    // cards fade up in place without allocating more snapshot views.
+    private func revealInSlot(_ id: UUID) -> Bool {
+        guard let lift = cardLift, lift.returning else { return false }
+        return simpleMotion || (id != lift.id && lift.selection?.pickups.prefix(2).contains(id) != true)
+    }
+
     private struct LiftSlot: ViewModifier {
         let held: Bool
+        let reveal: Bool
         func body(content: Content) -> some View {
-            content.opacity(held ? 0 : 1)
+            content.opacity(held && !reveal ? 0 : 1)
+                .animation(PoyoluMotion.fade, value: reveal)
                 .animation(nil, value: held)
                 .accessibilityHidden(held)
         }
@@ -1357,7 +1400,7 @@ struct SpotOverview: View, Equatable {
     @ViewBuilder private var liftedCard: some View {
         if let lift = cardLift, let tab = model.tabs.tab(lift.id) {
             cardContent(tab, width: lift.anchor.width, lifted: true)
-                .scaleEffect(simpleMotion ? 1 : 1.035)
+                .scaleEffect(simpleMotion || lift.returning ? 1 : 1.035)
                 .background {
                     if let selection = lift.selection, selection.ids.count > 1 {
                         ForEach(Array(selection.pickups.prefix(2).enumerated()), id: \.element) { index, id in
@@ -1368,7 +1411,7 @@ struct SpotOverview: View, Equatable {
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if let selection = lift.selection, selection.usedSecondFinger {
+                    if let selection = lift.selection, selection.usedSecondFinger, !lift.returning {
                         Text(selection.ids.count.formatted())
                             .font(.headline.monospacedDigit()).foregroundStyle(.black)
                             .padding(.horizontal, 8).frame(minWidth: 32, minHeight: 32)
@@ -1377,9 +1420,11 @@ struct SpotOverview: View, Equatable {
                             .alignmentGuide(.trailing) { $0.width / 2 }
                     }
                 }
-                .shadow(color: .black.opacity(simpleMotion ? 0 : 0.32), radius: 12, y: 9)
+                .shadow(color: .black.opacity(simpleMotion || lift.returning ? 0 : 0.32), radius: 12, y: 9)
                 .transition(.identity)
-                .modifier(FollowLift(pointer: lift.pointer, start: lift.start, anchor: lift.anchor))
+                .modifier(FollowLift(pointer: lift.pointer, start: lift.start, anchor: lift.anchor,
+                                     returning: lift.returning && !simpleMotion))
+                .opacity(simpleMotion && lift.returning ? 0 : 1)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .animation(simpleMotion ? nil : PoyoluMotion.lift, value: lift.selection?.ids.count)
@@ -1387,14 +1432,16 @@ struct SpotOverview: View, Equatable {
     }
 
     private func stackCard(_ page: TabRecord, lift: CardLift, index: Int) -> some View {
-        let depth = CGFloat(index + 1)
+        let landing = lift.returning && !simpleMotion
+        let depth = landing ? 0 : CGFloat(index + 1)
         let origin = hitFrames.cards[page.id] ?? lift.anchor
         let pickup = lift.pickupPoint ?? lift.start
         let dx = origin.midX - lift.anchor.midX - (pickup.x - lift.start.x)
         let dy = origin.midY - lift.anchor.midY - (pickup.y - lift.start.y)
         return cardContent(page, width: lift.anchor.width, lifted: true)
             .rotationEffect(.degrees(simpleMotion ? 0 : Double(depth) * 2.5))
-            .offset(x: depth * 6, y: -depth * 7)
+            .offset(x: landing ? origin.midX - lift.anchor.midX : depth * 6,
+                    y: landing ? origin.midY - lift.anchor.midY : -depth * 7)
             .modifier(StackLag(pointer: lift.pointer, depth: depth, reduced: simpleMotion))
             .zIndex(-Double(index))
             .transition(simpleMotion ? .identity : .asymmetric(
@@ -1415,26 +1462,21 @@ struct SpotOverview: View, Equatable {
     }
 
     private func updateLift(_ id: UUID, at point: CGPoint) {
-        guard var lift = cardLift, lift.id == id else { return }
+        guard var lift = cardLift, !lift.returning, lift.id == id else { return }
         lift.pointer.point = point
-        let previousHover = lift.hover
+        let previousBin = lift.bin
         let previouslyMoved = lift.hasMoved
         lift.hasMoved = lift.hasMoved || hypot(point.x - lift.start.x, point.y - lift.start.y) > 10
-        let hover: TabSection? = groupPickerFrame.contains(point) && !isPrivate
-            ? segmentFrames.exactSection(containing: point) : nil
-        if case .space(let spaceID) = hover, hover != shown, model.spaces.space(spaceID) != nil {
-            lift.hover = hover
-        } else {
-            lift.hover = nil
-        }
+        lift.bin = lift.selection?.bin(at: point, start: lift.start,
+                                       bar: CGRect(x: 0, y: rowY, width: W, height: H - rowY)) ?? .hidden
         let previousTarget = lift.target
-        if lift.selection?.usedSecondFinger != true, canReorder, lift.hasMoved, lift.hover == nil, dragViewport.contains(point),
+        if lift.selection?.usedSecondFinger != true, canReorder, lift.hasMoved, lift.bin == .hidden, dragViewport.contains(point),
            let target = lift.slots.index(at: point) {
             lift.target = target
         }
         if lift.target != previousTarget {
             withAnimation(reorderMotion) { cardLift = lift }
-        } else if previousHover != lift.hover || previouslyMoved != lift.hasMoved {
+        } else if previousBin != lift.bin || previouslyMoved != lift.hasMoved {
             cardLift = lift
         }
     }
@@ -1457,43 +1499,59 @@ struct SpotOverview: View, Equatable {
         moveNotice = UUID()
     }
 
-    private func drop() {
-        guard scenePhase == .active, model.isShowingTabSwitcher, let lift = cardLift, lift.section == shown,
-              let tab = model.tabs.tab(lift.id), dragOrder(for: lift.id) == lift.original else {
+    private func settleLift() {
+        guard var lift = cardLift, !lift.returning else { return }
+        let pointer = lift.pointer
+        lift.returning = true
+        lift.bin = .hidden
+        lift.target = lift.source
+        withAnimation(simpleMotion ? PoyoluMotion.fade : PoyoluMotion.lift, completionCriteria: .removed) {
+            cardLift = lift
+        } completion: {
+            guard cardLift?.pointer === pointer else { return }
+            cardLift = nil
+        }
+    }
+
+    private func drop(previous: TabLiftSelection.Bin) {
+        guard scenePhase == .active, model.isShowingTabSwitcher, let lift = cardLift, !lift.returning,
+              lift.section == shown, let tab = model.tabs.tab(lift.id), dragOrder(for: lift.id) == lift.original else {
             cancelLift()
             return
         }
-        if let selection = lift.selection, selection.usedSecondFinger {
-            let hover: UUID?
-            if case .space(let id) = lift.hover { hover = id } else { hover = nil }
-            let inside = dragViewport.contains(lift.pointer.point)
+        let inside = dragViewport.contains(lift.pointer.point)
+        if let selection = lift.selection {
             let eligible = availableIDs.filter { !swipes.exiting($0) }
-            if hover == nil, let ids = selection.localSelection(insideGrid: inside, eligible: eligible) {
-                beginSelection(ids)
+            if let ids = selection.closeIDs(previous: previous, released: lift.bin, eligible: eligible) {
+                closePicked(ids)
                 return
             }
-            guard let source = selection.source, let target = selection.dropTarget(hover: hover, insideGrid: inside,
-                                                    spaces: Set(model.spaces.spaces.map(\.id)), eligible: eligible) else {
-                cancelLift()
+            if selection.usedSecondFinger {
+                guard let source = selection.source,
+                      let target = selection.dropTarget(hover: nil, insideGrid: inside,
+                          spaces: Set(model.spaces.spaces.map(\.id)), eligible: eligible),
+                      model.moveTabs(selection.ids, from: source, to: target, following: selection.anchor) else {
+                    settleLift()
+                    return
+                }
+                cardLift = nil
+                shown = .space(target)
+                moveNotice = UUID()
                 return
             }
-            cardLift = nil
-            guard model.moveTabs(selection.ids, from: source, to: target, following: selection.anchor) else { return }
-            shown = .space(target)
-            moveNotice = UUID()
-            return
         }
-        withAnimation(reorderMotion) {
-            if lift.hasMoved, case .space(let spaceID) = lift.hover, tab.mode == .normal {
-                transfer(tab.id, to: spaceID)
-            } else if canReorder, lift.hasMoved, lift.target != lift.source, dragViewport.contains(lift.pointer.point) {
+        if canReorder, lift.hasMoved, lift.bin == .hidden, lift.target != lift.source, inside {
+            withAnimation(reorderMotion) {
                 let index = TabDragSlots.insertionAnchor(lifting: lift.source, targeting: lift.target,
                                                         count: lift.original.count)
                 model.moveTab(tab.id, before: index.map { lift.original[$0] })
-            } else if !lift.hasMoved {
-                menuTab = tab.id
+                cardLift = nil
             }
+        } else if !lift.hasMoved {
             cardLift = nil
+            menuTab = tab.id
+        } else {
+            settleLift()
         }
     }
 
@@ -1685,7 +1743,7 @@ private final class LiftPointer {
 }
 
 /// A pointer sample invalidates only the lifted overlay. The source grid
-/// changes when the slot, hover target or selection changes.
+/// changes when the slot, bin state or selection changes.
 private struct StackLag: ViewModifier {
     let pointer: LiftPointer
     let depth: CGFloat
@@ -1708,9 +1766,11 @@ private struct FollowLift: ViewModifier {
     let pointer: LiftPointer
     let start: CGPoint
     let anchor: CGRect
+    let returning: Bool
     func body(content: Content) -> some View {
-        content.position(x: anchor.midX + pointer.point.x - start.x,
-                         y: anchor.midY + pointer.point.y - start.y)
+        let point = returning ? start : pointer.point
+        content.position(x: anchor.midX + point.x - start.x,
+                         y: anchor.midY + point.y - start.y)
             .animation(nil, value: pointer.point)
     }
 }

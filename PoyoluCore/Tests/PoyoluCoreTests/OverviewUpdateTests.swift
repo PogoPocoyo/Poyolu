@@ -23,7 +23,7 @@ final class OverviewUpdateTests: XCTestCase {
         XCTAssertTrue(OverviewPinch.commit(scale: 0.7, cancelled: false))
     }
 
-    func testEachCardHasOneOwnerAndLocalDropUsesBulkSelection() {
+    func testEachCardHasOneOwnerAndOnlyAnArmedDropCloses() {
         let ids = (0..<32).map { _ in UUID() }
         let available = Set(ids)
         let source = UUID()
@@ -36,18 +36,18 @@ final class OverviewUpdateTests: XCTestCase {
             XCTAssertEqual(Set(hold.pickups + [hold.anchor]), hold.ids)
         }
         XCTAssertEqual(hold.pickups.prefix(2).map { $0 }, [ids[1], ids[2]])
-        XCTAssertEqual(hold.localSelection(insideGrid: true, eligible: available), available)
-        XCTAssertNil(hold.localSelection(insideGrid: false, eligible: available))
-        XCTAssertNil(hold.localSelection(insideGrid: true, eligible: available.subtracting([ids[3]])))
+        XCTAssertEqual(hold.closeIDs(previous: .armed, released: .armed, eligible: available), available)
+        XCTAssertNil(hold.closeIDs(previous: .armed, released: .hidden, eligible: available))
+        XCTAssertNil(hold.closeIDs(previous: .armed, released: .armed, eligible: available.subtracting([ids[3]])))
         hold.tapCard(ids[1], eligible: available)
         XCTAssertFalse(hold.pickups.contains(ids[1]))
         hold.tapSpace(UUID())
-        XCTAssertNil(hold.localSelection(insideGrid: true, eligible: available))
+        XCTAssertNil(hold.closeIDs(previous: .armed, released: .armed, eligible: available))
         hold.tapSpace(source)
-        XCTAssertNil(hold.localSelection(insideGrid: true, eligible: available))
+        XCTAssertNil(hold.closeIDs(previous: .armed, released: .armed, eligible: available))
     }
 
-    func testPrivateStackCanOnlyBecomeALocalSelection() {
+    func testPrivateStackStaysPrivateOnRelease() {
         let first = UUID(), second = UUID(), space = UUID()
         let eligible: Set<UUID> = [first, second]
         var hold = TabLiftSelection(anchor: first, source: nil)
@@ -55,7 +55,25 @@ final class OverviewUpdateTests: XCTestCase {
         hold.tapSpace(space)
         XCTAssertNil(hold.destination)
         XCTAssertNil(hold.dropTarget(hover: space, insideGrid: true, spaces: [space], eligible: eligible))
-        XCTAssertEqual(hold.localSelection(insideGrid: true, eligible: eligible), eligible)
+        XCTAssertEqual(hold.closeIDs(previous: .armed, released: .armed, eligible: eligible), eligible)
+    }
+
+    func testBinRequiresDownwardTravelAndEntryBeforeRelease() {
+        let hold = TabLiftSelection(anchor: UUID(), source: UUID())
+        let bar = CGRect(x: 0, y: 800, width: 430, height: 82)
+        func zone(_ x: CGFloat, _ y: CGFloat, from start: CGFloat = 430) -> TabLiftSelection.Bin {
+            hold.bin(at: CGPoint(x: x, y: y), start: CGPoint(x: x, y: start), bar: bar)
+        }
+        XCTAssertEqual(zone(215, 739), .hidden)
+        XCTAssertEqual(zone(215, 799), .preview)
+        XCTAssertEqual(zone(215, 800), .armed)
+        XCTAssertEqual(zone(215, 881), .armed)
+        XCTAssertEqual(zone(215, 882), .hidden)
+        XCTAssertEqual(zone(-1, 830), .hidden)
+        XCTAssertEqual(zone(215, 805, from: 790), .hidden)
+        XCTAssertNil(hold.closeIDs(previous: .preview, released: .armed, eligible: hold.ids))
+        XCTAssertNil(hold.closeIDs(previous: .armed, released: .preview, eligible: hold.ids))
+        XCTAssertNil(hold.dropTarget(hover: nil, insideGrid: true, spaces: [], eligible: hold.ids))
     }
 
     func testAccentRoundTripAndLegibility() throws {

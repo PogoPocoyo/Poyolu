@@ -11,7 +11,7 @@ Install the unsigned build on an iPhone after signing it. Use synthetic accounts
 ## Overview and recovery
 
 - Pinch a scrolled page with a partly filled form. Drag both fingers upward, reverse, then repeat and commit. Check the offset and form value after both gestures. Try a page already zoomed in.
-- Hold and collect cards from different grid positions. Each card must leave its slot once. Check the count, local selection, moves, explicit cancellation, Undo and rapid consecutive swipes. Private selection must offer no normal Space destination.
+- Hold and collect cards from different grid positions. Each card must leave its slot once. Check the count, local return, drag-to-close, explicit Select Tabs, moves, explicit cancellation, Undo and rapid consecutive swipes. Private selection must offer no normal Space destination.
 - Pick a custom colour, switch profiles and relaunch. Verify its stored value, contrast, checkmarks and the System reset. Try a long-press on Default and on a named profile. Only named profiles support rename.
 - Upgrade a toolbar with a retired temporary-window shortcut. Check that only the retired action becomes Off. Confirm Private exceptions and sharing remain unchanged.
 - In Library → Downloads, interrupt a public file, retry with and without a valid range, compare completed bytes and check the actual recovery label. Confirm Clear List retains paused and failed rows. Share a file from a bookmarked folder and check separate list removal and confirmed deletion.

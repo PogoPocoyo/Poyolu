@@ -79,6 +79,6 @@ Shared Incognito website data must expire, even for sites with saved exceptions.
 
 ## December 2026 · Live overview and recovery
 
-A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A same-Space release feeds the same selection used by bulk actions.
+A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A local release returns the visible stack to its measured slots and fades deeper cards back in place. Reserve the bottom row for the close target during downward drags. Require a second finger to choose a Space so the same drop cannot both move and close cards.
 
 A native popover can host individual context menus and an accessible management button on each profile row. The Downloads screen lives in Library, where people actually open it. Use a single list so pause, file sharing and removal semantics cannot diverge between two implementations. See [architecture](Architecture.md) for the state boundaries.

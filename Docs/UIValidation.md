@@ -85,8 +85,10 @@ On hardware, pinch off-centre, move both fingers sideways at constant separation
 
 ## Overview update checks
 
-Run the core tests with the filter fixture. The hold tests cover stable identity, same-grid selection, explicit cancellation, missing IDs and Private boundaries. The network fixture exercises actual files and a synthetic URL transport on Linux and macOS. Check both the reported outcome and file contents. The native WebKit cookie test runs only on Apple platforms.
+Run the core tests with the filter fixture. The hold tests cover stable identity, same-grid cancellation, bin entry and withdrawal, explicit cancellation, missing IDs and Private boundaries. The network fixture exercises actual files and a synthetic URL transport on Linux and macOS. Check both the reported outcome and file contents. The native WebKit cookie test runs only on Apple platforms.
 
 The simulator fixture now drives begin, change, reverse, cancel and commit through the production pinch handler on a long loopback page. It attempts to change WebKit's offset while locked, checks the retained form, scroll offset and view identity, and verifies the underlying colour against the document. It also decodes a legacy shortcut and checks other toolbar fields. Review the pinch, Appearance, profile popover and Downloads captures manually. No simulator hook or synthetic download is installed in the Release app.
+
+On a phone, hold one card and tap three more. Verify that unrelated titles, pinned captions and host headings remain visible. Release in place and check that all four return, the count disappears and a tap opens a page. Repeat in list view, with Reduce Motion and in Low Power Mode. Drag down, withdraw from the filled bin and release. No tabs should close. Repeat and release on the filled bin. Check normal Undo, Private isolation, interrupted gestures and a second-finger Space move. In Select Tabs, verify that only checked titles fade and that Done restores them.
 
 A scripted phase sequence does not reproduce UIKit's real two-finger recognizer negotiation. Check web page panning, grid momentum, rapid re-entry and the drag stack with physical touches. Measure power, retained WebKit memory and ProMotion frame pacing on the phone.
