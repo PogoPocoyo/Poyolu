@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: 4413730f6cda8adbec3be16f8b74702787e0dca8
+          ref: 137d27832bc4d6aef5024dd3813e64a5840575bc
       - name: Release build
         run: |
           set -o pipefail
@@ -29,7 +29,7 @@ jobs:
           test -x Payload/Poyolu.app/Poyolu
           test -x Payload/Poyolu.app/PlugIns/PoyoluShare.appex/PoyoluShare
           /usr/libexec/PlistBuddy -c "Add :PoyoluBuildNumber string $GITHUB_RUN_ID" Payload/Poyolu.app/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 4413730f6cda8adbec3be16f8b74702787e0dca8" Payload/Poyolu.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :PoyoluCommit string 137d27832bc4d6aef5024dd3813e64a5840575bc" Payload/Poyolu.app/Info.plist
           zip -qry "Poyolu-Glass-$GITHUB_RUN_ID.ipa" Payload
           unzip -tq *.ipa
           shasum -a 256 *.ipa
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: 4413730f6cda8adbec3be16f8b74702787e0dca8
+          ref: 137d27832bc4d6aef5024dd3813e64a5840575bc
       - name: Check design rules and benchmark Settings search
         run: python3 Scripts/check-design.py --benchmark
       - name: Test core with the uBlock filters subscription
