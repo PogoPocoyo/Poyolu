@@ -172,18 +172,15 @@ struct SpotOverview: View, Equatable {
         if isPrivate && model.isPrivateLocked { return tabs }
         if !needle.isEmpty {
             let pool = isPrivate ? model.tabs.tabs(in: .private) : model.activeNormalTabs
-            return pool.filter { $0.url != nil }.filter {
-                $0.displayTitle.localizedCaseInsensitiveContains(needle)
-                    || ($0.url?.absoluteString.localizedCaseInsensitiveContains(needle) ?? false)
+            return pool.filter { tab in
+                guard let url = tab.url else { return false }
+                return tab.displayTitle.localizedCaseInsensitiveContains(needle)
+                    || url.absoluteString.localizedCaseInsensitiveContains(needle)
             }
         }
         if isPrivate { return tabs }
         let pinned = Set(model.pinnedTabIDs)
         return tabs.filter { !pinned.contains($0.id) }
-    }
-
-    private var showsPinned: Bool {
-        !selecting && !isPrivate && query.isEmpty && !model.pinnedTabs.isEmpty
     }
 
     private var searchShown: Bool { gearShown || searching || !query.isEmpty }
@@ -532,8 +529,9 @@ struct SpotOverview: View, Equatable {
         let cardWidth = tabCardWidth
         let groups = TabArrangement.arrange(list, sort: sort, groupByHost: groupByHost)
         let columns = Array(repeating: GridItem(.fixed(cardWidth), spacing: 14), count: columnCount)
+        let pins = !selecting && !isPrivate && query.isEmpty ? model.pinnedTabs : []
         return ScrollView {
-            if showsPinned { pinnedRow }
+            if !pins.isEmpty { pinnedRow(pins) }
             if model.isPrivateLocked && isPrivate && !list.isEmpty {
                 PrivateLockView()
                     .frame(height: 320)
@@ -545,7 +543,7 @@ struct SpotOverview: View, Equatable {
                     .foregroundStyle(.white.opacity(0.7))
                     .padding(.top, 160)
                     .frame(width: W - 32)
-            } else if list.isEmpty && !showsPinned {
+            } else if list.isEmpty && pins.isEmpty {
                 emptyState
             } else {
                 LazyVGrid(columns: columns, spacing: 16) {
@@ -1202,10 +1200,10 @@ struct SpotOverview: View, Equatable {
     // MARK: Pinned and search
 
     /// Pinned tabs: small tiles above the grid, in every tab group.
-    private var pinnedRow: some View {
+    private func pinnedRow(_ pins: [TabRecord]) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
         return LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(model.pinnedTabs, id: \.id) { tab in
+            ForEach(pins, id: \.id) { tab in
                 pinnedTile(tab)
                     .transition(cardTransition(tab.id))
             }

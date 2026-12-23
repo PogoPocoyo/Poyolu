@@ -40,6 +40,10 @@ final class ProfileSpacesTests: XCTestCase {
             XCTAssertNotEqual(spaces.currentID, old)
             XCTAssertEqual(tabs.selectedID, first.id)
             XCTAssertEqual(spaces.visibleTabs(in: tabs), [first, second])
+            XCTAssertNil(spaces.space(old))
+            spaces.setCurrent(old)
+            XCTAssertEqual(spaces.space(spaces.currentID), spaces.current)
+            XCTAssertNotEqual(spaces.currentID, old)
             let clone = spaces.currentID
             spaces.move(tabID: home.id, to: clone)
             spaces.move(tabID: first.id, to: old)

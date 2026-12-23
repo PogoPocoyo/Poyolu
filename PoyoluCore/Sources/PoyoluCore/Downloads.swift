@@ -253,9 +253,17 @@ public enum DownloadPolicy {
     public static func next(_ records: [DownloadRecord], active: [UUID: String], limit: Int,
                             host: (DownloadRecord) -> String) -> UUID? {
         guard active.count < min(6, max(1, limit)) else { return nil }
-        return records.reversed().filter { item in
-            item.state == .inProgress && item.transfer == .queued && active[item.id] == nil &&
-                active.values.filter { $0 == host(item) }.count < 2
-        }.min { ($0.priority ?? 0) < ($1.priority ?? 0) }?.id
+        // Preserve reverse traversal and the first match at equal priority.
+        var best: (id: UUID, priority: Int)?
+        for item in records.reversed() {
+            guard item.state == .inProgress, item.transfer == .queued, active[item.id] == nil else { continue }
+            var matches = 0
+            for value in active.values where value == host(item) { matches += 1 }
+            guard matches < 2 else { continue }
+            let priority = item.priority ?? 0
+            if let best, best.priority <= priority { continue }
+            best = (item.id, priority)
+        }
+        return best?.id
     }
 }

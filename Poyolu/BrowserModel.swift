@@ -1073,7 +1073,24 @@ final class BrowserModel {
     }
 
     /// The pinned tabs that still exist, in pinned order.
-    var pinnedTabs: [TabRecord] { pinnedTabIDs.compactMap { tabs.tab($0) }.filter { !$0.isPrivate && $0.profileID == profiles.preferredID } }
+    var pinnedTabs: [TabRecord] {
+        let ids = pinnedTabIDs
+        guard let first = ids.first else { return [] }
+        let profile = profiles.preferredID
+        if ids.count == 1 {
+            guard let tab = tabs.tab(first), !tab.isPrivate, tab.profileID == profile else { return [] }
+            return [tab]
+        }
+
+        // Match TabStore.tab's first occurrence even for duplicate restored IDs.
+        var pending = Set(ids)
+        var matches: [UUID: TabRecord] = [:]
+        for tab in tabs.tabs where pending.remove(tab.id) != nil {
+            if !tab.isPrivate && tab.profileID == profile { matches[tab.id] = tab }
+            if pending.isEmpty { break }
+        }
+        return ids.compactMap { matches[$0] }
+    }
 
     func togglePinned(_ id: UUID) {
         guard accessibleTab(id) else { return }
@@ -1138,22 +1155,6 @@ final class BrowserModel {
     }
 
     // MARK: - Quick Peek
-
-    private func startPeek(_ url: URL, from source: WebTab) {
-        if source === activePeek {
-            // A long-press inside the peek moves the peek along.
-            source.load(url)
-            return
-        }
-        activePeek?.tearDown()
-        let storeID = source.mode == .private ? privateStoreID(for: url) : nil
-        let peekTab = WebTab(mode: source.mode, privateStoreID: storeID, profileID: source.profileID, host: self)
-        peekSourceID = source.tabID
-        adoptPeekOnDismiss = false
-        activePeek = peekTab
-        peekTab.load(url)
-        peek = peekTab
-    }
 
     /// Dismisses the peek; once the sheet is gone, its page moves into a new
     /// tab next to its source, in the source's mode, without reloading.

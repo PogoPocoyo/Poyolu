@@ -236,9 +236,14 @@ struct ToolbarConfig: Codable, Equatable {
     /// The bar's buttons, in order (the address included).
     var barKinds: [ToolbarItemKind] { kinds(.island).filter { ToolbarItemKind.barChoices.contains($0) } }
 
+    /// Include hidden choices so customization and reordering use the same sequence.
+    var orderedBarChoices: [ToolbarItemKind] {
+        entries.compactMap { ToolbarItemKind.barChoices.contains($0.kind) ? $0.kind : nil }
+    }
+
     /// Moves a bar choice up one place among the bar choices.
     mutating func moveUp(_ kind: ToolbarItemKind) {
-        let order = entries.map(\.kind).filter { ToolbarItemKind.barChoices.contains($0) }
+        let order = orderedBarChoices
         guard let i = order.firstIndex(of: kind), i > 0,
               let a = entries.firstIndex(where: { $0.kind == kind }),
               let b = entries.firstIndex(where: { $0.kind == order[i - 1] }) else { return }

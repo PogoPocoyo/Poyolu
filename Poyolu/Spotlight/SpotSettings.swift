@@ -1022,7 +1022,7 @@ private struct NavigationBarPane: View {
 
     /// The bar's choices in their order (address and More included).
     private var order: [ToolbarItemKind] {
-        toolbar.entries.map(\.kind).filter { ToolbarItemKind.barChoices.contains($0) }
+        toolbar.orderedBarChoices
     }
 
     private func buttonRow(_ kind: ToolbarItemKind, first: Bool) -> some View {

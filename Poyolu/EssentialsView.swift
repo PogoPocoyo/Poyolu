@@ -145,10 +145,13 @@ struct EssentialsView: View {
 
     /// Each Space as a glass pill; tap to go to its page.
     private var spacesRow: some View {
-        ScrollView(.horizontal) {
+        let counts = model.activeNormalTabs.reduce(into: [UUID: Int]()) { counts, tab in
+            counts[model.spaces.spaceID(for: tab.id), default: 0] += 1
+        }
+        return ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(model.spaces.spaces) { space in
-                    spacePill(title: space.name, count: model.tabsInSpace(space.id).count,
+                    spacePill(title: space.name, count: counts[space.id, default: 0],
                               current: !isPrivate && space.id == model.spaces.currentID) {
                         model.showSection(.space(space.id))
                     }

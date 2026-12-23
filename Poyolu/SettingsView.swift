@@ -88,16 +88,6 @@ struct AdvancedSettingsView: View {
                 set: { value in model.updateSettings { $0.externalApps = value } })
     }
 
-    private var hideToolbar: Binding<Bool> {
-        Binding(get: { model.settings.hideToolbarOnScroll },
-                set: { value in model.updateSettings { $0.hideToolbarOnScroll = value } })
-    }
-
-    private var lockPrivate: Binding<Bool> {
-        Binding(get: { model.settings.lockPrivateTabs },
-                set: { value in model.updateSettings { $0.lockPrivateTabs = value } })
-    }
-
     private var searchEngine: Binding<SearchEngine> {
         Binding(get: { model.settings.searchEngine },
                 set: { value in model.updateSettings { $0.searchEngine = value } })

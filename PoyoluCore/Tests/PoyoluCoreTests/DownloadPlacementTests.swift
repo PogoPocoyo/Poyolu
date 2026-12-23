@@ -3,6 +3,19 @@ import XCTest
 @testable import PoyoluCore
 
 final class DownloadPlacementTests: XCTestCase {
+    func testQueueRetainsReverseOrderForTiesAndSkipsActiveRecords() {
+        func queued(_ priority: Int?) -> DownloadRecord {
+            var record = DownloadRecord(filename: "file", sourceURL: nil, startedAt: Date())
+            record.transfer = .queued
+            record.priority = priority
+            return record
+        }
+        let records = [queued(0), queued(nil), queued(1), queued(-1)]
+        let active = [records[3].id: "busy.example"]
+        XCTAssertEqual(DownloadPolicy.next(records, active: active, limit: 3) { _ in "a" }, records[1].id)
+        XCTAssertEqual(DownloadPolicy.next(records, active: [:], limit: 3) { _ in "a" }, records[3].id)
+    }
+
     func testLongUnicodeNamesAndExtensionsFitARealDestination() throws {
         let sourceNames = [String(repeating: "📄", count: 64) + ".pdf",
                            "report." + String(repeating: "x", count: 270)]

@@ -39,8 +39,13 @@ public final class ProfileSpaces {
 
     private func key(_ profile: UUID?) -> String { profile?.uuidString ?? "default" }
     private func remembered(_ profile: UUID?) -> UUID? {
-        let candidates = allSpaces.filter { $0.profileID == profile }
-        return candidates.first { $0.id == currentByOwner[key(profile)] }?.id ?? candidates.first?.id
+        let preferred = currentByOwner[key(profile)]
+        var first: UUID?
+        for space in allSpaces where space.profileID == profile {
+            if space.id == preferred { return space.id }
+            if first == nil { first = space.id }
+        }
+        return first
     }
 
     public private(set) var currentID: UUID
@@ -72,9 +77,11 @@ public final class ProfileSpaces {
         }
     }
 
-    public var current: Space { spaces.first { $0.id == currentID } ?? spaces[0] }
+    public var current: Space { space(currentID) ?? spaces[0] }
 
-    public func space(_ id: UUID) -> Space? { spaces.first { $0.id == id } }
+    public func space(_ id: UUID) -> Space? {
+        allSpaces.first { $0.profileID == owner && $0.id == id }
+    }
 
     /// The space a normal tab belongs to (the current one until it is adopted).
     public func spaceID(for tabID: UUID) -> UUID { assignment[tabID] ?? currentID }
@@ -164,7 +171,7 @@ public final class ProfileSpaces {
     public func lastSelectedTab(in spaceID: UUID) -> UUID? { lastSelected[spaceID] }
 
     public func setCurrent(_ id: UUID) {
-        guard spaces.contains(where: { $0.id == id }) else { return }
+        guard space(id) != nil else { return }
         currentID = id
         save()
     }
