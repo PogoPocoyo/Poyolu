@@ -275,7 +275,7 @@ struct NativeVideoPlayer: View {
                 error = "Playback is taking too long. Return to the website."
             }
         } catch {
-            if isOpen && !Task.isCancelled { error = "This video couldn't be opened in the native player." }
+            if isOpen && !Task.isCancelled { self.error = "This video couldn't be opened in the native player." }
         }
     }
 
