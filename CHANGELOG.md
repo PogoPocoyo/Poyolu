@@ -1,5 +1,11 @@
 # Changelog
 
+## Native video playback
+
+- Added an opt-in AVKit player for compatible visible public HTTPS videos, with shared Liquid Glass controls, adaptive HLS resolution limits and a return to the website.
+- Eligible files and clear on-demand streams join the existing download queue. Private tabs, signed media and unsupported or protected streams keep the website player.
+- Startup uses immediate user-initiated playback with normal buffering recovery, and records time-to-playing without logging media URLs. No measured speedup is claimed until device testing.
+
 ## Settings and tab selection
 
 - Switch profiles beside the overview gear and see current preferences in Settings.

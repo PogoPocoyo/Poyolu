@@ -82,3 +82,7 @@ Shared Incognito website data must expire, even for sites with saved exceptions.
 A secondary pickup previously added a preview while the original remained visible. Give the display of that identity to the held stack at pickup. Retain transparent touch slots because removing the source view cancels UIKit's long press. A same-Space release feeds the same selection used by bulk actions.
 
 A native popover can host individual context menus and an accessible management button on each profile row. The Downloads screen lives in Library, where people actually open it. Use a single list so pause, file sharing and removal semantics cannot diverge between two implementations. See [architecture](Architecture.md) for the state boundaries.
+
+## Native video handoff
+
+Keep the existing WebKit player as the default. A page menu action appears for a visible compatible normal-tab video. AVKit owns the native controls and PiP; Poyolu uses its existing glass surface for the close, quality and download toolbar. Limit quality only to offered HLS renditions and preserve the master for adaptive playback. Never copy website credentials, replay signed URLs or use the native path in Private. Keep the page mounted; return to its video position without starting the page automatically. Use native immediate playback after a user action, with conservative Low Power Mode startup. Record time-to-playing only; a comparative real-device test is still required.

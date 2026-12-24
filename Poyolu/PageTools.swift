@@ -366,6 +366,32 @@ enum PageTools {
     })()
     """#
 
+    /// Only the actual main document's largest/playing video, not network
+    /// resource history, hidden trackers, object URLs or unrelated players.
+    /// Run in the isolated tools world, only on menu open or explicit tap.
+    static let nativeVideo = #"""
+    (function() {
+      var videos = Array.from(document.querySelectorAll('video')).slice(0, 32)
+        .filter(function(v) {
+          var r = v.getBoundingClientRect();
+          return r.width >= 100 && r.height >= 70 && r.bottom > 0 && r.top < innerHeight &&
+            !v.mediaKeys && !v.srcObject && /^https:\/\//i.test(v.currentSrc || v.src);
+        });
+      videos.sort(function(a, b) {
+        if (a.paused !== b.paused) return a.paused ? 1 : -1;
+        return b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight;
+      });
+      var v = videos[0];
+      if (!v) return null;
+      return JSON.stringify({
+        url: v.currentSrc || v.src, title: document.title || '',
+        position: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+        paused: v.paused,
+        downloadable: !(v.controlsList && v.controlsList.contains('nodownload'))
+      });
+    })()
+    """#
+
     /// Every video the page plays or links to, best first left to Swift:
     /// <video> and <source> addresses (with any quality label), og:video,
     /// and stream playlists or video files the page has fetched. Videos

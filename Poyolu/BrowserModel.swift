@@ -72,6 +72,7 @@ final class BrowserModel {
         didSet { isEditingAddress = isShowingSearch }
     }
     var isShowingPageMenu = false
+    var nativeVideo: NativeVideoOffer?
     var browserTool: BrowserTool?
     var startWithCommands = false
 
@@ -440,7 +441,7 @@ final class BrowserModel {
     /// Safari does. Private tabs only by hand.
     func appWillResignActive() {
         leftApp = false
-        guard autoPictureInPicture, let webTab = selectedWebTab, selectedMode == .normal,
+        guard nativeVideo == nil, autoPictureInPicture, let webTab = selectedWebTab, selectedMode == .normal,
               !isShowingTabSwitcher else { return }
         Task {
             if await webTab.pictureInPicture("enter") == "pip" { autoPiPTab = webTab }
@@ -1498,7 +1499,7 @@ final class BrowserModel {
         let title: String
     }
 
-    private static func fetchPublicPlaylist(_ url: URL) async -> String? {
+    static func fetchPublicPlaylist(_ url: URL) async -> String? {
         guard url.scheme?.lowercased() == "https", url.host != nil,
               url.user == nil, url.password == nil else { return nil }
         let configuration = URLSessionConfiguration.ephemeral

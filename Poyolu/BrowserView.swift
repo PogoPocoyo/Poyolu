@@ -115,6 +115,9 @@ struct BrowserView: View {
             SiteStyleEditor()
                 .environment(model)
         }
+        .fullScreenCover(item: $model.nativeVideo) { offer in
+            NativeVideoPlayer(offer: offer).environment(model)
+        }
         .fullScreenCover(item: $model.readerArticle) { article in
             ReaderView(article: article, isPrivate: model.selectedMode == .private)
                 .environment(model)

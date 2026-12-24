@@ -31,6 +31,7 @@ struct SpotPageMenu: View {
     @State private var eligiblePiPPage: PiPPage?
     @State private var readerPage: PiPPage?
     @State private var downloadablePage: PiPPage?
+    @State private var nativeVideoPage: PiPPage?
     @State private var translationPage: PiPPage?
     private static let toolsWorld = WKContentWorld.world(name: "PoyoluMenuChecks")
 
@@ -101,6 +102,7 @@ struct SpotPageMenu: View {
         .task(id: pipPage) {
             eligiblePiPPage = nil
             downloadablePage = nil
+            nativeVideoPage = nil
             guard let page = pipPage, let webTab else { return }
             // Check only while the menu is open, including media that
             // becomes ready after the first check. Never start playback here.
@@ -114,6 +116,11 @@ struct SpotPageMenu: View {
                 guard !Task.isCancelled, pipPage == page else { return }
                 let next = downloadable ? page : nil
                 if downloadablePage != next { downloadablePage = next }
+                let native = await NativeVideoOffer.detect(in: webTab)
+                guard !Task.isCancelled, pipPage == page else { return }
+                let nativePage = native == nil ? nil : page
+                if nativeVideoPage != nativePage { nativeVideoPage = nativePage }
+
                 // Back off while the same menu sits open. Either closing it
                 // or putting the app in the background cancels this task.
                 do { try await Task.sleep(for: .milliseconds(saving ? 6000 : interval)) }
@@ -488,6 +495,21 @@ struct SpotPageMenu: View {
                                 }
                             } else {
                                 tab.pageTranslation.isChoosingLanguage = true
+                            }
+                        }
+                    }
+                }
+                if let page = pipPage, nativeVideoPage == page {
+                    divider
+                    listRow("Open in Poyolu Player", symbol: "play.rectangle") {
+                        let revision = tab.readerNavigationRevision
+                        then {
+                            Task {
+                                guard model.selectedWebTab === tab,
+                                      tab.readerNavigationRevision == revision,
+                                      let offer = await NativeVideoOffer.detect(in: tab),
+                                      offer.isCurrent(in: model) else { return }
+                                model.nativeVideo = offer
                             }
                         }
                     }
